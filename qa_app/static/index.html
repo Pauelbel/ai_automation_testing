@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css">
+<script defer src="/static/app.js"></script></head>
+<body>
+<header>
+  <a class="brand" href="#tests"><span aria-hidden="true">⌁</span> AI Automation Testing</a>
+  <nav aria-label="Разделы">
+    <a href="#tests" data-tab="tests">Автотесты</a>
+    <a href="#runs" data-tab="runs">Результаты</a>
+    <a href="#ollama" data-tab="ollama">Ollama</a>
+  </nav>
+</header>
+<main>
+  <p id="notice" role="status" hidden></p>
+  <section id="tests" class="view">
+    <div class="topline"><div><p class="eyebrow">Рабочее пространство</p><h1>Автотесты</h1></div>
+      <button id="demo-case" type="button" class="subtle">Добавить демо</button></div>
+    <div class="grid">
+      <section class="panel">
+        <h2>Запись в браузере</h2>
+        <p>Откроется браузер с Playwright Inspector. Запиши действия или выбери элемент через «Pick Locator». Затем закрой окно браузера записи и сохрани результат.</p>
+        <form id="record">
+          <label for="record-url">Адрес тестового стенда</label>
+          <div class="row"><input id="record-url" type="url" required><button>Записать</button></div>
+        </form>
+        <div class="row" id="record-actions" hidden>
+          <input id="record-name" aria-label="Название записи" placeholder="Название теста" maxlength="180">
+          <button id="finish" type="button">Сохранить</button>
+          <button id="cancel" class="subtle" type="button">Отмена</button>
+        </div>
+        <p id="record-state"></p>
+        <small>Записывай только на тестовом стенде и не вводи реальные пароли или токены.</small>
+      </section>
+      <section class="panel">
+        <div class="topline"><h2>Список тестов</h2><button id="new-case" class="subtle" type="button">Создать</button></div>
+        <div id="cases"></div>
+        <div class="run-actions row"><label class="inline"><input id="headed" type="checkbox"> Показать браузер</label>
+          <button id="start-run" type="button" disabled>Запустить выбранные</button></div>
+      </section>
+    </div>
+    <section class="panel editor" id="editor" hidden>
+      <div class="topline"><h2 id="edit-title">Редактор теста</h2><button type="button" id="close-edit" class="subtle">Закрыть</button></div>
+      <form id="edit-case">
+        <div class="grid-fields">
+          <label>Название <input id="case-name" required maxlength="180"></label>
+          <label>Адрес <input id="case-url" type="url" required></label>
+          <label>Тип <select id="case-role"><option value="test">Тест</option><option value="precondition">Предусловие</option></select></label>
+          <label>Выполнить перед тестом <select id="precondition"></select></label>
+        </div>
+        <div class="topline"><h3>Шаги и локаторы</h3><button id="add-step" type="button" class="subtle">Добавить шаг</button></div>
+        <div id="step-list"></div>
+        <details><summary>Посмотреть и изменить JSON шагов</summary>
+          <label>Действия и проверки <textarea id="steps-json" rows="10" spellcheck="false"></textarea></label>
+          <button id="load-json" type="button" class="subtle">Применить JSON к редактору</button>
+        </details>
+        <div class="row"><button>Сохранить тест</button><button type="button" class="danger" id="delete-case" hidden>Удалить тест</button></div>
+      </form>
+    </section>
+  </section>
+  <section id="runs" class="view" hidden>
+    <p class="eyebrow">История запусков</p><h1>Результаты</h1>
+    <div id="run-list"></div>
+  </section>
+  <section id="ollama" class="view" hidden>
+    <p class="eyebrow">Локальная модель</p><h1>Ollama</h1>
+    <section class="panel model">
+      <h2>Подключение</h2><p>Используются модели, уже установленные на этом ПК. Запрос отправляется на <code>127.0.0.1:11434</code>.</p>
+      <div class="row"><select id="model-choice" aria-label="Модель Ollama"></select>
+        <button id="select-model" type="button">Выбрать</button>
+        <button id="refresh-model" type="button" class="subtle">Обновить список</button></div>
+      <p id="model-state" role="status"></p>
+    </section>
+    <section class="panel model">
+      <h2>Подсказка по локатору</h2>
+      <p>Предложение не меняет тест. Проверка откроет указанную страницу в отдельном браузере и посчитает совпадения. Она не доказывает, что выбран именно нужный элемент.</p>
+      <form id="suggest">
+        <label>Страница <input id="suggest-url" required type="url"></label>
+        <label>Текущий локатор (JSON) <textarea id="old-locator" required rows="3" spellcheck="false"></textarea></label>
+        <label>Что должно найтись или какой шаг упал? <input id="intent" required maxlength="700"></label>
+        <label>Фрагмент страницы без паролей и токенов, если нужен<textarea id="excerpt" rows="4" maxlength="3000"></textarea></label>
+        <button>Предложить локатор</button>
+      </form>
+      <pre id="suggest-result" hidden></pre>
+      <button id="review-suggestion" type="button" class="subtle" hidden>Открыть в редакторе</button>
+    </section>
+  </section>
+</main></body></html>

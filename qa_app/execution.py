@@ -1,0 +1,257 @@
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from uuid import uuid4
+
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
+
+from .schema import Step, origin
+
+OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
+       "test_id":"get_by_test_id", "title":"get_by_title", "alt":"get_by_alt_text"}
+
+
+def now():
+    return time.time_ns() // 1_000_000
+
+
+def locate(page, locator):
+    by, value = locator.by, locator.value
+    if by == "css":
+        return page.locator(value)
+    if by == "role":
+        return page.get_by_role(value, name=locator.name, exact=locator.exact)
+    method = getattr(page, OPS[by])
+    return method(value) if by == "test_id" else method(value, exact=locator.exact)
+
+
+def select_page(browser, url):
+    allowed = origin(url)
+    context = browser.new_context(accept_downloads=False, service_workers="block")
+
+    def restrict(route):
+        req = route.request
+        if req.is_navigation_request():
+            try:
+                allowed_url = origin(req.url) == allowed
+            except ValueError:
+                allowed_url = False
+            if not allowed_url:
+                route.abort()
+                return
+        route.continue_()
+
+    context.route("**/*", restrict)
+    page = context.new_page()
+    page.set_default_timeout(5_000)
+    return context, page
+
+
+def launch(playwright, channel, headed=False):
+    return playwright.chromium.launch(channel=channel or None, headless=not headed, timeout=15_000)
+
+
+def assert_host(case, before):
+    if before and origin(before.url) != origin(case.url):
+        raise ValueError(f"Предусловие «{before.name}» должно работать на том же стенде.")
+
+
+def apply_step(page, step):
+    if step.action == "goto":
+        page.goto(step.value, wait_until="domcontentloaded")
+        return
+    locator = locate(page, step.locator)
+    if step.action == "visible":
+        expect(locator).to_be_visible(timeout=5000)
+    elif step.action == "has_text":
+        expect(locator).to_have_text(step.value, timeout=5000)
+    elif step.action == "fill":
+        value = os.getenv(step.secret) if step.secret else step.value
+        if value is None:
+            raise RuntimeError(f"Переменная {step.secret} не задана.")
+        locator.fill(value)
+    elif step.action == "click":
+        locator.click()
+    elif step.action == "press":
+        locator.press(step.value)
+    elif step.action == "check":
+        locator.check()
+    elif step.action == "uncheck":
+        locator.uncheck()
+    elif step.action == "select_option":
+        locator.select_option(step.value)
+
+
+def step_error(exc, step):
+    if isinstance(exc, AssertionError):
+        return "Проверка не прошла: условие не выполнено или локатор не определяет один элемент."
+    if step and step.secret and not os.getenv(step.secret):
+        return f"Переменная {step.secret} не задана."
+    if isinstance(exc, BrowserError):
+        message = str(exc)
+        if "strict mode violation" in message:
+            return "Локатор нашёл несколько элементов. Уточните его."
+        if "Timeout" in message or "timeout" in message:
+            return "Истекло время ожидания. Проверьте локатор и состояние страницы."
+        if "net::ERR_BLOCKED" in message or "net::ERR_FAILED" in message:
+            return "Не удалось открыть страницу. Проверьте адрес и перенаправления на другой домен."
+        return "Playwright не выполнил действие. Проверьте локатор, страницу и доступность браузера."
+    return "Не удалось выполнить сценарий."
+
+
+def sequence(page, case, records, initialize=False):
+    if initialize and case.steps[0].action != "goto":
+        navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
+        try:
+            row = {"name":navigation.title,"stage":"finished","start":now()}
+            records.append(row)
+            apply_step(page, navigation)
+            row["status"] = "passed"
+        except BrowserError as exc:
+            message = step_error(exc, navigation)
+            row.update(status="failed",statusDetails={"message":message})
+            return None, message
+        finally:
+            row["stop"] = now()
+    for step in case.steps:
+        row = {"name": step.title, "start": now(), "stage": "finished"}
+        records.append(row)
+        try:
+            apply_step(page, step)
+        except (BrowserError, AssertionError, RuntimeError) as exc:
+            row.update(status="failed", statusDetails={"message":step_error(exc, step)})
+            return step, row["statusDetails"]["message"]
+        finally:
+            row["stop"] = now()
+        row["status"] = "passed"
+    return None
+
+
+def write_json(path, data):
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def execute(run_dir, selection, channel, headed):
+    results = run_dir / "allure-results"
+    results.mkdir(parents=True)
+    records = []
+    with sync_playwright() as pw:
+        browser = launch(pw, channel, headed)
+        try:
+            for key, case, before in selection:
+                before_rows, steps, attachments = [], [], []
+                uid = uuid4().hex
+                result = {"uuid": uid, "historyId": key, "testCaseId": key,
+                          "name": case.name, "fullName": f"ai_automation_testing.{key}",
+                          "stage": "finished", "start": now(), "steps": steps, "attachments": attachments,
+                          "labels": [{"name": "suite", "value": "UI-автотесты"}]}
+                context, page = select_page(browser, case.url)
+                failure = None
+                failed_phase = "test"
+                try:
+                    if before:
+                        failed_phase = "precondition"
+                        fixture = {"name": f"Предусловие: {before.name}", "stage": "finished",
+                                   "start": now(), "steps": []}
+                        before_rows.append(fixture)
+                        failure = sequence(page, before, fixture["steps"], initialize=True)
+                        fixture.update(stop=now(), status="failed" if failure else "passed")
+                    if not failure:
+                        failed_phase = "test"
+                        failure = sequence(page, case, steps, initialize=not before or page.url == "about:blank")
+                except (BrowserError, AssertionError, RuntimeError) as exc:
+                    failure = (None, step_error(exc, None))
+                finally:
+                    if failure:
+                        filename = uuid4().hex + "-attachment.png"
+                        try:
+                            page.screenshot(path=str(results / filename), timeout=2000)
+                            attachments.append({"name": "Скриншот падения", "type": "image/png", "source": filename})
+                        except BrowserError:
+                            pass
+                    context.close()
+                result.update(stop=now(), status="failed" if failure else "passed")
+                summary = {"case_id": key, "name": case.name, "status": result["status"],
+                           "steps": steps, "preconditions": before_rows}
+                if failure:
+                    step, description = failure
+                    result["statusDetails"] = {"message": description}
+                    summary["error"] = description
+                    if step and step.locator:
+                        source = before if failed_phase == "precondition" else case
+                        step_index = next(i for i, current in enumerate(source.steps) if current is step)
+                        summary["repair"] = {"phase":failed_phase, "title":step.title, "step_index":step_index,
+                                             "case_id":case.precondition if failed_phase == "precondition" else key,
+                                             "url":source.url, "locator":step.locator.model_dump()}
+                if attachments:
+                    summary["screenshot"] = attachments[0]["source"]
+                records.append(summary)
+                write_json(results / (uid + "-result.json"), result)
+                if before_rows:
+                    before_id = uuid4().hex
+                    write_json(results / (before_id + "-container.json"),
+                               {"uuid":before_id, "children":[uid], "befores":before_rows, "afters":[]})
+        finally:
+            browser.close()
+    return records
+
+
+def verify_locator(url, locator, channel):
+    with sync_playwright() as pw:
+        browser = launch(pw, channel)
+        try:
+            context, page = select_page(browser, url)
+            try:
+                page.goto(url, wait_until="domcontentloaded")
+                candidate = locate(page, locator)
+                total = candidate.count()
+                return {"matches":total, "visible":total == 1 and candidate.is_visible()}
+            finally:
+                context.close()
+        finally:
+            browser.close()
+
+
+def find_allure():
+    tools = Path(os.environ.get("LOCALAPPDATA", "")) / "MySimpleAI-DevTools"
+    portable = tools / "node" / "node.exe"
+    node = os.getenv("QA_NODE") or (str(portable) if portable.is_file() else shutil.which("node"))
+    candidates = []
+    if configured := os.getenv("QA_ALLURE_JS"):
+        candidates.append(Path(configured))
+    candidates.append(tools / "allure" / "node_modules" / "allure" / "cli.js")
+    if roaming := os.getenv("APPDATA"):
+        candidates.append(Path(roaming) / "npm" / "node_modules" / "allure" / "cli.js")
+    found = next((path for path in candidates if path.is_file()), None)
+    if not node or not found:
+        raise RuntimeError("Для HTML нужен Allure 3 и Node.js. Укажите QA_ALLURE_JS и при необходимости QA_NODE.")
+    return node, found.resolve()
+
+
+def render_report(run_dir):
+    node, cli = find_allure()
+    with tempfile.TemporaryDirectory(prefix="qa-allure-") as tmp:
+        target = Path(tmp) / "report"
+        args = [node, str(cli), "awesome", "--single-file", "--report-name", "UI-автотесты",
+                "--output", str(target), str((run_dir / "allure-results").resolve())]
+        try:
+            proc = subprocess.run(args, cwd=tmp, capture_output=True, timeout=90,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            raise RuntimeError("Не удалось запустить Allure или истекло время сборки отчёта.") from None
+        index = target / "index.html"
+        if proc.returncode or not index.is_file():
+            raise RuntimeError("Allure не смог собрать единый HTML. Результаты прогона сохранены.")
+        html = index.read_text(encoding="utf-8")
+        html = re.sub(
+            r'<script async src="https://www\.googletagmanager\.com/gtag/js\?id=[A-Z0-9-]+"></script>'
+            r'\s*<script>\s*window\.dataLayer\s*=.*?</script>', "", html, flags=re.DOTALL,
+        )
+        if "https://www.googletagmanager.com/gtag/js" in html:
+            raise RuntimeError("В отчёте остался внешний скрипт. HTML не выдан.")
+        (run_dir / "report.html").write_text(html, encoding="utf-8")
