@@ -6,7 +6,7 @@ import re
 from threading import Lock
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from playwright.sync_api import Error as BrowserError
@@ -14,22 +14,25 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import ollama
+from .prompts import PROMPTS, prompt_info, system_prompt
+from .schema import PromptEdit
+from .browsers import BROWSERS, inventory
 from .execution import assert_host, execute, render_report, verify_locator
-from .recording import Recorder
-from .schema import Key, ModelSettings, RecordingRequest, RecordingSave, RunRequest, Scenario, Suggestion, origin
-from .store import Store
+from .workspace import DEFAULT_PROJECT, Workspace
+from .schema import BrowserSettings, Key, Locator, LocatorBatch, LocatorChoice, ModelSettings, NamedItem, RecorderTool, RecordingRequest, RecordingSave, RunRequest, Scenario, Suggestion, origin
+
 
 STATIC = Path(__file__).with_name("static")
 
 
 def create_app(data_dir=None, channel=None):
     data = Path(data_dir or os.environ.get("QA_DATA_DIR", ".qa-data")).resolve()
-    store = Store(data / "index.sqlite3")
-    recorder = Recorder()
+    workspace = Workspace(data)
     run_lock = Lock()
     channel = (channel if channel is not None else os.environ.get("QA_BROWSER", "msedge" if os.name == "nt" else ""))
-    if channel not in {"", "chrome", "msedge"}:
-        raise ValueError("QA_BROWSER должен быть chrome, msedge или пустым для Chromium.")
+    channel = channel or "chromium"
+    if channel not in BROWSERS:
+        raise ValueError("QA_BROWSER: msedge, chrome, chromium или firefox.")
 
     app = FastAPI(title="AI Automation Testing")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -62,19 +65,101 @@ def create_app(data_dir=None, channel=None):
     def demo():
         return FileResponse(STATIC / "demo.html")
 
+    def project_key(request: Request):
+        key = request.headers.get("x-qa-project") or request.query_params.get("project") or DEFAULT_PROJECT
+        try:
+            with workspace.use(key):
+                yield key
+        except KeyError:
+            raise HTTPException(404, "Проект не найден.") from None
+
+    def get_store(key=Depends(project_key)):
+        return workspace.open(key)[0]
+
+    def get_recorder(key=Depends(project_key)):
+        return workspace.open(key)[1]
+
+    @app.get("/api/projects")
+    def projects():
+        return workspace.list()
+
+    @app.post("/api/projects", status_code=201)
+    def create_project(payload: NamedItem):
+        return workspace.create(payload.name)
+
+    @app.delete("/api/projects/{key}")
+    def delete_project(key: Key):
+        if not run_lock.acquire(blocking=False):
+            raise HTTPException(409, "Дождитесь окончания прогона.")
+        try:
+            workspace.delete(key)
+        except KeyError:
+            raise HTTPException(404, "Проект не найден.") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except OSError:
+            raise HTTPException(503, "Не удалось удалить файлы проекта. Закройте открытые файлы и повторите удаление.") from None
+        finally:
+            run_lock.release()
+        return {"deleted": True}
+
+    @app.get("/api/groups")
+    def groups(store=Depends(get_store)):
+        return store.groups()
+
+    @app.post("/api/groups", status_code=201)
+    def create_group(payload: NamedItem, store=Depends(get_store)):
+        return store.save_group(payload.name)
+
+    @app.delete("/api/groups/{key}")
+    def delete_group(key: Key, store=Depends(get_store)):
+        try:
+            store.delete_group(key)
+        except KeyError:
+            raise HTTPException(404, "Группа не найдена.") from None
+        return {"deleted": True}
+
+    def browser_settings(store):
+        value = store.setting("browsers")
+        return BrowserSettings.model_validate_json(value) if value else BrowserSettings(browser=channel)
+
+    @app.get("/api/settings/prompts")
+    def list_prompts(store=Depends(get_store)):
+        return [prompt_info(store, key) for key in PROMPTS]
+
+    @app.put("/api/settings/prompts/{key}")
+    def save_prompt(key:str, payload:PromptEdit, store=Depends(get_store)):
+        if key not in PROMPTS:
+            raise HTTPException(404, "Системный промпт не найден.")
+        value = payload.text or ""
+        store.set_setting("prompt." + key, "" if value == PROMPTS[key]["default"] else value)
+        return prompt_info(store, key)
+
+    @app.get("/api/settings/browsers")
+    def get_browser_settings(store=Depends(get_store)):
+        return {**browser_settings(store).model_dump(), "options":inventory()}
+
+    @app.put("/api/settings/browsers")
+    def set_browser_settings(payload:BrowserSettings, store=Depends(get_store)):
+        available = {item["id"] for item in inventory() if item["installed"]}
+        if payload.browser not in available:
+            raise HTTPException(422, "Выберите установленный браузер для записи и прогона.")
+        store.set_setting("browsers", payload.model_dump_json())
+        return payload
+
     @app.get("/api/cases")
-    def list_cases():
+    def list_cases(store=Depends(get_store)):
         return store.all("cases")
 
     @app.post("/api/cases", status_code=201)
-    def create_case(payload:Scenario):
+    def create_case(payload:Scenario, store=Depends(get_store)):
         try:
             return {"id":store.save_case(payload), **payload.model_dump()}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
     @app.put("/api/cases/{key}")
-    def edit_case(key:Key, payload:Scenario):
+    def edit_case(key:Key, payload:Scenario, store=Depends(get_store)):
         try:
             return {"id":store.save_case(payload, key), **payload.model_dump()}
         except KeyError:
@@ -83,7 +168,7 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(422, str(exc)) from None
 
     @app.delete("/api/cases/{key}")
-    def delete_case(key:Key):
+    def delete_case(key:Key, store=Depends(get_store)):
         try:
             store.delete_case(key)
             return {"deleted":True}
@@ -93,7 +178,7 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(422, str(exc)) from None
 
     @app.post("/api/demo-case", status_code=201)
-    def demo_case(request:Request):
+    def demo_case(request:Request, store=Depends(get_store)):
         url = str(request.base_url).rstrip("/") + "/demo"
         payload = Scenario.model_validate({"name":"Демо: включить режим проверки", "url":url, "steps":[
             {"action":"goto", "title":"Открыть демонстрационную страницу", "value":url},
@@ -101,32 +186,120 @@ def create_app(data_dir=None, channel=None):
             {"action":"has_text","title":"Проверить, что интерфейс подтвердил запуск",
              "locator":{"by":"role","value":"status"}, "value":"Проверка включена"},
         ]})
-        return create_case(payload)
+        return create_case(payload, store)
+
+    @app.get("/api/project/config")
+    def project_config(store=Depends(get_store)):
+        return {"url":store.setting("stand_url") or ""}
+
+    @app.put("/api/project/config")
+    def set_project_config(payload:RecordingRequest, store=Depends(get_store)):
+        try:
+            origin(payload.url)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        store.set_setting("stand_url", payload.url)
+        return {"url":payload.url}
 
     @app.get("/api/recording")
-    def recording_status():
-        return {"status":recorder.status()}
+    def recording_status(recorder=Depends(get_recorder)):
+        status = recorder.status()
+        return {"status":status, "workflow":"draft", **recorder.live_state()}
+
+    @app.post("/api/recording/check-locator")
+    def check_recorded_locator(payload:Locator, recorder=Depends(get_recorder)):
+        return browser_command(recorder,locator=payload.model_dump())
+
+    @app.post("/api/recording/locator-options")
+    def locator_options(payload:Locator, recorder=Depends(get_recorder), store=Depends(get_store)):
+        batch = browser_command(recorder, options=payload.model_dump())
+        return {"token":batch["token"], "options":batch["options"], "model":store.setting("model")}
+
+    @app.post("/api/recording/locator-ai")
+    def locator_ai(payload:LocatorBatch, recorder=Depends(get_recorder), store=Depends(get_store)):
+        model = store.setting("model")
+        if not model:
+            raise HTTPException(409, "Выбери локальную модель в настройках Ollama.")
+        context = browser_command(recorder, inspect=payload.token)
+        try:
+            prompt = system_prompt(store, "live")
+            choices = ollama.locators_from_dom(model, context, prompt=prompt)
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from None
+        checked = browser_command(recorder, token=payload.token, proposals=choices)
+        if len(checked["options"]) < 2:
+            context = browser_command(recorder, inspect=payload.token)
+            context["failedAttempts"] = checked["rejected"]
+            context["alreadyVerified"] = [item["locator"] for item in checked["options"]]
+            try:
+                more = ollama.locators_from_dom(model, context, prompt=prompt)
+            except RuntimeError as exc:
+                if not checked["options"]:
+                    raise HTTPException(503, str(exc)) from None
+            else:
+                checked = browser_command(recorder, token=payload.token, proposals=checked["options"] + more)
+        return {"token":checked["token"], "options":checked["options"]}
+
+    @app.post("/api/recording/locator-choice")
+    def locator_choice(payload:LocatorChoice, recorder=Depends(get_recorder)):
+        return browser_command(recorder, choice=payload.model_dump())
+
+    @app.post("/api/recording/tool")
+    def select_tool(payload:RecorderTool, recorder=Depends(get_recorder)):
+        return browser_command(recorder,mode=payload.mode)
+
+    def browser_command(recorder, **command):
+        try:
+            return recorder.browser_command(**command)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except (RuntimeError, OSError):
+            raise HTTPException(503, "Браузер записи не ответил. Проверьте, что он открыт.") from None
 
     @app.post("/api/recording/start")
-    def begin_recording(payload:RecordingRequest):
+    def begin_recording(payload:RecordingRequest, recorder=Depends(get_recorder), store=Depends(get_store)):
         try:
-            recorder.start(payload.url, channel)
+            recorder.start(payload.url, browser_settings(store).browser)
             return {"status":"recording"}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
 
-    @app.post("/api/recording/finish", status_code=201)
-    def finish_recording(payload:RecordingSave):
+    @app.post("/api/recording/stop")
+    def stop_recording(recorder=Depends(get_recorder)):
+        recorder.stop()
+        return {"status":recorder.status(), "workflow":"draft"}
+
+    @app.get("/api/recording/draft")
+    def get_draft(recorder=Depends(get_recorder)):
         try:
-            case = recorder.finish(payload.name)
-            return {"id":store.save_case(case), **case.model_dump()}
+            case, skipped = recorder.draft()
+            return {"case":case.model_dump(), "skipped":skipped}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post("/api/recording/save", status_code=201)
+    def save_recording(payload:Scenario, store=Depends(get_store), recorder=Depends(get_recorder)):
+        try:
+            key = recorder.save(payload, store)
+            return {"id":key, **payload.model_dump()}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post("/api/recording/finish", status_code=201)
+    def finish_recording(payload:RecordingSave, store=Depends(get_store), recorder=Depends(get_recorder)):
+        try:
+            case, _ = recorder.draft()
+            case.name = payload.name
+            key = store.save_case(case)
+            recorder.cancel()
+            return {"id":key, **case.model_dump()}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
     @app.delete("/api/recording")
-    def cancel_recording():
+    def cancel_recording(recorder=Depends(get_recorder)):
         try:
             recorder.cancel()
             return {"status":"idle"}
@@ -134,35 +307,51 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(409, str(exc)) from None
 
     @app.get("/api/runs")
-    def runs():
+    def runs(store=Depends(get_store)):
         return store.all("runs")
 
+    @app.delete("/api/runs/{key}")
+    def delete_run(key:Key, store=Depends(get_store)):
+        try:
+            store.delete_run(key)
+        except KeyError:
+            raise HTTPException(404, "Прогон не найден.") from None
+        except OSError:
+            raise HTTPException(503, "Не удалось удалить файлы прогона. Закройте открытые файлы и повторите удаление.") from None
+        return {"deleted":True}
+
     @app.post("/api/runs", status_code=201)
-    def start_run(payload:RunRequest):
+    def start_run(payload:RunRequest, project=Depends(project_key), store=Depends(get_store)):
         selection = []
         for key in dict.fromkeys(payload.tests):
             case = store.case(key)
             if case is None or case.role != "test":
                 raise HTTPException(422, "Выберите тесты, а не предусловия.")
             before = store.case(case.precondition) if case.precondition else None
+            after = store.case(case.postcondition) if case.postcondition else None
             try:
                 assert_host(case, before)
+                assert_host(case, after, phase="Постусловие")
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
-            selection.append((key, case, before))
-        if sum(len(case.steps) + (len(before.steps) if before else 0) for _, case, before in selection) > 160:
+            selection.append((key, case, before, after))
+        if sum(len(scenario.steps) for _, case, before, after in selection for scenario in (case, before, after) if scenario) > 160:
             raise HTTPException(422, "Не больше 160 шагов в одном запуске. Разбейте прогон на части.")
         if not run_lock.acquire(blocking=False):
             raise HTTPException(409, "Дождитесь окончания текущего прогона.")
         key = uuid4().hex
-        run_dir = data / "runs" / key
+        run_dir = workspace.folder(project) / "runs" / key
+        prefs = browser_settings(store)
+        headed = not prefs.headless if payload.headed is None else payload.headed
         result = {"date":datetime.now(timezone.utc).isoformat(), "tests":[],
+                  "browser":BROWSERS[prefs.browser], "headless":not headed,
                   "report":False, "error":None}
         try:
             try:
-                result["tests"] = execute(run_dir, selection, channel, payload.headed)
+                result["tests"] = execute(run_dir, selection, prefs.browser, headed,
+                    screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
             except (BrowserError, OSError):
-                result["error"] = "Прогон прерван. Проверьте браузер и доступ к каталогу результатов."
+                result["error"] = f"Прогон прерван. Проверьте запуск {BROWSERS[prefs.browser]} и доступ к каталогу результатов."
             if result["tests"]:
                 try:
                     render_report(run_dir)
@@ -175,28 +364,37 @@ def create_app(data_dir=None, channel=None):
             run_lock.release()
 
     @app.get("/api/runs/{key}/report")
-    def download(key:Key):
-        path = data / "runs" / key / "report.html"
+    def download(key:Key, project=Depends(project_key)):
+        path = workspace.folder(project) / "runs" / key / "report.html"
         if not path.is_file():
             raise HTTPException(404, "HTML-отчёт не найден.")
         return FileResponse(path, filename=f"allure-{key[:8]}.html", media_type="text/html")
 
     @app.get("/api/runs/{key}/screenshot/{name}")
-    def screenshot(key:Key, name:str):
-        path = data / "runs" / key / "allure-results" / name
+    def screenshot(key:Key, name:str, project=Depends(project_key)):
+        path = workspace.folder(project) / "runs" / key / "allure-results" / name
         if not re.fullmatch(r"[a-f0-9]{32}-attachment\.png", name) or not path.is_file():
             raise HTTPException(404, "Скриншот не найден.")
         return FileResponse(path, media_type="image/png")
 
+    @app.get("/api/runs/{key}/video/{name}")
+    def video(key:Key, name:str, project=Depends(project_key)):
+        if not re.fullmatch(r"[a-f0-9]{32}-attachment\.webm", name):
+            raise HTTPException(404, "Видео не найдено.")
+        path = workspace.folder(project) / "runs" / key / "allure-results" / name
+        if not path.is_file():
+            raise HTTPException(404, "Видео не найдено.")
+        return FileResponse(path, media_type="video/webm")
+
     @app.get("/api/ollama/models")
-    def model_list():
+    def model_list(store=Depends(get_store)):
         try:
             return {"models":ollama.models(), "selected":store.setting("model"), "error":None}
         except RuntimeError as exc:
             return {"models":[], "selected":store.setting("model"), "error":str(exc)}
 
     @app.put("/api/ollama/model")
-    def set_model(data:ModelSettings):
+    def set_model(data:ModelSettings, store=Depends(get_store)):
         try:
             if data.model not in ollama.models():
                 raise HTTPException(422, "Модель не установлена в Ollama.")
@@ -206,19 +404,19 @@ def create_app(data_dir=None, channel=None):
         return {"selected":data.model}
 
     @app.post("/api/ollama/suggest")
-    def suggest(payload:Suggestion):
+    def suggest(payload:Suggestion, store=Depends(get_store)):
         current = store.setting("model")
         if not current:
             raise HTTPException(409, "Сначала выберите установленную модель Ollama.")
         try:
             origin(payload.url)
-            candidate = ollama.propose(current, payload)
+            candidate = ollama.propose(current, payload, prompt=system_prompt(store, "repair"))
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
         try:
-            check = verify_locator(payload.url, candidate, channel)
+            check = verify_locator(payload.url, candidate, browser_settings(store).browser)
         except BrowserError:
             check = {"matches":None, "visible":False}
         return {"candidate":candidate.model_dump(), "verification":check}

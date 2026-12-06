@@ -2,160 +2,1209 @@
 const q = (name) => document.getElementById(name);
 const el = (tag, text, cls) => {const node=document.createElement(tag); if(text!=null) node.textContent=text; if(cls) node.className=cls; return node;};
 const demoUrl = location.origin + '/demo';
-const actions = {goto:'Открыть страницу', click:'Нажать', fill:'Заполнить', press:'Нажать клавишу', check:'Отметить', uncheck:'Снять отметку', select_option:'Выбрать вариант', visible:'Проверить видимость', has_text:'Проверить текст'};
+const actions = {goto:'Открыть страницу', click:'Нажать', fill:'Заполнить', press:'Нажать клавишу', check:'Отметить', uncheck:'Снять отметку', select_option:'Выбрать вариант', visible:'Проверить видимость', has_text:'Проверить текст', has_value:'Проверить значение', is_checked:'Проверить, что отмечено', is_unchecked:'Проверить, что не отмечено'};
 const locatorKinds = {role:'Роль',text:'Текст',label:'Подпись',placeholder:'Подсказка',test_id:'Test ID',title:'Title',alt:'Alt',css:'CSS'};
-const needsValue = new Set(['goto','fill','press','select_option','has_text']);
+const needsValue = new Set(['goto','fill','press','select_option','has_text','has_value']);
 let cases=[], runs=[], steps=[], active=null, polling=null, selected=new Set();
-let repairTarget=null, candidate=null;
-q('record-url').value=demoUrl;
-q('suggest-url').value=demoUrl;
-q('old-locator').value=JSON.stringify({by:'role',value:'button',name:'Включить проверку',exact:true},null,2);
+let repairTarget=null, candidate=null, launching=false;
+const expandedRuns = new Set();
+let recordingState="idle", recordingWorkflow=null, stopping=false, editorBusy=false;
+const editor=q('editor');
+editor.dataset.mode='case';
+let project=null, projects=[], lastProjectTab='tests';
+const settingsTabs=new Set(['browsers','ollama','prompts']);
+const projectSettingsKey="qa-active-project";
+const currentProject = () => projects.find(item=>item.id===project);
+const artifact = path => path+"?project="+encodeURIComponent(project);
+let standUrl='', recorderStarting=false, liveSteps=[], liveSignature='';
+let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
+const liveEdits=new Map(), liveDeleted=new Map();
 
 async function api(url, method='GET', body){
-  const res = await fetch(url,{method,headers:body===undefined?undefined:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});
+  const requestedProject=project;
+  const catalog=url.startsWith('/api/projects');
+  const headers=new Headers(body===undefined?{}:{'Content-Type':'application/json'});
+  if(!catalog&&requestedProject)headers.set('X-QA-Project',requestedProject);
+  const res = await fetch(url,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
   const data = await res.json();
+  if(!catalog&&requestedProject!==project)throw new DOMException('Проект переключён.','AbortError');
   if (!res.ok) throw Error(typeof data.detail==='string'?data.detail:'Не удалось выполнить действие.');
   return data;
 }
 function notice(text, bad=false){
+  if(editor.open){
+    const message=q('editor-notice');
+    message.hidden=!text;message.textContent=text||'';message.className=bad?'bad':'';
+    return;
+  }
   q('notice').hidden=!text;
   q('notice').textContent=text || '';
   q('notice').className=bad?'bad':'';
 }
-function work(fn){return async (event)=>{event?.preventDefault();try{await fn();}catch(e){notice(e.message || 'Ошибка.',true);}}}
+function work(fn){return async (event)=>{event?.preventDefault();try{await fn();}catch(e){if(e.name!=='AbortError')notice(e.message || 'Ошибка.',true);}}}
 function button(label, fn, cls='subtle'){const b=el('button',label,cls);b.type='button';b.addEventListener('click',work(fn));return b;}
+const actionDialog=q('action-dialog');
+let dialogTask=null, dialogOrigin=null, dialogBusy=false;
+function openAction({heading,description,label,danger=false,run}) {
+  dialogOrigin=document.activeElement;dialogTask={label,run};
+  q('dialog-heading').textContent=heading;q('dialog-description').textContent=description;
+  q('dialog-field').hidden=!label;
+  const input=q('dialog-input');
+  if(label)q('dialog-field').firstChild.textContent=label+' ';
+  input.value='';input.required=Boolean(label);
+  q('dialog-error').hidden=true;q('dialog-error').textContent='';
+  const submit=q('dialog-submit');
+  submit.textContent=danger?'Удалить':'Создать';submit.classList.toggle('danger',danger);
+  actionDialog.showModal();
+  (label?input:q('dialog-cancel')).focus();
+}
+function dialogError(message){
+  q('dialog-error').textContent=message;q('dialog-error').hidden=false;
+}
+q('dialog-cancel').addEventListener('click',()=>{if(!dialogBusy)actionDialog.close();});
+actionDialog.addEventListener('cancel',e=>{if(dialogBusy)e.preventDefault();});
+actionDialog.addEventListener('close',()=>{
+  if(actionDialog.open)return;
+  dialogTask=null;
+  if(dialogOrigin?.isConnected&&!dialogOrigin.closest('[hidden]'))dialogOrigin.focus();
+  else q('workspace').focus({preventScroll:true});
+  dialogOrigin=null;
+});
+q('action-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  if(!dialogTask||dialogBusy)return;
+  const name=q('dialog-input').value.trim();
+  if(dialogTask.label&&!name){dialogError('Введи название.');q('dialog-input').focus();return;}
+  dialogBusy=true;q('dialog-submit').disabled=q('dialog-cancel').disabled=true;
+  q('dialog-error').hidden=true;
+  try {await dialogTask.run(name);actionDialog.close();}
+  catch(err){dialogError(err.message||'Не удалось выполнить действие.');}
+  finally{dialogBusy=false;q('dialog-submit').disabled=q('dialog-cancel').disabled=false;}
+});
 function option(value,label){const node=el('option',label);node.value=value;return node;}
 function label(name, control){const l=el('label',name);l.append(control);return l;}
-function field(value,onChange,attrs={}){
-  const x=el('input'); x.value=value??'';
-  Object.assign(x,attrs); x.addEventListener('input',()=>{onChange(x.value);syncJson();});
+function wrappingField(){
+  const x=el('textarea',null,'wrap-field');x.rows=1;
+  return x;
+}
+function field(value,onChange,attrs={},control=el('input')){
+  const x=control; x.value=value??'';
+  Object.assign(x,attrs); x.addEventListener('input',()=>{onChange(x.value);syncDraftSteps();});
   return x;
 }
 function selectField(values, value, change){
   const x=el('select'); Object.entries(values).forEach(([k,v])=>x.append(option(k,v)));
   x.value=value; x.addEventListener('change',()=>change(x.value)); return x;
 }
+const binPath='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7';
+function paintProjects(){
+  const list=q('project-list');list.replaceChildren();
+  for(const item of projects){
+    const b=button(item.name,async()=>{
+      if(settingsTabs.has(location.hash.slice(1)))location.hash=lastProjectTab;
+      if(project!==item.id)await activateProject(item.id);
+    },'project-item');
+    b.setAttribute('aria-pressed',String(project===item.id));b.title=item.name;
+    const remove=iconButton('Удалить проект «'+item.name+'»',binPath,()=>confirmDeleteProject(item),'project-remove');
+    remove.setAttribute('aria-haspopup','dialog');
+    const row=el('div',null,'project-row');
+    row.append(b,remove);list.append(row);
+  }
+}
+async function activateProject(id){
+  project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
+  repairTarget=null;candidate=null;active=null;notice('');
+  if(polling){clearTimeout(polling);polling=null;}
+  recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
+  resetLive();standUrl='';recorderStarting=false;q('stand-url').value='';
+  q('open-recorder').disabled=true;editor.dataset.mode='case';
+  q('stand-url').disabled=q('save-project-config').disabled=true;
+  editor.close();
+  q('run-list').replaceChildren();
+  q('run-filter').value='all';paintCases();paintProjects();
+  if(id)localStorage.setItem(projectSettingsKey,id);else localStorage.removeItem(projectSettingsKey);
+  paintTabs();
+  if(id){
+    await Promise.all([loadCases(),loadProjectConfig(),recording()]);
+    if(project===id)q('open-recorder').disabled=false;
+  }
+}
+async function loadProjects(preferred=project){
+  projects=await api('/api/projects');
+  await activateProject(projects.find(p=>p.id===preferred)?.id??projects[0]?.id??null);
+}
+q('new-project').addEventListener('click',()=>openAction({
+  heading:'Новый проект',description:'У проекта будут свои параметры, тесты и результаты.',label:'Название проекта',
+  run:async name=>{
+    const item=await api('/api/projects','POST',{name});
+    location.hash='project-main';await loadProjects(item.id);notice('Проект создан.');
+  }
+}));
+function confirmDeleteProject(item){
+  openAction({heading:'Удалить проект «'+item.name+'»?',description:'Все тесты, настройки и результаты прогонов этого проекта будут удалены безвозвратно.',danger:true,
+    run:async()=>{
+      await api('/api/projects/'+item.id,'DELETE');
+      if(project===item.id)await loadProjects();
+      else{
+        projects=projects.filter(p=>p.id!==item.id);
+        paintProjects();
+      }
+      notice('Проект удалён.');
+    }
+  });
+}
 function paintTabs(){
   let target=location.hash.slice(1);
-  if(!['tests','runs','ollama'].includes(target))target='tests';
-  document.querySelectorAll('.view').forEach(x=>x.hidden=x.id!==target);
+  if(!settingsTabs.has(target)&&!['project-main','tests','runs'].includes(target))target='tests';
+  if(target!=='tests'&&editor.open){liveStepDialog.close();editor.close();}
+  const item=currentProject();
+  const settings=settingsTabs.has(target);
+  if(!settings)lastProjectTab=target;
+  const back=q('back-to-project');
+  back.hidden=!item||!settings;
+  back.href='#'+lastProjectTab;
+  q('project-top').hidden=!item||settings;
+  q('tests-heading').hidden=target!=='tests';
+  document.querySelectorAll('[data-settings]').forEach(x=>settings?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
+  q('empty-workspace').hidden=Boolean(item);
+  document.querySelectorAll('.view').forEach(x=>x.hidden=!item||x.id!==target);
   document.querySelectorAll('[data-tab]').forEach(x=>x.dataset.tab===target?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
+  q('crumb').textContent=settings?'Настройки':(item?.name??'Проекты');
+  if(!item)return;
   if(target==='runs') work(loadRuns)();
   if(target==='ollama') work(loadModels)();
+  if(target==='prompts') work(loadPrompts)();
+  if(target==='browsers') work(loadBrowserSettings)();
 }
 window.addEventListener('hashchange',paintTabs);
+document.querySelector('.skip').addEventListener('click',event=>{
+  event.preventDefault();
+  q('workspace').focus();
+});
 
+function table(columns, name){
+  const wrap=el('div',null,'table-wrap');
+  const grid=el('table'); grid.setAttribute('aria-label',name);
+  const thead=grid.createTHead(), row=thead.insertRow();
+  for(const column of columns){const th=el('th');th.scope='col';
+    if(typeof column==='string')th.textContent=column;else th.append(column);row.append(th);}
+  const body=grid.createTBody(); wrap.append(grid);return {wrap,body};
+}
+function boxCheck(labelText){
+  const check=el('input');check.type='checkbox';check.setAttribute('aria-label',labelText);return check;
+}
+function selections(){
+  q('bulk-actions').hidden=!selected.size;
+  q('selected-count').textContent='Выбрано: '+selected.size;
+  q('start-run').disabled=launching||!selected.size;
+  q('clear-selection').disabled=launching;
+  const all=q('select-visible');
+  if(all){
+    const choices=[...q('cases').querySelectorAll('tbody input[type=checkbox]')];
+    all.checked=choices.length>0&&choices.every(x=>x.checked);
+    all.indeterminate=!all.checked&&choices.some(x=>x.checked);
+  }
+}
+function conditionField(entry,role,title){
+  const select=el('select',null,'case-condition');
+  select.setAttribute('aria-label',title+' для '+entry.name);
+  select.append(option('','Не выбрано'),...cases.filter(x=>x.role===role).map(x=>option(x.id,x.name)));
+  select.value=entry[role]||'';
+  select.disabled=select.options.length===1;
+  select.addEventListener('change',work(async()=>{
+    const {id,...data}=entry, row=select.closest('tr');
+    row.inert=true;
+    try {
+      const updated=await api('/api/cases/'+id,'PUT',{...data,[role]:select.value||null});
+      Object.assign(entry,updated);
+      notice(title+(updated[role]?' сохранено.':' снято.'));
+    }catch(error){
+      select.value=data[role]||'';throw error;
+    }finally{
+      row.inert=false;
+      if(select.isConnected)select.focus({preventScroll:true});
+    }
+  }));
+  return select;
+}
+const emptyTests='Тестов пока нет. Нажми «Записать тест».';
+const caseTables=[
+  ['cases','test','Тесты',emptyTests],
+  ['before-cases','precondition','Предусловия','Перетащи сюда тест, чтобы сделать его предусловием.'],
+  ['after-cases','postcondition','Постусловия','Перетащи сюда тест, чтобы сделать его постусловием.']
+];
+const moveDialog=q('move-case');
+let draggedCase=null;
+async function moveCase(entry,role,heading){
+  if(!cases.includes(entry)||entry.role===role)return;
+  const {id,...data}=entry;
+  await api('/api/cases/'+id,'PUT',{...data,role,precondition:null,postcondition:null});
+  await loadCases();
+  notice('Сценарий перенесён в таблицу «'+heading+'».');
+}
+function chooseTable(entry,target){
+  const destinations=q('move-destinations');
+  destinations.replaceChildren();
+  q('move-name').textContent=entry.name;
+  q('move-warning').hidden=!(entry.precondition||entry.postcondition);
+  moveDialog.setAttribute('aria-describedby',q('move-warning').hidden?'move-name':'move-name move-warning');
+  for(const [,role,heading] of caseTables){
+    if(role===entry.role||(target&&role!==target))continue;
+    destinations.append(button(target?'Перенести в «'+heading+'»':heading,()=>{
+      moveDialog.close();
+      return moveCase(entry,role,heading);
+    }));
+  }
+  moveDialog.showModal();
+}
+q('move-cancel').addEventListener('click',()=>moveDialog.close());
+function endDrag(){
+  draggedCase=null;
+  document.querySelectorAll('.case-grid.drop-target').forEach(grid=>grid.classList.remove('drop-target'));
+}
+function enableDrop(wrap,role,heading){
+  wrap.addEventListener('dragover',event=>{
+    if(!draggedCase||draggedCase.role===role)return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect='move';
+    wrap.classList.add('drop-target');
+  });
+  wrap.addEventListener('dragleave',event=>{
+    if(!wrap.contains(event.relatedTarget))wrap.classList.remove('drop-target');
+  });
+  wrap.addEventListener('drop',event=>{
+    const entry=draggedCase;
+    if(!entry||entry.role===role)return;
+    event.preventDefault();
+    endDrag();
+    if(entry.precondition||entry.postcondition)chooseTable(entry,role);
+    else work(()=>moveCase(entry,role,heading))();
+  });
+}
+function paintCases(){
+  endDrag();
+  q('case-count').textContent=cases.length;
+  for(const [rootId,role,heading,empty] of caseTables){
+    const visible=cases.filter(x=>x.role===role), runnable=role==='test';
+    const ring=q(role+'-count');
+    ring.textContent=visible.length;
+    ring.style.setProperty('--share',(cases.length?100*visible.length/cases.length:0)+'%');
+    const root=q(rootId);root.replaceChildren();
+    const columns=['','Название',runnable?'Предусловие':'',runnable?'Постусловие':'','Шаги','Действия'];
+    let all=null;
+    if(runnable){
+      all=boxCheck('Выбрать все видимые тесты');all.id='select-visible';all.disabled=!visible.length;
+      columns[0]=all;
+    }
+    const {wrap,body}=table(columns,heading);wrap.classList.add('case-grid');
+    enableDrop(wrap,role,heading);
+    if(!visible.length){
+      const cell=body.insertRow().insertCell();cell.colSpan=columns.length;
+      const note=el('div',empty,'empty');
+      if(runnable)note.id='empty-tests';
+      cell.append(note);
+    }
+    all?.addEventListener('change',()=>{
+      for(const entry of visible)all.checked?selected.add(entry.id):selected.delete(entry.id);
+      for(const check of body.querySelectorAll('input[type=checkbox]')){
+        check.checked=all.checked;check.closest('tr').classList.toggle('selected',all.checked);
+      }
+      selections();
+    });
+    for(const entry of visible){
+      const row=body.insertRow(), pick=row.insertCell();
+      if(runnable){
+        const check=boxCheck('Выбрать '+entry.name);check.checked=selected.has(entry.id);
+        row.classList.toggle('selected',check.checked);
+        check.addEventListener('change',()=>{
+          check.checked?selected.add(entry.id):selected.delete(entry.id);
+          row.classList.toggle('selected',check.checked);selections();
+        });
+        pick.append(check);
+      }
+      const title=el('div',null,'case-title');
+      const grip=button('⠿',()=>chooseTable(entry),'case-grip');
+      grip.setAttribute('aria-label','Переместить '+entry.name);
+      grip.setAttribute('aria-haspopup','dialog');
+      grip.title='Перетащи в другую таблицу или нажми, чтобы выбрать её';
+      const name=button(entry.name,()=>edit(entry),'text-button');name.title=entry.name;
+      const titleCell=row.insertCell();
+      title.append(grip,name);titleCell.append(title);
+      row.draggable=true;
+      row.addEventListener('dragstart',event=>{
+        draggedCase=entry;
+        event.dataTransfer.effectAllowed='move';
+        event.dataTransfer.setData('application/x-qa-case',entry.id);
+      });
+      row.addEventListener('dragend',endDrag);
+      if(runnable){
+        row.insertCell().append(conditionField(entry,'precondition','Предусловие'));
+        row.insertCell().append(conditionField(entry,'postcondition','Постусловие'));
+      }else titleCell.colSpan=3;
+      row.insertCell().textContent=entry.steps.length;
+      const actions=el('div',null,'row case-row-actions');
+      const editButton=button('Править',()=>edit(entry));editButton.setAttribute('aria-label','Править '+entry.name);
+      const codeButton=button('Код',()=>showCode(entry));codeButton.setAttribute('aria-label','Посмотреть код '+entry.name);
+      const more=button('⋯',()=>confirmDeleteCase(entry));more.setAttribute('aria-label','Действия с '+entry.name);more.title='Удалить сценарий';more.setAttribute('aria-haspopup','dialog');
+      actions.append(editButton,codeButton,more);
+      row.insertCell().append(actions);
+    }
+    root.append(wrap);
+  }
+  updateRecorderEntry();
+  selections();
+}
 async function loadCases(){
   cases=await api('/api/cases');
   selected=new Set([...selected].filter(id=>cases.some(x=>x.id===id&&x.role==='test')));
-  const root=q('cases');root.replaceChildren();
-  for(const [role,title] of [['test','Тесты'],['precondition','Предусловия']]){
-    root.append(el('h3',title));
-    const list=el('ul',null,'case-list'); const items=cases.filter(x=>x.role===role);
-    if(!items.length)list.append(el('li','Пока пусто.'));
-    for(const entry of items){
-      const li=el('li');const group=el('div',null,'row');
-      const name=el('strong',entry.name);
-      if(role==='test'){
-        const check=el('input');check.type='checkbox';check.checked=selected.has(entry.id);check.setAttribute('aria-label','Выбрать '+entry.name);
-        check.addEventListener('change',()=>{check.checked?selected.add(entry.id):selected.delete(entry.id);q('start-run').disabled=!selected.size;});
-        group.append(check);
-      }
-      group.append(name,el('small',entry.steps.length+' шаг.'));
-      li.append(group,button('Править',()=>edit(entry)));list.append(li);
-    }
-    root.append(list);
-  }
-  q('start-run').disabled=!selected.size;
+  paintCases();
 }
+q('clear-selection').addEventListener('click',()=>{selected.clear();paintCases();q('select-visible')?.focus();});
+async function loadProjectConfig(){
+  const data=await api('/api/project/config');
+  standUrl=data.url;q('stand-url').value=standUrl;
+  q('stand-url').disabled=q('save-project-config').disabled=false;
+}
+q('project-config').addEventListener('submit',work(async()=>{
+  const data=await api('/api/project/config','PUT',{url:q('stand-url').value.trim()});
+  standUrl=data.url;q('stand-url').value=standUrl;
+  notice('URL стенда сохранён.');
+}));
+q('open-recorder').addEventListener('click',work(async()=>{
+  if(recordingDraft){
+    edit(recordingDraft,{draft:true});
+    return;
+  }
+  active=null;steps=[];q('step-list').replaceChildren();
+  q('case-name').value=recordingName||'Новый UI-тест';
+  q('case-url').value=recordingUrl||standUrl;
+  q('editor-notice').hidden=true;
+  setEditorMode(recordingState==='idle'?'setup':'capture');
+  editor.showModal();
+  if(recordingState==='idle'){
+    if(standUrl)await startRecording();
+    else q('case-url').focus();
+  }else if(recordingState==='finished'&&recordingWorkflow==='draft'){
+    await reviewRecording();
+  }else{
+    paintLive(liveSteps,true);
+    q('case-name').focus();
+  }
+}));
+async function startRecording(){
+  if(recorderStarting||recordingState!=='idle'||!q('case-url').reportValidity())return;
+  recordingUrl=q('case-url').value.trim();recordingName=q('case-name').value;
+  recorderStarting=true;setEditorMode('capture');
+  try{
+    await api('/api/recording/start','POST',{url:recordingUrl});
+    await recording();
+  }catch(error){
+    if(error.name!=='AbortError'&&recordingState==='idle')setEditorMode('setup');
+    throw error;
+  }finally{
+    recorderStarting=false;updateEditorControls();
+  }
+}
+q('start-record').addEventListener('click',work(startRecording));
 function newStep(action='goto'){
   return {action,title:actions[action],locator:action==='goto'?null:{by:'role',value:'button',name:null,exact:true},value:action==='goto'?(q('case-url').value||demoUrl):needsValue.has(action)?'':null,secret:null};
 }
-function syncJson(){q('steps-json').value=JSON.stringify(steps,null,2);}
-function move(i,d){
-  if(i+d<0||i+d>=steps.length)return;
-  [steps[i],steps[i+d]]=[steps[i+d],steps[i]];
-  paintSteps();
+function syncDraftSteps(){
+  if(editor.dataset.mode==='draft'&&recordingDraft){
+    recordingDraft.steps=steps;
+    paintRecordingCode(steps,q('case-url').value);
+    updateEditorControls();
+  }
 }
-function paintSteps(){
-  const root=q('step-list');root.replaceChildren();
+function locatorInput(l){
+  if(l.by==='css')return l.value;
+  if(l.by==='role')return 'role='+l.value+(l.name==null?'':'[name='+JSON.stringify(l.name)+']');
+  return l.by+'='+l.value;
+}
+function parseLocatorInput(raw){
+  const value=raw.trim();
+  const role=value.match(/^role=([\w-]+)(?:\[name=("(?:[^"\\]|\\.)*")\])?$/);
+  if(role){
+    try{return {by:'role',value:role[1],name:role[2]?JSON.parse(role[2]):null};}catch{}
+  }
+  const field=value.match(/^(text|label|alt|title|placeholder|test_id|data-testid)=(.*)$/s);
+  if(field)return {by:field[1]==='data-testid'?'test_id':field[1],value:field[2],name:null};
+  const xpath=/^(?:\(*\.?\/|\.\.)/.test(value);
+  return {by:'css',value:xpath&&!value.startsWith('//')?'xpath='+value:value,name:null};
+}
+function locatorKind(l){
+  if(l.by!=='css')return locatorKinds[l.by]||l.by;
+  if(/^(?:xpath=|\/\/|\.\.|\(+\/\/)/.test(l.value))return 'XPath';
+  if(/^(?:id=|#[\w\u0080-\uffff-]+$)/.test(l.value))return 'HTML ID';
+  if(l.value.startsWith('role='))return 'Селектор Playwright';
+  return 'CSS';
+}
+function addLocatorField(grid,step,i){
+  const l=step.locator;
+  const block=el('div',null,'step-locator');
+  const line=el('div',null,'locator-entry');
+  const info=el('div',null,'row locator-info'), hint=el('small',null,'locator-detected');
+  hint.id='locator-kind-'+i;hint.setAttribute('aria-live','polite');
+  const mode=selectField({exact:'Совпадает целиком',partial:'Содержит фрагмент'},l.exact===false?'partial':'exact',v=>{
+    l.exact=v==='exact';syncDraftSteps();
+  });
+  mode.setAttribute('aria-label','Совпадение');
+  function describe(){
+    mode.hidden=['test_id','css'].includes(l.by)||(l.by==='role'&&!l.name);
+    hint.textContent=locatorKind(l)+(l.by==='role'&&l.name?' · имя элемента':'');
+    if(l.by==='css'&&/^[\w-]+$/.test(l.value))hint.textContent+=' · Для поиска по ID добавь # в начале';
+    input.setCustomValidity(!l.value?'Введи локатор.':l.value.length>1000||l.name?.length>400?'Слишком длинный локатор.':'');
+  }
+  const input=field(locatorInput(l),v=>{
+    Object.assign(l,parseLocatorInput(v));
+    describe();
+  },{required:true,spellcheck:false,placeholder:'#rating, //a[@id="rating"] или text=Рейтинг'},wrappingField());
+  input.setAttribute('aria-describedby',hint.id);
+  line.append(label('Локатор',input),button('Подобрать локатор',()=>{
+    if(!input.reportValidity())return;
+    openSuggestion({step_index:i,title:step.title,url:stepUrl(steps,i,q('case-url').value.trim()),locator:l,fromEditor:true});
+  },'subtle step-suggest'));
+  info.append(hint,mode);
+  block.append(line,info);
+  if(l.within||l.has||l.has_text)block.append(el('small',locatorText(l).split('\n').slice(1).join(' · '),'locator-scope'));
+  grid.append(block);
+  describe();
+}
+function expandedStep(){
+  return [...q('step-list').children].findIndex(row=>row.querySelector('details').open);
+}
+function moveStep(from,to){
+  if(from===to||to<0||to>=steps.length)return;
+  const opened=steps[expandedStep()];
+  const [step]=steps.splice(from,1);
+  steps.splice(to,0,step);
+  paintSteps(steps.indexOf(opened));
+  q('step-list').children[to].querySelector('.step-grip').focus();
+}
+function stepReordering(root){
+  const hint=q('step-move-hint');
+  hint.hidden=true;
+  let dragged=null, selected=null;
+  function clearSelection(){
+    if(selected===null)return;
+    root.children[selected].querySelector('.step-grip').setAttribute('aria-pressed','false');
+    selected=null;
+    hint.hidden=true;
+  }
+  return function createGrip(row,i){
+    const grip=button('⠿',()=>{
+      if(selected!==null){
+        const from=selected;
+        clearSelection();
+        moveStep(from,i);
+        return;
+      }
+      selected=i;
+      grip.setAttribute('aria-pressed','true');
+      hint.textContent='Нажми на ручку другой строки, чтобы переместить шаг '+(i+1)+'. Повторное нажатие отменит выбор.';
+      hint.hidden=false;
+    },'case-grip step-grip');
+    grip.disabled=steps.length<2;
+    grip.draggable=!grip.disabled;
+    grip.setAttribute('aria-label','Переместить шаг '+(i+1));
+    grip.setAttribute('aria-pressed','false');
+    grip.title='Перетащи шаг или перемести стрелками на клавиатуре';
+    grip.addEventListener('keydown',event=>{
+      if(event.key==='Escape'&&selected!==null){
+        event.preventDefault();
+        clearSelection();
+        return;
+      }
+      if(!['ArrowUp','ArrowDown'].includes(event.key))return;
+      event.preventDefault();
+      moveStep(i,i+(event.key==='ArrowUp'?-1:1));
+    });
+    grip.addEventListener('dragstart',event=>{
+      clearSelection();
+      dragged=i;
+      event.dataTransfer.effectAllowed='move';
+      event.dataTransfer.setData('application/x-qa-step',String(i));
+      event.dataTransfer.setDragImage(row,12,16);
+      row.classList.add('dragging');
+    });
+    grip.addEventListener('dragend',()=>{
+      dragged=null;
+      row.classList.remove('dragging');
+      root.querySelector('[data-drop]')?.removeAttribute('data-drop');
+    });
+    row.addEventListener('dragover',event=>{
+      if(dragged===null||dragged===i)return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect='move';
+      row.dataset.drop=dragged<i?'after':'before';
+    });
+    row.addEventListener('dragleave',event=>{
+      if(!row.contains(event.relatedTarget))delete row.dataset.drop;
+    });
+    row.addEventListener('drop',event=>{
+      if(dragged===null)return;
+      event.preventDefault();
+      moveStep(dragged,i);
+    });
+    return grip;
+  };
+}
+function paintSteps(expand=null){
+  const root=q('step-list');
+  const opened=expand??expandedStep();
+  const createGrip=stepReordering(root);
+  root.replaceChildren();
   steps.forEach((s,i)=>{
-    const row=el('div',null,'step-row'), top=el('div',null,'topline'), tools=el('div',null,'step-tools');
-    const up=button('↑',()=>move(i,-1));up.disabled=i===0;up.setAttribute('aria-label','Поднять шаг '+(i+1));
-    const down=button('↓',()=>move(i,1));down.disabled=i===steps.length-1;down.setAttribute('aria-label','Опустить шаг '+(i+1));
-    tools.append(up,down,button('Удалить',()=>{steps.splice(i,1);paintSteps();},'danger'));
-    top.append(el('strong','Шаг '+(i+1)),tools);
+    const row=el('div',null,'step-row'), details=el('details');
+    details.name='editor-step';details.open=i===opened;
+    const grip=createGrip(row,i);
+    const remove=iconButton('Удалить шаг '+(i+1),binPath,()=>{
+      const current=steps[expandedStep()];
+      steps.splice(i,1);
+      paintSteps(steps.indexOf(current));
+      const next=root.children[Math.min(i,steps.length-1)];
+      (next?.querySelector('summary')??q('add-step')).focus();
+    },'step-remove');
     const grid=el('div',null,'grid-fields');
     grid.append(label('Действие',selectField(actions,s.action,(v)=>{steps[i]=newStep(v);paintSteps();})),
-      label('Описание в отчёте',field(s.title,v=>s.title=v,{required:true,maxLength:180})));
-    if(s.locator){
-      const l=s.locator;
-      grid.append(label('Тип локатора',selectField(locatorKinds,l.by,v=>{l.by=v;l.name=null;paintSteps();})),
-        label('Значение локатора',field(l.value,v=>l.value=v,{required:true,maxLength:1000})));
-      if(l.by==='role')grid.append(label('Доступное имя',field(l.name,v=>l.name=v||null)));
-      const exact=el('input');exact.type='checkbox';exact.checked=l.exact!==false;exact.addEventListener('change',()=>{l.exact=exact.checked;syncJson();});
-      if(!['test_id','css'].includes(l.by))grid.append(label('Точное совпадение',exact));
-      if(active)tools.append(button('Ollama',()=>{
-        const saved=cases.find(x=>x.id===active);
-        if(!saved||saved.name!==q('case-name').value.trim()||saved.url!==q('case-url').value.trim()||
-          saved.role!==q('case-role').value||saved.precondition!==(q('precondition').value||null)||
-          JSON.stringify(saved.steps)!==JSON.stringify(steps))throw Error('Сначала сохрани текущие правки.');
-        openSuggestion({case_id:active,step_index:i,title:s.title,url:saved.url,locator:l},'Уточнить локатор для этого действия');
-      }));
-    }
-    if(needsValue.has(s.action)&&!s.secret)grid.append(label(s.action==='goto'?'Адрес страницы':'Значение',field(s.value,v=>s.value=v,{required:s.action!=='fill',maxLength:2048})));
+      label('Описание в отчёте',field(s.title,v=>s.title=v,{required:true,maxLength:180},wrappingField())));
+    if(s.locator)addLocatorField(grid,s,i);
+    if(needsValue.has(s.action)&&!s.secret)grid.append(label(s.action==='goto'?'Адрес страницы':'Значение',field(s.value,v=>s.value=v,{required:!['fill','has_value'].includes(s.action),maxLength:2048})));
     if(s.action==='fill')grid.append(label('Переменная окружения вместо текста',field(s.secret,v=>{s.secret=v||null;if(v)s.value=null;else if(s.value==null)s.value='';},{placeholder:'Например QA_PASSWORD'})));
-    row.append(top,grid);root.append(row);
+    const summary=el('summary');
+    function updateSummary(){
+      summary.textContent=(i+1)+'. '+s.title;
+      if(editor.dataset.mode==='draft'&&(s.locator||s.action==='goto')){
+        summary.append(el('code',s.locator?locatorText(s.locator):s.value,'step-target'));
+      }
+    }
+    updateSummary();
+    row.addEventListener('input',updateSummary);
+    row.addEventListener('change',updateSummary);
+    details.append(summary,grid);
+    row.append(grip,details,remove);root.append(row);
   });
-  syncJson();
+  syncDraftSteps();
 }
-function edit(current){
+function edit(current, {draft=false}={}){
   active=current?.id??null;
   q('case-name').value=current?.name??'';q('case-url').value=current?.url??demoUrl;
   steps=current?structuredClone(current.steps):[newStep()];
-  q('case-role').value=current?.role??'test';
-  q('precondition').replaceChildren(option('','Без предусловия'));
-  for(const entry of cases.filter(x=>x.role==='precondition'&&x.id!==active))q('precondition').append(option(entry.id,entry.name));
-  q('precondition').value=current?.precondition??'';q('precondition').disabled=q('case-role').value==='precondition';
-  q('delete-case').hidden=!active;q('editor').hidden=false;paintSteps();q('editor').scrollIntoView({block:'start'});q('case-name').focus({preventScroll:true});
+  setEditorMode(draft?'draft':'case');
+  q('editor-notice').hidden=true;
+  paintSteps(-1);
+  if(!editor.open)editor.showModal();
+  editor.querySelector('.editor-body').scrollTop=0;
+  q('case-name').focus({preventScroll:true});
 }
-q('case-role').addEventListener('change',()=>{q('precondition').disabled=q('case-role').value==='precondition';if(q('precondition').disabled)q('precondition').value='';});
-q('add-step').addEventListener('click',()=>{steps.push(newStep('visible'));paintSteps();});
-q('load-json').addEventListener('click',work(async()=>{
-  const parsed=JSON.parse(q('steps-json').value);
-  if(!Array.isArray(parsed)||parsed.length>150||parsed.some(s=>!s||!Object.hasOwn(actions,s.action)||typeof s.title!=='string'))throw Error('Нужен список шагов поддерживаемых типов.');
-  steps=parsed;paintSteps();notice('Шаги обновлены в редакторе. Сохрани тест, чтобы применить изменения.');
-}));
-q('close-edit').addEventListener('click',()=>{q('editor').hidden=true;});
-q('new-case').addEventListener('click',()=>edit(null));
+q('add-step').addEventListener('click',()=>{steps.push(newStep('visible'));paintSteps(steps.length-1);});
+q('close-edit').addEventListener('click',()=>editor.close());
+editor.addEventListener('cancel',e=>{if(q('close-edit').disabled)e.preventDefault();});
+q('case-name').addEventListener('input',()=>{
+  if(editor.dataset.mode!=='case')recordingName=q('case-name').value;
+  if(editor.dataset.mode==='draft')recordingDraft.name=recordingName;
+});
+q('case-url').addEventListener('input',()=>{
+  if(editor.dataset.mode==='draft'){
+    recordingDraft.url=q('case-url').value;
+    paintRecordingCode(steps,recordingDraft.url);
+  }
+});
 q('edit-case').addEventListener('submit',work(async()=>{
-  const data={name:q('case-name').value.trim(),url:q('case-url').value.trim(),role:q('case-role').value,precondition:q('precondition').value||null,steps};
-  await api(active?'/api/cases/'+active:'/api/cases',active?'PUT':'POST',data);
-  await loadCases();q('editor').hidden=true;notice('Тест сохранён.');
+  if(editorBusy)return;
+  const mode=editor.dataset.mode;
+  if(mode==='setup'){await startRecording();return;}
+  if(q('save-edit').disabled)return;
+  if(mode==='capture'&&recordingState==='recording'){await stopRecording(true);return;}
+  editorBusy=true;updateEditorControls();
+  try {
+    const saved=cases.find(x=>x.id===active);
+    const data={name:q('case-name').value.trim(),url:q('case-url').value.trim(),role:saved?.role||'test',
+      precondition:saved?.precondition??null,postcondition:saved?.postcondition??null,tags:saved?.tags||[],group:saved?.group??null,steps};
+    if(mode==='draft'){
+      await api('/api/recording/save','POST',data);
+    }else if(mode==='capture'){
+      await api('/api/recording/finish','POST',{name:data.name});
+    }else{
+      await api(active?'/api/cases/'+active:'/api/cases',active?'PUT':'POST',data);
+    }
+    editor.close();
+    if(mode!=='case'){recordingState='idle';resetLive();}
+    await loadCases();notice('Тест сохранён.');
+  }finally{
+    editorBusy=false;updateEditorControls();
+  }
 }));
-q('delete-case').addEventListener('click',work(async()=>{
-  if(!active||!confirm('Удалить сценарий? Старые прогоны сохранятся.'))return;
-  await api('/api/cases/'+active,'DELETE');q('editor').hidden=true;await loadCases();notice('Сценарий удалён.');
-}));
-q('demo-case').addEventListener('click',work(async()=>{const item=await api('/api/demo-case','POST',{});selected.add(item.id);await loadCases();notice('Демо добавлено и выбрано для запуска.');}));
-
-async function recording(){
-  const {status}=await api('/api/recording');
-  q('record-actions').hidden=status==='idle';
-  q('finish').disabled=q('cancel').disabled=status==='recording';
-  q('record').querySelector('button').disabled=status!=='idle';
-  q('record-state').textContent={idle:'',recording:'Идёт запись. Чтобы сохранить действия, закрой окно браузера записи.',finished:'Окно закрыто. Теперь можно сохранить или отменить запись.'}[status];
-  if(status==='recording'&&!polling)polling=setInterval(work(recording),1200);
-  if(status!=='recording'&&polling){clearInterval(polling);polling=null;}
+function confirmDeleteCase({id,name}){
+  openAction({heading:'Удалить сценарий?',description:'«'+name+'». Старые прогоны сохранятся.',danger:true,
+    run:async()=>{await api('/api/cases/'+id,'DELETE');editor.close();await loadCases();notice('Сценарий удалён.');}
+  });
 }
-q('record').addEventListener('submit',work(async()=>{await api('/api/recording/start','POST',{url:q('record-url').value});await recording();notice('Playwright запускает окно записи.');}));
-q('finish').addEventListener('click',work(async()=>{const item=await api('/api/recording/finish','POST',{name:q('record-name').value.trim()||'Новый UI-тест'});await recording();await loadCases();notice('Запись сохранена. Проверь шаги перед запуском.');edit(item);}));
-q('cancel').addEventListener('click',work(async()=>{await api('/api/recording','DELETE');await recording();notice('Запись отменена.');}));
+q('delete-case').addEventListener('click',()=>{
+  const entry=cases.find(item=>item.id===active);
+  if(entry)confirmDeleteCase(entry);
+});
+function resetLive(){
+  paintInspector(null);
+  liveEdits.clear();liveDeleted.clear();liveSteps=[];liveSignature='';liveStepDialog.close();
+  recordingDraft=null;recordingName=recordingUrl='';
+  q('live-code').hidden=true;q('live-code-output').textContent='';
+  q('live-steps').replaceChildren();
+}
+function livePatch(raw,i){
+  const found=liveEdits.get(i);
+  return found&&found.action===raw.action&&sameLocator(found.original,raw.locator)?found.patch:{};
+}
+function updateLive(raw,i,patch){
+  liveEdits.set(i,{action:raw.action,original:raw.locator,patch:{...livePatch(raw,i),...patch}});
+}
+function isLiveDeleted(raw,i){
+  const deleted=liveDeleted.get(i);
+  return Boolean(deleted&&deleted.action===raw.action&&sameLocator(deleted.locator,raw.locator));
+}
+function retainedLive(captured){
+  return captured.flatMap((raw,i)=>isLiveDeleted(raw,i)?[]:[{...raw,...livePatch(raw,i)}]);
+}
+// Workers started before click roles were recorded still send the original automatic title.
+function describeRecordedClick(step){
+  if(step.action!=='click'||!/^Нажать «.+»$/u.test(step.title))return step;
+  const locator=step.locator;
+  let role=locator?.by==='role'?locator.value:null;
+  if(locator?.by==='css'){
+    const tag=locator.value.match(/(?:^| > )(a|button|footer):nth-of-type\(\d+\)$/)?.[1];
+    if(tag)role={a:'link',button:'button',footer:'contentinfo'}[tag];
+  }
+  if(role==='contentinfo')return {...step,title:'Нажать на подвал страницы'};
+  if(role!=='link'&&role!=='button')return step;
+  return {...step,title:step.title.replace('Нажать',role==='link'?'Нажать ссылку':'Нажать кнопку')};
+}
+function paintLiveCode(captured){
+  paintRecordingCode(retainedLive(captured),recordingUrl||standUrl||demoUrl);
+}
+function paintRecordingCode(items,url){
+  const preview=q('live-code'), output=q('live-code-output');
+  preview.hidden=!items.length;
+  const previewSteps=items.map(s=>{
+    if(s.action==='fill'&&!s.secret)return {...s,value:'<значение скрыто>'};
+    if(s.action==='press'&&s.value==null)return {...s,value:'Enter'};
+    if(s.action==='select_option'&&s.value==null)return {...s,value:'<выбранный вариант>'};
+    return s;
+  });
+  try{
+    renderPython(output,items.length?scenarioCode({url,steps:previewSteps}):'');
+  }catch{
+    output.textContent='Проверь действие и локатор в редакторе шагов.';
+  }
+}
+function iconButton(label,path,fn,cls){
+  const control=button(null,fn,'icon-button '+cls);
+  const ns='http://www.w3.org/2000/svg', icon=document.createElementNS(ns,'svg'), stroke=document.createElementNS(ns,'path');
+  icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
+  stroke.setAttribute('d',path);icon.append(stroke);control.append(icon);
+  control.setAttribute('aria-label',label);control.title=label;
+  return control;
+}
+function deleteLiveStep(i,number){
+  const raw=liveSteps[i], owner=project;
+  if(!raw||recordingState!=='recording'||isLiveDeleted(raw,i))return;
+  openAction({heading:'Удалить шаг '+number+'?',description:'Шаг будет исключён из записи без возможности восстановления.',danger:true,
+    run:()=>{
+      if(project!==owner||recordingState!=='recording')throw Error('Запись завершилась. Удали шаг в редакторе записи.');
+      const current=liveSteps[i];
+      if(!current||current.action!==raw.action||!sameLocator(current.locator,raw.locator))throw Error('Шаг изменился. Открой его заново.');
+      liveDeleted.set(i,{action:current.action,locator:current.locator});liveEdits.delete(i);
+      paintLive(liveSteps,true);
+    }
+  });
+}
+function locatorText(locator){
+  if(!locator)return '—';
+  const kind=locator.by==='css'&&locator.value.startsWith('#')?'CSS':locatorKind(locator);
+  const parts=[kind+': '+locator.value+(locator.name?' · '+locator.name:'')];
+  if(locator.exact===false&&!['css','test_id'].includes(locator.by))parts.push('Частичное совпадение');
+  if(locator.within)parts.push('Область поиска: '+locatorText(locator.within));
+  if(locator.has)parts.push('Вложенный элемент: '+locatorText(locator.has));
+  if(locator.has_text)parts.push('Содержит текст: '+locator.has_text);
+  return parts.join('\n');
+}
 
+const liveStepDialog=q('live-step-dialog');
+let liveDialogIndex=-1;
+function locatorTabs(toolbar,panels,onSwitch){
+  const tabs=el('div',null,'segmented locator-tabs');
+  tabs.setAttribute('role','tablist');
+  tabs.setAttribute('aria-label','Способ выбора локатора');
+  const names=['Базовый','Ручной','ИИ'];
+  function switchTo(index,focus){
+    panels.forEach((panel,i)=>{
+      const tab=tabs.children[i];
+      panel.hidden=i!==index;
+      tab.setAttribute('aria-selected',String(i===index));
+      tab.tabIndex=i===index?0:-1;
+    });
+    onSwitch(panels[index]);
+    if(focus)tabs.children[index].focus();
+  }
+  panels.forEach((panel,i)=>{
+    const tab=button(names[i],()=>switchTo(i,true));
+    tab.id='locator-tab-'+i;panel.id='locator-panel-'+i;
+    tab.setAttribute('role','tab');tab.setAttribute('aria-controls',panel.id);
+    panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',tab.id);
+    tab.addEventListener('keydown',event=>{
+      const n=panels.length;
+      const next={ArrowLeft:(i+n-1)%n,ArrowRight:(i+1)%n,Home:0,End:n-1}[event.key];
+      if(next===undefined)return;
+      event.preventDefault();switchTo(next,true);
+    });
+    tabs.append(tab);
+  });
+  toolbar.prepend(tabs);
+  switchTo(0,false);
+}
+function liveLocatorChoices(root,original,active){
+  const toolbar=el('div',null,'topline locator-toolbar');
+  const automatic=el('div',null,'row locator-actions');
+  const manualActions=el('div',null,'row locator-actions');
+  const result=q('live-step-result');
+  let batch=null, manualMode=false, showingAI=false, aiRequested=false;
+  const manual=wrappingField(), count=el('small',null,'locator-count');
+  manual.spellcheck=false;manual.placeholder='#rating, //a[@id="rating"] или text=Рейтинг';
+  count.setAttribute('role','status');
+  const manualRow=el('div',null,'live-manual');
+  const manualCheck=button('Проверить локатор',async()=>{
+    const version=++checkVersion;
+    const locator=readLocator();
+    if(!locator.value){result.textContent='Введи локатор.';return;}
+    manualCheck.disabled=true;
+    result.textContent='Проверяю…';count.textContent='';
+    try{
+      const answer=await api('/api/recording/check-locator','POST',locator);
+      if(active()&&version===checkVersion)showCheck(answer,count);
+    }catch(error){if(active()&&version===checkVersion)result.textContent=error.message;}
+    finally{manualCheck.disabled=false;}
+  },'subtle');
+  let checkVersion=0, typed=false;
+  function showCheck(answer,output){
+    output.textContent='Совпадений: '+answer.matches;
+    result.textContent=answer.highlighted?'Элемент подсвечен в браузере записи.':
+      answer.stale?'Страница изменилась. Обнови варианты локаторов.':
+      !answer.matches?'Элемент не найден на открытой странице.':
+      answer.matches===1?'Элемент скрыт или недоступен для подсветки.':'Уточни локатор, чтобы выбрать один элемент.';
+  }
+  function expression(l){
+    return (l.within?expression(l.within)+' >> ':'')+locatorInput(l);
+  }
+  function syncSelection(){
+    if(manualMode&&typed)return;
+    checkVersion++;result.textContent='';
+    if(typed)return;
+    const item=selectedItem()??{locator:original};
+    manual.value=expression(item.locator);
+    count.textContent=matchText(item);
+  }
+  function matchText(item){
+    // The recorder only issues a token for verified, single-node matches.
+    return 'Совпадений: '+(item.matches??(item.token?1:'—'));
+  }
+  function selectedItem(){
+    return (showingAI?ai:base).selected;
+  }
+  function readLocator(){
+    return typed?{...parseLocatorInput(manual.value),exact:true}:selectedItem()?.locator??original;
+  }
+  manual.addEventListener('input',()=>{
+    typed=true;checkVersion++;
+    count.textContent='Совпадений: —';result.textContent='';
+  });
+  manualRow.append(label('Ручной локатор',manual));
+  manualActions.append(count,manualCheck);
+  function section(title){
+    const panel=el('div'), head=el('h3',title,'locator-heading');
+    const note=el('p',null,'locator-note'), list=el('div',null,'locator-options');
+    list.setAttribute('role','radiogroup');list.setAttribute('aria-label',title);
+    note.setAttribute('role','status');
+    panel.append(head,note,list);
+    return {panel,note,list,selected:null};
+  }
+  const refresh=button('Обновить',()=>loadOptions());
+  const base=section('Базовые локаторы');
+  const ai=section('Локаторы от ИИ');
+  automatic.append(refresh);toolbar.append(automatic,manualActions);
+  root.append(toolbar,base.panel,manualRow,ai.panel);
+  locatorTabs(toolbar,[base.panel,manualRow,ai.panel],panel=>{
+    manualMode=panel===manualRow;
+    automatic.hidden=manualMode;manualActions.hidden=!manualMode;
+    checkVersion++;result.textContent='';
+    if(manualMode)return;
+    showingAI=panel===ai.panel;
+    syncSelection();
+    if(showingAI&&!aiRequested&&batch)suggest();
+  });
+  function choice(item,highlight){
+    return api('/api/recording/locator-choice','POST',{token:item.token,index:item.index,highlight});
+  }
+  function option(item,recommended,generated=false){
+    const source=generated?ai:base;
+    const row=el('div',null,'locator-option');
+    const radio=el('input');radio.type='radio';radio.name=generated?'ai-locator':'base-locator';
+    const current=sameLocator(original,item.locator);
+    if(current){
+      source.selected=item;radio.checked=true;
+      if(showingAI===generated)syncSelection();
+    }
+    radio.addEventListener('change',()=>{source.selected=item;syncSelection();});
+    const description=el('span',null,'locator-description');
+    const caption=el('span',locatorKind(item.locator),'locator-kind');
+    if(recommended)caption.append(el('span','Рекомендуется','locator-best'));
+    if(current)caption.append(el('span','Текущий','locator-current'));
+    description.append(caption,el('code',pyLocator(item.locator)));
+    if(item.reason)description.append(el('small',item.reason));
+    const label=el('label',null,'inline');label.append(radio,description);
+    const matches=el('small',matchText(item),'locator-count');
+    matches.setAttribute('role','status');
+    const check=button('Проверить',async()=>{
+      const version=++checkVersion;
+      check.disabled=true;result.textContent='Проверяю…';
+      try{
+        const answer=item.token?await choice(item,true):await api('/api/recording/check-locator','POST',original);
+        if(active()&&version===checkVersion){
+          item.matches=answer.matches;
+          showCheck(answer,matches);
+          if(item===selectedItem()&&!typed)count.textContent=matches.textContent;
+        }
+      }catch(error){if(active()&&version===checkVersion){matches.textContent='Совпадений: —';result.textContent=error.message;}}
+      finally{check.disabled=false;}
+    },'subtle');
+    check.title='Проверить локатор и подсветить элемент на стенде';
+    const actions=el('div',null,'locator-check');
+    actions.append(check,matches);
+    row.append(label,actions);
+    return row;
+  }
+  async function suggest(){
+    if(!batch?.model||aiRequested)return;
+    aiRequested=true;
+    refresh.disabled=true;
+    ai.note.textContent='ИИ обрабатывает запрос и подбирает локаторы…';
+    ai.list.setAttribute('aria-busy','true');
+    try{
+      const data=await api('/api/recording/locator-ai','POST',{token:batch.token});
+      if(!active())return;
+      const rows=data.options.map((item,index)=>option({...item,index,token:data.token},index===0,true));
+      ai.list.replaceChildren(...rows);
+      ai.note.textContent=rows.length?'':'ИИ не нашёл однозначный вариант. Попробуй ещё раз или выбери базовый локатор.';
+    }catch(error){if(active())ai.note.textContent=error.message;}
+    finally{ai.list.removeAttribute('aria-busy');refresh.disabled=false;}
+  }
+  async function loadOptions(){
+    batch=null;aiRequested=false;ai.selected=base.selected=null;refresh.disabled=true;
+    ai.list.replaceChildren();
+    ai.note.textContent='Проверяю исходный элемент для подбора с ИИ…';
+    base.note.textContent='Проверяю варианты на открытой странице…';
+    base.list.replaceChildren(option({locator:original},false));
+    syncSelection();
+    try{
+      const data=await api('/api/recording/locator-options','POST',original);
+      if(!active())return;
+      batch=data;
+      const rows=data.options.map((item,index)=>option({...item,index,token:data.token},index===0));
+      base.list.replaceChildren(...rows);
+      if(!data.options.some(item=>sameLocator(item.locator,original)))base.list.append(option({locator:original},false));
+      base.note.textContent=rows.length===1?'Найден один проверенный вариант.':'';
+      if(!data.model)ai.note.textContent='Для подбора выбери локальную модель в настройках Ollama.';
+      else if(showingAI&&!manualMode)await suggest();
+    }catch(error){
+      if(active())ai.note.textContent=base.note.textContent=error.message==='Not Found'?'Перезапусти сервер и начни новую запись для подбора локаторов.':error.message;
+    }finally{refresh.disabled=false;}
+  }
+  loadOptions();
+  return async()=>{
+    if(manualMode&&typed){
+      const locator=readLocator(), version=++checkVersion;
+      if(!locator.value)throw Error('Введи локатор.');
+      manualCheck.disabled=true;
+      try{
+        const answer=await api('/api/recording/check-locator','POST',locator);
+        if(!active())return;
+        if(version!==checkVersion)throw Error('Локатор изменился. Проверь его ещё раз.');
+        showCheck(answer,count);
+        if(answer.matches!==1||!answer.visible)throw Error(result.textContent);
+        return locator;
+      }finally{manualCheck.disabled=false;}
+    }
+    const item=selectedItem(), version=checkVersion;
+    if(!item?.token||sameLocator(original,item.locator))return original;
+    const answer=await choice(item,false);
+    if(version!==checkVersion||selectedItem()!==item)throw Error('Выбор изменился. Нажми «Применить» ещё раз.');
+    return answer.locator;
+  };
+}
+function openLiveStep(i,number){
+  const raw=liveSteps[i];if(!raw||recordingState!=='recording')return;
+  liveDialogIndex=i;
+  const s={...raw,...livePatch(raw,i)}, root=q('live-step-body');
+  const apply=q('apply-live-step'), result=q('live-step-result');
+  q('live-step-heading').textContent='Шаг '+number+' · '+actions[s.action];
+  root.replaceChildren();result.textContent='';apply.disabled=false;
+  const input=wrappingField();input.value=s.title;input.maxLength=180;
+  root.append(label('Название шага',input));
+  const active=()=>liveStepDialog.open&&input.isConnected&&recordingState==='recording';
+  let expected;
+  if(['has_text','has_value'].includes(s.action)){
+    expected=wrappingField();expected.value=s.value;expected.maxLength=2048;
+    root.append(label(s.action==='has_text'?'Ожидаемый текст':'Ожидаемое значение',expected));
+  }
+  liveStepDialog.showModal();root.scrollTop=0;input.focus();
+  const resolve=s.locator?liveLocatorChoices(root,s.locator,active):null;
+  apply.onclick=async()=>{
+    apply.disabled=true;
+    try{
+      const locator=resolve?await resolve():null;
+      if(!active())return;
+      const current=liveSteps[i];
+      if(!current||current.action!==raw.action||!sameLocator(current.locator,raw.locator)||isLiveDeleted(current,i)){
+        throw Error('Шаг изменился. Открой его заново.');
+      }
+      const patch={title:input.value.trim()||raw.title};
+      if(locator)patch.locator=locator;
+      if(expected)patch.value=expected.value;
+      updateLive(current,i,patch);
+      paintLive(liveSteps,true);liveStepDialog.close();
+    }catch(error){if(active())result.textContent=error.message;}
+    finally{if(active())apply.disabled=false;}
+  };
+}
+q('close-live-step').addEventListener('click',()=>liveStepDialog.close());
+liveStepDialog.addEventListener('close',()=>{
+  if(liveStepDialog.open)return;
+  const i=liveDialogIndex;liveDialogIndex=-1;
+  if(recordingState==='recording')q('live-steps').querySelector('[data-live-edit="'+i+'"]')?.focus({preventScroll:true});
+});
+function paintLive(captured,force=false){
+  liveSteps=captured;
+  const signature=JSON.stringify(captured);
+  if(!force&&liveSignature===signature)return;
+  liveSignature=signature;
+  const root=q('live-steps');
+  paintLiveCode(captured);
+  if(!retainedLive(captured).length){root.replaceChildren(el('p',captured.length?'В записи нет шагов.':'Жду действий в браузере.','case-section-note'));return;}
+  const {wrap,body}=table(['№','Шаг','Локатор','Действие'],'Шаги записи');
+  let number=0;
+  for(const [i,raw] of captured.entries()){
+    if(isLiveDeleted(raw,i))continue;
+    const index=++number, s={...raw,...livePatch(raw,i)}, row=body.insertRow();
+    row.insertCell().textContent=index;
+    const name=el('span',s.title||actions[s.action]);name.dataset.liveName=String(i);name.title=name.textContent;
+    row.insertCell().append(name);
+    const code=el('code',locatorText(s.locator));code.title=code.textContent;
+    row.insertCell().append(code);
+    const edit=iconButton('Править шаг '+index,'M12 20h9M4 20l4-.8L20 7l-4-4L4 15zM13 6l4 4',()=>openLiveStep(i,index),'subtle');
+    edit.dataset.liveEdit=String(i);
+    const remove=iconButton('Удалить шаг '+index,binPath,()=>deleteLiveStep(i,index),'subtle live-remove');
+    remove.dataset.liveDelete=String(i);
+    const buttons=el('div',null,'live-row-actions');buttons.append(edit,remove);row.insertCell().append(buttons);
+  }
+  const focused=document.activeElement?.dataset;
+  const focusSelector=focused?.liveEdit!==undefined?'[data-live-edit="'+focused.liveEdit+'"]':focused?.liveDelete!==undefined?'[data-live-delete="'+focused.liveDelete+'"]':null;
+  const scrollLeft=root.querySelector('.table-wrap')?.scrollLeft??0;
+  root.replaceChildren(wrap);wrap.scrollLeft=scrollLeft;
+  if(focusSelector)root.querySelector(focusSelector)?.focus({preventScroll:true});
+}
+let inspector=null,toolBusy=false;
+const toolHints={
+  pick:'Выбери элемент на стенде. Локатор появится здесь без добавления шага.',
+  visible:'Выбери на стенде элемент, который должен быть виден.',
+  has_text:'Выбери текст на стенде. Изменить ожидаемый текст можно в шаге.',
+  has_value:'Выбери на стенде поле, список или флажок для проверки.'
+};
+const toolButtons=[...q('capture-tools').querySelectorAll('button')];
+function paintInspector(state){
+  inspector=state;
+  q('capture-tools').hidden=!state;
+  q('picked-element').hidden=!state?.locator;
+  const locator=state?.locator?pyLocator(state.locator):'';
+  if(q('picked-locator').textContent!==locator)q('picked-locator').textContent=locator;
+  const hint=state?.tool?toolHints[state.tool]+' Esc — отмена.':'';
+  q('tool-hint').hidden=!hint;
+  if(q('tool-hint').textContent!==hint)q('tool-hint').textContent=hint;
+  for(const control of toolButtons){
+    const pause=control.dataset.tool==='pause';
+    control.setAttribute('aria-pressed',String(pause?Boolean(state?.paused):state?.tool===control.dataset.tool));
+    if(pause){
+      const text=state?.paused?'Продолжить':'Пауза';
+      if(control.querySelector('span').textContent!==text){
+        control.querySelector('span').textContent=text;
+        control.title=state?.paused?'Продолжить запись действий':'Приостановить запись действий';
+        control.querySelector('path').setAttribute('d',state?.paused?'M6 4l9 6-9 6Z':'M7 4v12M13 4v12');
+      }
+    }
+  }
+}
+for(const control of toolButtons)control.addEventListener('click',work(async()=>{
+  if(!inspector||toolBusy||stopping)return;
+  let mode=control.dataset.tool;
+  if(mode==='pause')mode=inspector.paused?'record':'pause';
+  else if(mode===inspector.tool)mode=inspector.paused?'pause':'record';
+  toolBusy=true;updateEditorControls();notice('');
+  try{
+    const result=await api('/api/recording/tool','POST',{mode});
+    if(recordingState==='recording')paintInspector(result.inspector);
+  }finally{
+    toolBusy=false;updateEditorControls();
+    if(recordingState==='recording')pollRecording();
+  }
+}));
+q('copy-locator').addEventListener('click',work(async()=>{
+  await navigator.clipboard.writeText(q('picked-locator').textContent);
+  notice('Локатор скопирован.');
+}));
+q('check-picked').addEventListener('click',work(async()=>{
+  if(!inspector?.locator)return;
+  const result=await api('/api/recording/check-locator','POST',inspector.locator);
+  notice(result.highlighted?'Элемент подсвечен на стенде.':'Не удалось выделить один видимый элемент.',!result.highlighted);
+}));
+function updateRecorderEntry(){
+  const draft=recordingState==='finished', recording=recordingState==='recording';
+  const trigger=q('open-recorder');
+  const label=draft?'Открыть черновик':recording?'Вернуться к записи':'Записать тест';
+  if(trigger.textContent!==label)trigger.textContent=label;
+  q('recorder-entry').classList.toggle('has-draft',draft);
+  q('draft-notice').hidden=q('discard-project-draft').hidden=!draft;
+  const empty=q('empty-tests');
+  if(empty)empty.textContent=draft?'Тестов пока нет. Сохрани черновик, чтобы добавить тест.':
+    recording?'Запись идёт. После сохранения тест появится здесь.':emptyTests;
+}
+function setEditorMode(mode){
+  editor.dataset.mode=mode;
+  const recordingTest=mode!=='case';
+  q('edit-title').textContent=!recordingTest?'Редактор теста':
+    ['draft','loading','unavailable'].includes(mode)?'Черновик теста':'Запись теста';
+  q('case-url-label').textContent=recordingTest?'URL стенда':'Адрес';
+  q('case-url').readOnly=['capture','loading','unavailable'].includes(mode);
+  q('edit-steps').hidden=mode!=='case'&&mode!=='draft';
+  q('record-state').hidden=!recordingTest;
+  q('live-code').hidden=true;
+  updateEditorControls();
+}
+function updateEditorControls(){
+  updateRecorderEntry();
+  const mode=editor.dataset.mode, capture=mode==='capture', legacy=recordingWorkflow!=='draft';
+  const busy=editorBusy||recorderStarting||stopping||mode==='loading';
+  q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy;
+  for(const control of toolButtons)control.disabled=busy||toolBusy;
+  q('close-edit').disabled=busy;
+  q('delete-case').hidden=mode!=='case'||!active;
+  q('delete-case').disabled=editorBusy;
+  q('discard-record').hidden=mode==='case'||recordingState!=='finished';
+  q('discard-record').disabled=busy;
+  q('start-record').hidden=mode!=='setup';
+  q('stop-record').hidden=!capture;
+  q('stop-record').disabled=!capture||recordingState!=='recording'||legacy||busy;
+  const save=q('save-edit');
+  save.hidden=mode==='setup';
+  save.disabled=busy||mode==='unavailable'||(mode==='draft'&&!steps.length)||
+    (capture&&(legacy?recordingState!=='finished':recordingState!=='recording'||!retainedLive(liveSteps).length));
+  const status=q('record-state');
+  let message='';
+  if(mode==='setup')message='Укажи адрес стенда, чтобы начать запись.';
+  else if(mode==='loading')message='Открываю шаги записи…';
+  else if(mode==='draft')message='Запись завершена. Чтобы начать новую запись, сохрани тест или удали черновик.';
+  else if(mode==='unavailable')message='Не удалось открыть черновик.';
+  else if(capture){
+    if(recorderStarting&&recordingState==='idle')message='Открываю браузер стенда…';
+    else if(stopping)message=saveAfterStop?'Завершаю запись и сохраняю тест…':'Останавливаю запись…';
+    else if(recordingState==='finished')message='Запись остановлена.';
+    else if(inspector?.paused)message='Запись на паузе';
+    else if(!legacy&&!inspector)message='Открываю браузер стенда…';
+    else message=legacy?'Закрой окно стенда, чтобы закончить запись.':'Идёт запись действий на стенде';
+  }
+  if(status.textContent!==message)status.textContent=message;
+  status.classList.toggle('is-recording',capture&&recordingState==='recording'&&!stopping&&!inspector?.paused);
+}
+async function reviewRecording(){
+  setEditorMode('loading');
+  try{
+    const {case:item,skipped}=await api('/api/recording/draft');
+    if(!editor.open||editor.dataset.mode!=='loading')return;
+    recordingDraft={...item,name:recordingName||item.name,steps:retainedLive(item.steps.map(describeRecordedClick))};
+    edit(recordingDraft,{draft:true});
+    if(skipped)notice('Пропущено действий: '+skipped+'. Проверь шаги перед сохранением.');
+    if(saveAfterStop&&steps.length){
+      saveAfterStop=false;
+      q('edit-case').requestSubmit();
+    }
+  }catch(error){
+    if(error.name!=='AbortError')setEditorMode('unavailable');
+    throw error;
+  }finally{saveAfterStop=false;}
+}
+function pollRecording(){
+  clearTimeout(polling);
+  polling=setTimeout(work(recording),700);
+}
+async function recording(){
+  const read=++recordingRead;
+  let state;
+  try{
+    state=await api('/api/recording');
+  }catch(error){
+    if(read===recordingRead&&recordingState==='recording')pollRecording();
+    throw error;
+  }
+  if(read!==recordingRead)return;
+  const {status,workflow,steps:captured}=state;
+  recordingState=status;recordingWorkflow=workflow;
+  if(polling){clearTimeout(polling);polling=null;}
+  if(status==='recording'){
+    if(!toolBusy&&state.inspector)paintInspector(state.inspector);
+    if(Array.isArray(captured)){
+      liveSteps=captured.map(describeRecordedClick);
+      if(!recordingUrl)recordingUrl=captured.find(step=>step.action==='goto')?.value||'';
+      if(editor.open&&editor.dataset.mode==='capture'){
+        if(recordingUrl)q('case-url').value=recordingUrl;
+        paintLive(liveSteps);
+      }
+    }
+    pollRecording();
+  }else{
+    stopping=false;
+    if(status==='idle')resetLive();
+  }
+  updateEditorControls();
+  if(status==='finished'&&editor.open&&editor.dataset.mode==='capture'&&workflow==='draft'){
+    liveStepDialog.close();
+    await reviewRecording();
+  }
+}
+async function stopRecording(save){
+  if(stopping||recordingState!=='recording')return;
+  stopping=true;saveAfterStop=save;updateEditorControls();
+  try{
+    await api('/api/recording/stop','POST');
+    await recording();
+  }catch(error){
+    stopping=saveAfterStop=false;updateEditorControls();throw error;
+  }
+}
+q('stop-record').addEventListener('click',work(()=>stopRecording(false)));
+function confirmDiscardDraft(){
+  if(recordingState!=='finished')return;
+  openAction({
+    heading:'Удалить черновик?',danger:true,
+    description:'Несохранённые шаги и правки в проекте «'+currentProject().name+'» будут удалены безвозвратно. Сохранённые тесты останутся.',
+    run:async()=>{
+      await api('/api/recording','DELETE');
+      editor.close();await recording();notice('Черновик удалён. Можно записать новый тест.');
+    }
+  });
+}
+q('discard-record').addEventListener('click',confirmDiscardDraft);
+q('discard-project-draft').addEventListener('click',confirmDiscardDraft);
 q('start-run').addEventListener('click',work(async()=>{
-  const b=q('start-run');b.disabled=true;notice('Идёт прогон и сборка отчёта.');
-  try{const run=await api('/api/runs','POST',{tests:[...selected],headed:q('headed').checked});location.hash='runs';await loadRuns();notice(run.error||'Прогон завершён.',Boolean(run.error));}
-  finally{b.disabled=!selected.size;}
+  if(launching||!selected.size)return;
+  launching=true;selections();notice('Идёт прогон и сборка отчёта.');
+  try{const run=await api('/api/runs','POST',{tests:[...selected]});expandedRuns.add(run.id);if(location.hash==='#runs')await loadRuns();else location.hash='runs';notice(run.error||'Прогон завершён.',Boolean(run.error));}
+  finally{launching=false;selections();}
 }));
 function stepRows(steps){
   if(!steps?.length)return el('p','Шагов нет.');
@@ -168,48 +1217,188 @@ function stepRows(steps){
   }
   return list;
 }
-async function loadRuns(){
-  runs=await api('/api/runs');const box=q('run-list');box.replaceChildren();
-  if(!runs.length)box.append(el('p','Записей пока нет.'));
-  for(const run of runs){
-    const card=el('section',null,'panel run'),head=el('div',null,'topline');
-    const passed=run.tests.filter(t=>t.status==='passed').length;
-    head.append(el('strong',new Date(run.date).toLocaleString('ru-RU')+' · '+passed+' из '+run.tests.length+' прошли'));
-    if(run.report){const a=el('a','Скачать Allure HTML','button subtle');a.href='/api/runs/'+run.id+'/report';head.append(a);}
-    card.append(head);
-    if(run.error)card.append(el('p',run.error,'bad'));
+const runPassed=run=>run.tests.length>0&&!run.error&&run.tests.every(t=>t.status==='passed');
+function confirmDeleteRun(run,date){
+  openAction({
+    heading:'Удалить прогон от '+date+'?',
+    description:'Результаты всех тестов этого прогона, отчёт Allure, скриншоты и видео будут удалены безвозвратно. Сами тесты сохранятся.',
+    danger:true,
+    run:async()=>{
+      await api('/api/runs/'+run.id,'DELETE');
+      expandedRuns.delete(run.id);
+      runs=runs.filter(item=>item.id!==run.id);
+      paintRuns();
+      notice('Прогон удалён.');
+    }
+  });
+}
+function paintRuns(){
+  const box=q('run-list');box.replaceChildren();
+  const filter=q('run-filter').value;
+  const items=runs.filter(run=>filter==='all'||runPassed(run)===(filter==='passed'));
+  if(!items.length){box.append(el('div',runs.length?'Нет прогонов с таким статусом.':'Прогонов пока нет. Запусти тесты, и результаты появятся здесь.','empty'));return;}
+  const {wrap,body}=table(['Дата и время','Статус','Прошло / всего','Отчёт',''],'Прогоны');
+  for(const run of items){
+    const row=body.insertRow(), detailRow=body.insertRow(), panel=detailRow.insertCell();
+    row.className='run-row';
+    panel.colSpan=5;detailRow.className='run-details';detailRow.hidden=!expandedRuns.has(run.id);
+    panel.id='run-detail-'+run.id;
+    const date=new Date(run.date).toLocaleString('ru-RU');
+    const toggle=button(date,()=>{
+      detailRow.hidden=!detailRow.hidden;
+      toggle.setAttribute('aria-expanded',String(!detailRow.hidden));
+      if(detailRow.hidden)expandedRuns.delete(run.id);else expandedRuns.add(run.id);
+    },'text-button expand');
+    toggle.setAttribute('aria-label','Подробности прогона от '+date);
+    toggle.setAttribute('aria-expanded',String(!detailRow.hidden));toggle.setAttribute('aria-controls',panel.id);
+    const start=row.insertCell();start.append(toggle);
+    if(run.browser)start.append(el('small',run.browser+' · '+(run.headless?'в фоне':'с окном'),'scenario-url'));
+    const ok=runPassed(run);
+    row.insertCell().append(el('span',ok?'Пройден':'С ошибками','pill '+(ok?'good':'bad')));
+    row.insertCell().textContent=run.tests.filter(t=>t.status==='passed').length+' / '+run.tests.length;
+    const report=row.insertCell();
+    if(run.report){const a=el('a','Скачать Allure HTML','button subtle');a.href=artifact('/api/runs/'+run.id+'/report');report.append(a);}
+    else report.append(el('small','Недоступен'));
+    const remove=iconButton('Удалить прогон от '+date,binPath,()=>confirmDeleteRun(run,date),'run-remove');
+    remove.setAttribute('aria-haspopup','dialog');
+    row.insertCell().append(remove);
+    if(run.error)panel.append(el('p',run.error,'bad'));
     for(const t of run.tests){
       const detail=el('details',null,'test-result');detail.append(el('summary',t.name+' · '+(t.status==='passed'?'Пройден':'Упал'),t.status==='passed'?'good':'bad'));
       if(t.preconditions.length){detail.append(el('h3','Предусловия'),stepRows(t.preconditions));}
       detail.append(el('h3','Шаги теста'),stepRows(t.steps));
+      if(t.postconditions?.length)detail.append(el('h3','Постусловия'),stepRows(t.postconditions));
       if(t.error)detail.append(el('p',t.error,'bad'));
-      if(t.screenshot){const img=el('img',null,'capture');img.alt='Скриншот падения';img.loading='lazy';img.src='/api/runs/'+run.id+'/screenshot/'+t.screenshot;detail.append(img);}
+      if(t.media_error)detail.append(el('p',t.media_error,'bad'));
+      if(t.video){
+        const video=el('video',null,'capture-video');video.controls=true;video.preload='none';
+        video.setAttribute('aria-label','Видео падения');
+        video.src=artifact('/api/runs/'+run.id+'/video/'+t.video);detail.append(video);
+      }
+      if(t.screenshot){const img=el('img',null,'capture');img.alt='Скриншот падения';img.loading='lazy';img.src=artifact('/api/runs/'+run.id+'/screenshot/'+t.screenshot);detail.append(img);}
       if(t.repair)detail.append(button('Подобрать локатор в Ollama',()=>openSuggestion(t.repair,t.error)));
-      card.append(detail);
+      panel.append(detail);
     }
-    box.append(card);
   }
+  box.append(wrap);
 }
-function openSuggestion(target, explanation){
-  repairTarget=structuredClone(target);candidate=null;q('review-suggestion').hidden=true;q('suggest-result').hidden=true;
-  q('suggest-url').value=target.url;q('old-locator').value=JSON.stringify(target.locator,null,2);
-  q('intent').value=(target.title+': '+explanation).slice(0,700);
-  q('excerpt').value='';location.hash='ollama';
+async function loadRuns(){runs=await api('/api/runs');paintRuns();}
+q('run-filter').addEventListener('change',paintRuns);
+const locatorDialog=q('locator-dialog');
+let locatorGeneration=0, locatorOrigin=null;
+function stepUrl(list,index,baseUrl){
+  return list.slice(0,index).reverse().find(s=>s.action==='goto')?.value || baseUrl;
 }
 function sameLocator(a,b){
-  return a&&b&&['by','value','exact','name'].every(key=>(a[key]??null)===(b[key]??null));
+  if(!a||!b)return !a&&!b;
+  return ['by','value','exact','name','has_text'].every(key=>(a[key]??null)===(b[key]??null))
+    &&sameLocator(a.within,b.within)&&sameLocator(a.has,b.has);
 }
-q('review-suggestion').addEventListener('click',work(async()=>{
+function openSuggestion(target, explanation=''){
+  if(!target.fromEditor){
+    const current=cases.find(x=>x.id===target.case_id);
+    const step=current?.steps?.[target.step_index];
+    if(!step||step.title!==target.title||current.url!==target.url||!sameLocator(step.locator,target.locator)){
+      throw Error('Этот шаг уже изменён. Открой актуальный сценарий и подбери локатор там.');
+    }
+    target={...target,caseUrl:target.url,url:stepUrl(current.steps,target.step_index,target.url)};
+  }
+  locatorOrigin=document.activeElement;locatorGeneration++;
+  repairTarget=structuredClone(target);candidate=null;
+  q('locator-step').textContent='Шаг '+(target.step_index+1)+': '+target.title;
+  q('intent').value=(explanation?target.title+': '+explanation:target.title).slice(0,700);
+  q('locator-review').hidden=q('locator-error').hidden=q('locator-progress').hidden=q('locator-settings').hidden=true;
+  q('request-suggestion').disabled=false;
+  q('review-suggestion').hidden=true;
+  q('review-suggestion').textContent=target.fromEditor?'Подставить в шаг':'Открыть в редакторе';
+  locatorDialog.showModal();q('intent').focus();
+}
+q('locator-close').addEventListener('click',()=>locatorDialog.close());
+q('locator-settings').addEventListener('click',()=>locatorDialog.close());
+locatorDialog.addEventListener('close',()=>{
+  if(locatorDialog.open)return;
+  locatorGeneration++;repairTarget=null;candidate=null;
+  if(locatorOrigin?.isConnected&&!locatorOrigin.closest('[hidden]'))locatorOrigin.focus();
+  locatorOrigin=null;
+});
+function showLocatorError(error){
+  q('locator-error').hidden=false;
+  q('locator-error').textContent=error.message||'Не удалось подобрать локатор.';
+  if(/выберите.*модель/i.test(error.message||''))q('locator-settings').hidden=false;
+}
+q('review-suggestion').addEventListener('click',async()=>{
   if(!candidate||!repairTarget)return;
-  await loadCases();
-  const saved=cases.find(x=>x.id===repairTarget.case_id);
-  const old=saved?.steps?.[repairTarget.step_index];
-  if(!old||old.title!==repairTarget.title||saved.url!==repairTarget.url||!sameLocator(old.locator,repairTarget.locator))throw Error('Шаг изменился после прогона. Открой актуальный сценарий и запроси новую подсказку.');
-  location.hash='tests'; paintTabs(); edit(saved);
-  steps[repairTarget.step_index].locator=structuredClone(candidate);
-  paintSteps();
-  notice('Локатор подставлен в редактор. Проверь и сохрани тест, если подходит.');
-}));
+  const target=repairTarget, replacement=structuredClone(candidate);
+  const review=q('review-suggestion');review.disabled=true;
+  try {
+    if(target.fromEditor){
+      const step=steps[target.step_index];
+      if(!step||!sameLocator(step.locator,target.locator))throw Error('Шаг изменился. Подбери локатор ещё раз.');
+    }else{
+      await loadCases();
+      if(repairTarget!==target)return;
+      const saved=cases.find(x=>x.id===target.case_id);
+      const old=saved?.steps?.[target.step_index];
+      if(!old||old.title!==target.title||saved.url!==target.caseUrl||
+         stepUrl(saved.steps,target.step_index,saved.url)!==target.url||
+         !sameLocator(old.locator,target.locator)){
+        throw Error('Шаг изменился после прогона. Открой актуальный сценарий и подбери локатор там.');
+      }
+      location.hash='tests';paintTabs();edit(saved);
+    }
+    steps[target.step_index].locator=replacement;
+    locatorDialog.close();paintSteps(target.step_index);
+    q('step-list').children[target.step_index]?.querySelector('.step-suggest')?.focus({preventScroll:true});
+    notice('Локатор подставлен в редактор. Чтобы применить его, сохрани тест.');
+  }catch(error){if(repairTarget===target)showLocatorError(error);}
+  finally{review.disabled=false;}
+});
+function promptEditor(item){
+  const form=el('form',null,'prompt-editor');
+  const title=el('h2',item.title), description=el('p',item.description);
+  title.id='prompt-'+item.key;description.id=title.id+'-description';
+  form.setAttribute('aria-labelledby',title.id);
+  const input=el('textarea');
+  input.setAttribute('aria-labelledby',title.id);
+  input.setAttribute('aria-describedby',description.id);
+  input.value=item.text;input.required=true;input.maxLength=16000;input.spellcheck=false;
+  input.rows=item.key==='live'?12:7;
+  const status=el('small');status.setAttribute('role','status');
+  const controls=el('div',null,'topline prompt-actions');
+  const reset=button('Вернуть исходный текст',()=>{input.value=item.default;input.scrollTop=0;update();},'text-button');
+  const cancel=button('Отменить',()=>{input.value=item.text;update();});
+  const save=el('button','Сохранить');save.type='submit';
+  const actions=el('div',null,'row');actions.append(cancel,save);
+  controls.append(reset,actions);
+  function update(){
+    const changed=input.value!==item.text;
+    save.disabled=!changed||!input.value.trim();
+    cancel.disabled=!changed;reset.disabled=input.value===item.default;
+    status.textContent=!input.value.trim()?'Введи текст промпта.':changed?'Есть несохранённые изменения.':
+      item.text===item.default?'Используется исходный текст.':'Используется свой текст.';
+  }
+  input.addEventListener('input',update);
+  form.addEventListener('submit',work(async()=>{
+    if(save.disabled)return;
+    input.readOnly=true;reset.disabled=cancel.disabled=save.disabled=true;
+    try{
+      const text=input.value===item.default?null:input.value;
+      const saved=await api('/api/settings/prompts/'+item.key,'PUT',{text});
+      item.text=saved.text;input.value=saved.text;
+    }finally{input.readOnly=false;update();}
+    status.textContent='Сохранено. Изменения применятся при следующем запросе.';
+  }));
+  form.append(title,description,input,controls,status);
+  update();
+  return form;
+}
+async function loadPrompts(){
+  const list=q('prompt-list');
+  q('prompt-project').textContent='Проект «'+currentProject().name+'». Каждый промпт сохраняется отдельно и действует со следующего запроса к Ollama.';
+  list.replaceChildren();
+  const items=await api('/api/settings/prompts');
+  list.replaceChildren(...items.map(promptEditor));
+}
 async function loadModels(){
   const data=await api('/api/ollama/models');const s=q('model-choice');
   s.replaceChildren(...data.models.map(n=>option(n,n)));
@@ -220,16 +1409,122 @@ async function loadModels(){
 }
 q('select-model').addEventListener('click',work(async()=>{await api('/api/ollama/model','PUT',{model:q('model-choice').value});await loadModels();}));
 q('refresh-model').addEventListener('click',work(loadModels));
-q('suggest').addEventListener('submit',work(async()=>{
-  const b=q('suggest').querySelector('button');b.disabled=true;q('suggest-result').hidden=true;q('review-suggestion').hidden=true;candidate=null;notice('Ollama подбирает локатор. Тест не меняется.');
-  try{
-    const request={url:q('suggest-url').value,locator:JSON.parse(q('old-locator').value),description:q('intent').value,excerpt:q('excerpt').value};
-    const out=await api('/api/ollama/suggest','POST',request);
-    if(repairTarget&&repairTarget.url===request.url&&sameLocator(repairTarget.locator,request.locator)){
-      candidate=out.candidate;q('review-suggestion').hidden=false;
+q('suggest').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const target=repairTarget, gen=locatorGeneration, button=q('request-suggestion');
+  if(!target||button.disabled)return;
+  const current=()=>locatorDialog.open&&locatorGeneration===gen&&repairTarget===target;
+  button.disabled=true;candidate=null;
+  q('locator-error').hidden=q('locator-settings').hidden=q('locator-review').hidden=q('review-suggestion').hidden=true;
+  q('locator-progress').textContent='Ollama подбирает локатор. Тест не меняется.';
+  q('locator-progress').hidden=false;
+  try {
+    const out=await api('/api/ollama/suggest','POST',{
+      url:target.url,locator:target.locator,description:q('intent').value.trim()||target.title
+    });
+    if(!current())return;
+    const c=out.candidate, check=out.verification;
+    const valid=check.matches===1&&check.visible;
+    q('suggest-result').textContent=JSON.stringify(c,null,2);
+    q('locator-match').textContent=valid?'Найден один видимый элемент. Проверь, что это нужный.':
+      check.matches===null?'Не удалось проверить локатор на странице.':
+      check.matches===0?'Локатор ничего не нашёл.':
+      check.matches===1?'Найденный элемент скрыт.':'Найдено несколько элементов: '+check.matches+'.';
+    q('locator-review').hidden=false;
+    candidate=valid?c:null;q('review-suggestion').hidden=!valid;
+  }catch(error){if(current())showLocatorError(error);}
+  finally{if(current()){button.disabled=false;q('locator-progress').hidden=true;}}
+});
+const codeDialog=q('code-dialog');
+const pyString=x=>JSON.stringify(String(x??''));
+
+// scenarioCode emits double-quoted strings and single-line comments.
+const pythonTokens=/(?<string>"(?:\\.|[^"\\])*")|(?<comment>#[^\n]*)|\b(?<keyword>from|import|def|try|finally)\b|\b(?<literal>True|False|None)\b|\b(?<call>[A-Za-z_]\w*)(?=\()/g;
+function renderPython(output,source){
+  if(output.textContent===source)return;
+  const fragment=document.createDocumentFragment();
+  let end=0;
+  for(const match of source.matchAll(pythonTokens)){
+    const kind=Object.keys(match.groups).find(key=>match.groups[key]!==undefined);
+    fragment.append(source.slice(end,match.index),el('span',match[0],'py-'+kind));
+    end=match.index+match[0].length;
+  }
+  fragment.append(source.slice(end));
+  output.replaceChildren(fragment);
+}
+
+for(const preview of document.querySelectorAll('.python-preview')){
+  preview.addEventListener('keydown',event=>{
+    if((event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==='a'){
+      event.preventDefault();
+      const range=document.createRange(), selection=window.getSelection();
+      range.selectNode(preview);
+      selection.removeAllRanges();
+      selection.addRange(range);
     }
-    q('suggest-result').textContent=JSON.stringify(out.candidate,null,2)+'\n\n'+(out.verification.matches===null?'Не удалось проверить на странице':'Совпадений: '+out.verification.matches+'; одно видимое совпадение: '+(out.verification.visible?'да':'нет'));
-    q('suggest-result').hidden=false;notice('Подсказка готова. Проверь элемент вручную перед заменой.');
-  }finally{b.disabled=false;}
+  });
+}
+
+function pyLocator(l,where='page'){
+  const base=l.within?pyLocator(l.within,where):where;
+  let call;
+  if(l.by==='css')call='.locator('+pyString(l.value)+')';
+  else if(l.by==='role')call='.get_by_role('+pyString(l.value)+(l.name==null?'':', name='+pyString(l.name))+', exact='+(l.exact?'True':'False')+')';
+  else call='.get_by_'+l.by+'('+pyString(l.value)+(l.by==='test_id'?'':', exact='+(l.exact?'True':'False'))+')';
+  if(l.has)call+='.filter(has='+pyLocator(l.has,where)+')';
+  if(l.has_text)call+='.filter(has_text='+pyString(l.has_text)+')';
+  return base+call;
+}
+function pyStep(s){
+  if(s.action==='goto')return 'page.goto('+pyString(s.value)+', wait_until="domcontentloaded")';
+  const selector=pyLocator(s.locator);
+  if(s.action==='visible')return 'expect('+selector+').to_be_visible()';
+  if(s.action==='has_text')return 'expect('+selector+').to_have_text('+pyString(s.value)+')';
+  if(s.action==='has_value')return 'expect('+selector+').to_have_value('+pyString(s.value)+')';
+  if(s.action==='is_checked')return 'expect('+selector+').to_be_checked()';
+  if(s.action==='is_unchecked')return 'expect('+selector+').not_to_be_checked()';
+  const withValue=['fill','press','select_option'].includes(s.action);
+  const arg=s.secret?'os.environ['+pyString(s.secret)+']':withValue?pyString(s.value):'';
+  return selector+'.'+s.action+'('+arg+')';
+}
+function scenarioCode(entry,{includeConditions=false}={}){
+  const before=includeConditions?cases.find(x=>x.id===entry.precondition):null;
+  const after=includeConditions?cases.find(x=>x.id===entry.postcondition):null;
+  const lines=['import os','from playwright.sync_api import expect','','','def test_recorded_scenario(page):'];
+  const emit=(scenario,indent,initialize)=>{
+    if(initialize&&scenario.steps[0]?.action!=='goto')lines.push(indent+'page.goto('+pyString(scenario.url)+', wait_until="domcontentloaded")');
+    scenario.steps.forEach(step=>{lines.push(indent+'# '+step.title.replace(/[\r\n]+/g,' '));lines.push(indent+pyStep(step));});
+  };
+  if(after)lines.push('    try:');
+  const indent=after?'        ':'    ';
+  if(before){lines.push(indent+'# Предусловие');emit(before,indent,true);lines.push('');}
+  emit(entry,indent,!before);
+  if(after){lines.push('    finally:','        # Постусловие');emit(after,'        ',false);}
+  return lines.join('\n')+'\n';
+}
+function showCode(entry){
+  renderPython(q('code-output'),scenarioCode(entry,{includeConditions:true}));
+  codeDialog.showModal();q('case-code-preview').focus();
+}
+q('close-code').addEventListener('click',()=>codeDialog.close());
+async function loadBrowserSettings(){
+  const prefs=await api('/api/settings/browsers');
+  const browser=q('qa-browser');
+  browser.replaceChildren(...prefs.options.map(item=>{
+    const choice=option(item.id,item.name+(item.installed?'':' · не установлен'));
+    choice.disabled=!item.installed;return choice;
+  }));
+  browser.value=prefs.browser;
+  q('run-headless').checked=prefs.headless;
+  q('run-video').checked=prefs.video_on_failure;
+  q('run-screenshot').checked=prefs.screenshot_on_failure;
+  const unavailable=prefs.options.filter(x=>!x.installed);
+  q('browser-state').textContent=unavailable.length?
+    'Недоступны: '+unavailable.map(x=>x.name).join(', ')+'. Установи нужные браузеры Playwright или выбери уже установленные.':'';
+}
+q('browser-settings').addEventListener('submit',work(async()=>{
+  await api('/api/settings/browsers','PUT',{browser:q('qa-browser').value,headless:q('run-headless').checked,
+    video_on_failure:q('run-video').checked,screenshot_on_failure:q('run-screenshot').checked});
+  notice('Настройки браузеров сохранены.');
 }));
-paintTabs();work(loadCases)();work(recording)();
+work(()=>loadProjects(localStorage.getItem(projectSettingsKey)))();

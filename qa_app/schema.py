@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Short = Annotated[str, Field(min_length=1, max_length=180)]
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+Browser = Literal["msedge", "chrome", "chromium", "firefox"]
+Tag = Annotated[str, Field(min_length=1, max_length=32)]
 
 
 def origin(url):
@@ -27,16 +29,41 @@ class Locator(Strict):
     value: Annotated[str, Field(min_length=1, max_length=1000)]
     name: Annotated[str, Field(max_length=400)] | None = None
     exact: bool = True
+    within: "Locator | None" = None
+    has: "Locator | None" = None
+    has_text: Annotated[str, Field(min_length=1, max_length=400)] | None = None
 
     @model_validator(mode="after")
     def check_name(self):
         if self.name is not None and self.by != "role":
             raise ValueError("Имя доступно только для поиска по роли.")
+        def depth(node):
+            return 0 if node is None else 1 + max(depth(node.within), depth(node.has))
+        if depth(self) > 5:
+            raise ValueError("Локатор содержит слишком много вложенных элементов.")
         return self
 
 
+class PromptEdit(Strict):
+    text: Annotated[str, Field(min_length=1, max_length=16000, pattern=r"\S")] | None
+
+
+class LocatorBatch(Strict):
+    token: Key
+
+
+class LocatorChoice(LocatorBatch):
+    index: int = Field(ge=0, le=4)
+    highlight: bool = False
+
+
+class RecorderTool(Strict):
+    mode: Literal["record", "pause", "pick", "visible", "has_text", "has_value"]
+
+
 class Step(Strict):
-    action: Literal["goto", "click", "fill", "press", "check", "uncheck", "select_option", "visible", "has_text"]
+    action: Literal["goto", "click", "fill", "press", "check", "uncheck", "select_option", "visible", "has_text",
+                    "has_value", "is_checked", "is_unchecked"]
     title: Short
     locator: Locator | None = None
     value: Annotated[str, Field(max_length=2048)] | None = None
@@ -52,33 +79,65 @@ class Step(Strict):
             raise ValueError("Добавьте локатор для действия.")
         if self.secret and (self.action != "fill" or self.value is not None):
             raise ValueError("Секрет выбирается вместо текста и только для заполнения.")
-        if self.action in {"fill", "press", "select_option", "has_text"} and self.value is None and not self.secret:
+        valued = {"fill", "press", "select_option", "has_text", "has_value"}
+        if self.action in valued and self.value is None and not self.secret:
             raise ValueError("Укажите значение для действия.")
-        if self.action not in {"goto", "fill", "press", "select_option", "has_text"} and self.value is not None:
+        if self.action != "goto" and self.action not in valued and self.value is not None:
             raise ValueError("У этого действия нет значения.")
+        return self
+
+
+class NamedItem(Strict):
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+
+    @model_validator(mode="after")
+    def check_name(self):
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("Введите название.")
         return self
 
 
 class Scenario(Strict):
     name: Short
     url: Annotated[str, Field(min_length=8, max_length=2048)]
-    role: Literal["test", "precondition"] = "test"
+    role: Literal["test", "precondition", "postcondition"] = "test"
     precondition: Key | None = None
+    postcondition: Key | None = None
+    group: Key | None = None
+    tags: list[Tag] = Field(default_factory=list, max_length=8)
     steps: list[Step] = Field(min_length=1, max_length=150)
 
     @model_validator(mode="after")
     def validate_origin(self):
+        self.tags = list(dict.fromkeys(t.strip() for t in self.tags if t.strip()))
         expected = origin(self.url)
         if any(s.action == "goto" and origin(s.value) != expected for s in self.steps):
             raise ValueError("Сценарий должен оставаться на адресе своего стенда.")
-        if self.role == "precondition" and self.precondition:
-            raise ValueError("Предусловие нельзя вложить в другое предусловие.")
+        if self.role != "test" and (self.precondition or self.postcondition):
+            raise ValueError("В предусловиях и постусловиях не должно быть вложенных условий.")
         return self
 
 
 class RunRequest(Strict):
     tests: list[Key] = Field(min_length=1, max_length=20)
-    headed: bool = False
+    headed: bool | None = None
+
+
+class BrowserSettings(Strict):
+    browser: Browser
+    headless: bool = True
+    screenshot_on_failure: bool = True
+    video_on_failure: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_browser_choice(cls, value):
+        if isinstance(value, dict) and "browser" not in value and "run" in value:
+            value = dict(value)
+            value["browser"] = value.pop("run")
+            value.pop("record", None)
+        return value
 
 
 class RecordingRequest(Strict):

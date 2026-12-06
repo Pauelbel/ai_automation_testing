@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 import os
 import re
@@ -8,9 +9,10 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from playwright.sync_api import Error as BrowserError, expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, expect, sync_playwright
 
 from .schema import Step, origin
+from .browsers import launch_browser
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
        "test_id":"get_by_test_id", "title":"get_by_title", "alt":"get_by_alt_text"}
@@ -21,18 +23,26 @@ def now():
 
 
 def locate(page, locator):
+    base = locate(page, locator.within) if locator.within else page
     by, value = locator.by, locator.value
     if by == "css":
-        return page.locator(value)
-    if by == "role":
-        return page.get_by_role(value, name=locator.name, exact=locator.exact)
-    method = getattr(page, OPS[by])
-    return method(value) if by == "test_id" else method(value, exact=locator.exact)
+        found = base.locator(value)
+    elif by == "role":
+        found = base.get_by_role(value, name=locator.name, exact=locator.exact)
+    else:
+        method = getattr(base, OPS[by])
+        found = method(value) if by == "test_id" else method(value, exact=locator.exact)
+    if locator.has:
+        found = found.filter(has=locate(page, locator.has))
+    if locator.has_text:
+        found = found.filter(has_text=locator.has_text)
+    return found
 
 
-def select_page(browser, url):
+def select_page(browser, url, video_dir=None):
     allowed = origin(url)
-    context = browser.new_context(accept_downloads=False, service_workers="block")
+    media = {"record_video_dir": video_dir} if video_dir is not None else {}
+    context = browser.new_context(accept_downloads=False, service_workers="block", **media)
 
     def restrict(route):
         req = route.request
@@ -53,12 +63,12 @@ def select_page(browser, url):
 
 
 def launch(playwright, channel, headed=False):
-    return playwright.chromium.launch(channel=channel or None, headless=not headed, timeout=15_000)
+    return launch_browser(playwright, channel, headless=not headed)
 
 
-def assert_host(case, before):
+def assert_host(case, before, phase="Предусловие"):
     if before and origin(before.url) != origin(case.url):
-        raise ValueError(f"Предусловие «{before.name}» должно работать на том же стенде.")
+        raise ValueError(f"{phase} «{before.name}» должно работать на том же стенде.")
 
 
 def apply_step(page, step):
@@ -70,6 +80,10 @@ def apply_step(page, step):
         expect(locator).to_be_visible(timeout=5000)
     elif step.action == "has_text":
         expect(locator).to_have_text(step.value, timeout=5000)
+    elif step.action == "has_value":
+        expect(locator).to_have_value(step.value, timeout=5000)
+    elif step.action in {"is_checked", "is_unchecked"}:
+        expect(locator).to_be_checked(checked=step.action=="is_checked", timeout=5000)
     elif step.action == "fill":
         value = os.getenv(step.secret) if step.secret else step.value
         if value is None:
@@ -136,21 +150,26 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-def execute(run_dir, selection, channel, headed):
+def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, video_on_failure=False):
     results = run_dir / "allure-results"
     results.mkdir(parents=True)
     records = []
-    with sync_playwright() as pw:
+    scratch = tempfile.TemporaryDirectory(prefix='qa-video-') if video_on_failure else nullcontext(None)
+    with scratch as video_dir, sync_playwright() as pw:
         browser = launch(pw, channel, headed)
         try:
-            for key, case, before in selection:
-                before_rows, steps, attachments = [], [], []
+            for item in selection:
+                key, case, before, *tail = item
+                after = tail[0] if tail else None
+                before_rows, after_rows, steps, attachments = [], [], [], []
                 uid = uuid4().hex
                 result = {"uuid": uid, "historyId": key, "testCaseId": key,
                           "name": case.name, "fullName": f"ai_automation_testing.{key}",
                           "stage": "finished", "start": now(), "steps": steps, "attachments": attachments,
-                          "labels": [{"name": "suite", "value": "UI-автотесты"}]}
-                context, page = select_page(browser, case.url)
+                          "labels": [{"name": "suite", "value": "UI-автотесты"}] +
+                                    [{"name":"tag", "value":tag} for tag in case.tags]}
+                context, page = select_page(browser, case.url, video_dir)
+                video = page.video if video_dir else None
                 failure = None
                 failed_phase = "test"
                 try:
@@ -167,35 +186,64 @@ def execute(run_dir, selection, channel, headed):
                 except (BrowserError, AssertionError, RuntimeError) as exc:
                     failure = (None, step_error(exc, None))
                 finally:
-                    if failure:
+                    def failure_screenshot():
+                        if not screenshot_on_failure:
+                            return
                         filename = uuid4().hex + "-attachment.png"
                         try:
                             page.screenshot(path=str(results / filename), timeout=2000)
                             attachments.append({"name": "Скриншот падения", "type": "image/png", "source": filename})
                         except BrowserError:
                             pass
-                    context.close()
+                    try:
+                        if failure:
+                            failure_screenshot()
+                        if after:
+                            fixture = {"name":f"Постусловие: {after.name}", "stage":"finished",
+                                       "start":now(), "steps":[]}
+                            after_rows.append(fixture)
+                            failed_after = sequence(page, after, fixture["steps"], initialize=page.url == "about:blank")
+                            fixture.update(stop=now(), status="failed" if failed_after else "passed")
+                            if failed_after and not failure:
+                                failed_phase = "postcondition"
+                                failure = failed_after
+                                failure_screenshot()
+                    finally:
+                        context.close()
+                media_error = None
+                if video:
+                    try:
+                        if failure:
+                            filename = uuid4().hex + "-attachment.webm"
+                            video.save_as(str(results / filename))
+                            attachments.append({"name":"Видео падения","type":"video/webm","source":filename})
+                        video.delete()
+                    except (BrowserError, OSError):
+                        media_error = "Не удалось сохранить или очистить временное видео."
                 result.update(stop=now(), status="failed" if failure else "passed")
                 summary = {"case_id": key, "name": case.name, "status": result["status"],
-                           "steps": steps, "preconditions": before_rows}
+                           "steps": steps, "preconditions": before_rows, "postconditions":after_rows, "tags":case.tags}
                 if failure:
                     step, description = failure
                     result["statusDetails"] = {"message": description}
                     summary["error"] = description
                     if step and step.locator:
-                        source = before if failed_phase == "precondition" else case
+                        source = before if failed_phase == "precondition" else after if failed_phase == "postcondition" else case
                         step_index = next(i for i, current in enumerate(source.steps) if current is step)
                         summary["repair"] = {"phase":failed_phase, "title":step.title, "step_index":step_index,
-                                             "case_id":case.precondition if failed_phase == "precondition" else key,
+                                             "case_id":case.precondition if failed_phase == "precondition" else case.postcondition if failed_phase == "postcondition" else key,
                                              "url":source.url, "locator":step.locator.model_dump()}
-                if attachments:
-                    summary["screenshot"] = attachments[0]["source"]
+                for attachment in attachments:
+                    field = {"image/png":"screenshot","video/webm":"video"}[attachment["type"]]
+                    summary[field] = attachment["source"]
+                if media_error:
+                    summary["media_error"] = media_error
                 records.append(summary)
                 write_json(results / (uid + "-result.json"), result)
-                if before_rows:
+                if before_rows or after_rows:
                     before_id = uuid4().hex
                     write_json(results / (before_id + "-container.json"),
-                               {"uuid":before_id, "children":[uid], "befores":before_rows, "afters":[]})
+                               {"uuid":before_id, "children":[uid], "befores":before_rows, "afters":after_rows})
         finally:
             browser.close()
     return records
@@ -209,6 +257,10 @@ def verify_locator(url, locator, channel):
             try:
                 page.goto(url, wait_until="domcontentloaded")
                 candidate = locate(page, locator)
+                try:
+                    candidate.first.wait_for(state="visible", timeout=3000)
+                except BrowserTimeout:
+                    pass
                 total = candidate.count()
                 return {"matches":total, "visible":total == 1 and candidate.is_visible()}
             finally:

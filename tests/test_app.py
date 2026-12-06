@@ -45,6 +45,16 @@ def test_refuses_cross_origin_jump_and_invalid_step():
         Scenario.model_validate(data)
 
 
+def test_recorded_field_assertions():
+    case = parse_recording(SOURCE + """
+    expect(page.locator("#city")).to_have_value("Казань")
+    expect(page.locator("#enabled")).to_be_checked()
+    expect(page.locator("#off")).not_to_be_checked()
+""", DEMO, "Поля")
+    assert [(s.action,s.value) for s in case.steps[-3:]] == [
+        ("has_value","Казань"), ("is_checked",None), ("is_unchecked",None)]
+
+
 def test_persists_test_and_keeps_preconditions_separate(client):
     test = parse_recording(SOURCE, DEMO, "Тест").model_dump()
     before = {**test, "name":"Вход", "role":"precondition"}
@@ -78,6 +88,31 @@ def test_model_requires_explicit_installed_selection(client):
     assert client.get("/api/cases").json() == []
 
 
+def test_project_prompts_are_used_for_both_model_calls_and_reset(client):
+    url="/api/settings/prompts"
+    originals={item["key"]:item for item in client.get(url).json()}
+    assert set(originals)=={"live","repair"}
+    other={"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
+    for key in originals:
+        assert client.put(url+"/"+key,json={"text":"   "}).status_code==422
+        edited=client.put(url+"/"+key,json={"text":"Свой "+key}).json()
+        assert edited["text"]=="Свой "+key and edited["description"]
+    assert client.put(url+"/unknown",json={"text":"test"}).status_code in (404,422)
+    assert client.get(url,headers=other).json()==list(originals.values())
+    with patch.object(ollama,"models",return_value=["local-test"]):
+        client.put("/api/ollama/model",json={"model":"local-test"}).raise_for_status()
+    with patch.object(ollama,"propose",return_value=Locator(by="text",value="Кнопка")) as repair, \
+         patch("qa_app.main.verify_locator",return_value={"matches":1,"visible":True}):
+        client.post("/api/ollama/suggest",json={"url":DEMO,"locator":{"by":"text","value":"Тест"},"description":"Нажать"}).raise_for_status()
+        assert repair.call_args.kwargs["prompt"]=="Свой repair"
+    with patch("qa_app.recording.BrowserRecorder.browser_command",return_value={"options":[{},{}],"token":"a"*32}), \
+         patch.object(ollama,"locators_from_dom",return_value=[]) as live:
+        client.post("/api/recording/locator-ai",json={"token":"b"*32}).raise_for_status()
+        assert live.call_args.kwargs["prompt"]=="Свой live"
+    for key,original in originals.items():
+        assert client.put(url+"/"+key,json={"text":None}).json()==original
+
+
 def test_ollama_contract_uses_fixed_local_endpoint():
     with patch.object(ollama,"models",return_value=["local-test"]), patch("qa_app.ollama.httpx.Client") as mock:
         reply = mock.return_value.__enter__.return_value.post.return_value
@@ -87,3 +122,146 @@ def test_ollama_contract_uses_fixed_local_endpoint():
     assert result.value == "start"
     assert mock.call_args.kwargs["base_url"] == "http://127.0.0.1:11434"
     assert mock.return_value.__enter__.return_value.post.call_args.args[0] == "/v1/chat/completions"
+
+def test_ollama_proposes_from_dom_without_baseline_choices():
+    import json
+    context={"target":{"tag":"a","text":"Рейтинг"},"ancestors":[{"tag":"nav"}]}
+    choices=[{"by":"role","value":"link","name":"Рейтинг","scope":"nav","reason":"По имени"},
+             {"by":"css","value":"a >> text=test","name":"","scope":"","reason":"Недопустимая цепочка"}]
+    with patch.object(ollama,"models",return_value=["local-test"]), patch("qa_app.ollama.httpx.Client") as mock:
+        post=mock.return_value.__enter__.return_value.post
+        post.return_value.json.return_value={"message":{"content":json.dumps({"locators":choices})}}
+        proposals=ollama.locators_from_dom("local-test",context)
+        assert len(proposals)==1 and proposals[0]["locator"]["within"]["value"]=="nav"
+        assert post.call_args.args[0]=="/api/chat"
+        assert post.call_args.kwargs["json"]["format"]["properties"]["locators"]["minItems"] >= 3
+        assert json.loads(post.call_args.kwargs["json"]["messages"][1]["content"])==context
+        variants=[{"by":by,"value":value,"name":"","scope":"","reason":by} for by,value in (
+            ("id","rating"),("xpath","//a[@id='rating']"),("xpath","/html/body/a[1]"),("id","tmp-123456"))]
+        post.return_value.json.return_value={"message":{"content":json.dumps({"locators":variants})}}
+        proposals=ollama.locators_from_dom("local-test",context)
+        assert [p["locator"]["value"] for p in proposals]==["#rating","xpath=//a[@id='rating']"]
+        post.return_value.json.return_value={"message":{"content":'{"locators":null}'}}
+        with pytest.raises(RuntimeError):
+            ollama.locators_from_dom("local-test",context)
+
+
+def test_locator_ai_refines_a_single_result_and_keeps_the_original(client):
+    first={"locator":{"by":"test_id","value":"rating"},"reason":"По тестовому ID"}
+    more={"locator":{"by":"text","value":"Рейтинг"},"reason":"По тексту"}
+    def command(**params):
+        if "inspect" in params:
+            return {"target":{"tag":"a"}}
+        return {"options":params["proposals"],"token":"a"*32,"rejected":[]}
+    with patch.object(ollama,"models",return_value=["local-test"]), \
+         patch("qa_app.recording.BrowserRecorder.browser_command",side_effect=command), \
+         patch.object(ollama,"locators_from_dom",side_effect=[[first],[more],[first],RuntimeError()]) as propose:
+        client.put("/api/ollama/model",json={"model":"local-test"}).raise_for_status()
+        result=client.post("/api/recording/locator-ai",json={"token":"b"*32}).json()
+        assert result["options"]==[first,more]
+        assert propose.call_args.args[1]["alreadyVerified"]==[first["locator"]]
+        result=client.post("/api/recording/locator-ai",json={"token":"b"*32}).json()
+        assert result["options"]==[first]
+
+
+def test_workspace_isolates_and_deletes_projects(client, tmp_path):
+    default = client.get("/api/projects").json()[0]["id"]
+    existing = client.post("/api/demo-case").json()
+    item = client.post("/api/projects", json={"name":" Новый проект "}).json()
+    scope = {"X-QA-Project": item["id"]}
+    assert item["name"] == "Новый проект"
+    assert client.get("/api/cases", headers=scope).json() == []
+    group = client.post("/api/groups", json={"name":"Смоук"}, headers=scope).json()
+    payload = {key: value for key, value in existing.items() if key != "id"}
+    payload["group"] = group["id"]
+    assert client.post("/api/cases", json=payload).status_code == 422
+    scenario = client.post("/api/cases", json=payload, headers=scope)
+    assert scenario.status_code == 201
+    assert client.get("/api/groups").json() == []
+    assert client.post("/api/runs", json={"tests":[existing["id"]]}, headers=scope).status_code == 422
+
+    key = "a" * 32
+    original_run = tmp_path / "runs" / key
+    original_run.mkdir(parents=True)
+    (original_run / "report.html").write_text("<html>Основной</html>", encoding="utf-8")
+    url = f"/api/runs/{key}/report"
+    assert client.get(url, params={"project":default}).status_code == 200
+    assert client.get(url, params={"project":item["id"]}).status_code == 404
+
+    assert client.delete("/api/groups/"+group["id"], headers=scope).status_code == 200
+    assert client.get("/api/cases", headers=scope).json()[0]["group"] is None
+    assert client.delete("/api/projects/"+item["id"]).status_code == 200
+    assert client.get("/api/cases", headers=scope).status_code == 404
+    assert client.get("/api/cases").json()[0]["id"] == existing["id"]
+    assert client.post("/api/projects/"+item["id"]+"/restore").status_code == 404
+    assert not (tmp_path / "projects" / item["id"]).exists()
+    assert client.delete("/api/projects/"+default).status_code == 200
+    from qa_app.workspace import Workspace
+    assert Workspace(tmp_path).list() == []
+    assert not original_run.exists()
+
+
+def test_delete_run_is_scoped_and_removes_only_its_files(client, tmp_path):
+    from qa_app.store import Store
+    case = client.post("/api/demo-case").json()
+    project = client.post("/api/projects", json={"name":"Другой проект"}).json()
+    scope = {"X-QA-Project":project["id"]}
+    key, other = "a"*32, "b"*32
+    url = "/api/runs/"+key
+    store = Store(tmp_path/"index.sqlite3")
+    for run_id in (key, other):
+        store.save_run(run_id, {"tests":[]})
+        root = tmp_path/"runs"/run_id
+        (root/"allure-results").mkdir(parents=True)
+        (root/"report.html").write_bytes(b"report")
+        (root/"allure-results"/("c"*32+"-attachment.webm")).write_bytes(b"video")
+        (root/"allure-results"/("d"*32+"-attachment.png")).write_bytes(b"image")
+    assert client.delete(url,headers=scope).status_code == 404
+    assert client.delete("/api/runs/invalid").status_code == 422
+    with patch("shutil.rmtree",side_effect=PermissionError):
+        assert client.delete(url).status_code == 503
+    assert len(client.get("/api/runs").json()) == 2
+    assert client.get(url+"/report").content == b"report"
+    assert client.delete(url).status_code == 200
+    assert client.delete(url).status_code == 404
+    assert not (tmp_path/"runs"/key).exists()
+    assert client.get(url+"/report").status_code == 404
+    assert client.get("/api/runs/"+other+"/report").content == b"report"
+    assert [r["id"] for r in client.get("/api/runs").json()] == [other]
+    assert client.get("/api/cases").json() == [case]
+    store.save_run(key, {"tests":[]})
+    assert client.delete(url).status_code == 200
+
+
+def test_workspace_migration_purges_only_deleted_projects(tmp_path):
+    import sqlite3
+    from qa_app.workspace import DEFAULT_PROJECT, Workspace
+
+    gone, kept = "a"*32, "b"*32
+    with sqlite3.connect(tmp_path / "workspace.sqlite3") as db:
+        db.execute("CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, deleted INTEGER DEFAULT 0)")
+        db.executemany("INSERT INTO projects VALUES (?,?,?)", [
+            (DEFAULT_PROJECT,"Основной",1), (gone,"Удалённый",1), (kept,"Активный",0)])
+    for folder in (tmp_path, tmp_path/"projects"/gone, tmp_path/"projects"/kept):
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder/"index.sqlite3").write_bytes(b"project data")
+        (folder/"runs").mkdir()
+    workspace = Workspace(tmp_path)
+    assert workspace.list() == [{"id":kept, "name":"Активный"}]
+    assert not (tmp_path/"index.sqlite3").exists() and not (tmp_path/"runs").exists()
+    assert not (tmp_path/"projects"/gone).exists()
+    assert (tmp_path/"projects"/kept/"index.sqlite3").read_bytes() == b"project data"
+    assert Workspace(tmp_path).list() == workspace.list()
+
+def test_imports_nested_codegen_locator():
+    source = """def test_example(page):
+    page.goto("http://127.0.0.1:8765/demo")
+    page.get_by_role("listitem").filter(has=page.get_by_role("heading", name="Один")).get_by_role("button", name="Старт").click()
+    page.get_by_role("listitem").filter(has_text="Два").get_by_role("button", name="Старт").click()
+"""
+    case = parse_recording(source, DEMO, "Скопированный черновик")
+    assert case.steps[-1].locator.within.has_text == "Два"
+    result = case.steps[-2].locator
+    assert result.name == "Старт"
+    assert result.within.value == "listitem"
+    assert result.within.has.name == "Один"

@@ -1,0 +1,441 @@
+{
+  "name": "The Internet",
+  "groups": [
+    "Формы",
+    "Динамический интерфейс",
+    "Таблицы",
+    "Авторизация"
+  ],
+  "cases": [
+    {
+      "key": "check_first",
+      "name": "Первый флажок можно установить",
+      "url": "https://the-internet.herokuapp.com/checkboxes",
+      "group": "Формы",
+      "tags": [
+        "smoke",
+        "checkbox"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/checkboxes"
+        },
+        {
+          "action": "check",
+          "title": "Установить первый флажок",
+          "locator": {
+            "by": "css",
+            "value": "#checkboxes input:nth-of-type(1)"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Убедиться, что первый флажок отмечен",
+          "locator": {
+            "by": "css",
+            "value": "#checkboxes input:nth-of-type(1):checked"
+          }
+        }
+      ]
+    },
+    {
+      "key": "uncheck_second",
+      "name": "Второй флажок можно снять",
+      "url": "https://the-internet.herokuapp.com/checkboxes",
+      "group": "Формы",
+      "tags": [
+        "checkbox"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/checkboxes"
+        },
+        {
+          "action": "uncheck",
+          "title": "Снять второй флажок",
+          "locator": {
+            "by": "css",
+            "value": "#checkboxes input:nth-of-type(2)"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Убедиться, что второй флажок не отмечен",
+          "locator": {
+            "by": "css",
+            "value": "#checkboxes input:nth-of-type(2):not(:checked)"
+          }
+        }
+      ]
+    },
+    {
+      "key": "select_first",
+      "name": "Выбор первого значения из списка",
+      "url": "https://the-internet.herokuapp.com/dropdown",
+      "group": "Формы",
+      "tags": [
+        "smoke",
+        "select"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/dropdown"
+        },
+        {
+          "action": "select_option",
+          "title": "Выбрать Option 1",
+          "locator": {
+            "by": "css",
+            "value": "#dropdown"
+          },
+          "value": "1"
+        },
+        {
+          "action": "has_text",
+          "title": "Проверить подпись выбранного пункта",
+          "locator": {
+            "by": "css",
+            "value": "#dropdown option:checked"
+          },
+          "value": "Option 1"
+        }
+      ]
+    },
+    {
+      "key": "switch_options",
+      "name": "Список заменяет первый выбор вторым",
+      "url": "https://the-internet.herokuapp.com/dropdown",
+      "group": "Формы",
+      "tags": [
+        "select"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/dropdown"
+        },
+        {
+          "action": "select_option",
+          "title": "Выбрать Option 1",
+          "locator": {
+            "by": "css",
+            "value": "#dropdown"
+          },
+          "value": "1"
+        },
+        {
+          "action": "select_option",
+          "title": "Переключиться на Option 2",
+          "locator": {
+            "by": "css",
+            "value": "#dropdown"
+          },
+          "value": "2"
+        },
+        {
+          "action": "has_text",
+          "title": "Проверить, что выбрано Option 2",
+          "locator": {
+            "by": "css",
+            "value": "#dropdown option:checked"
+          },
+          "value": "Option 2"
+        }
+      ]
+    },
+    {
+      "key": "add_single",
+      "name": "Добавление элемента в пустой список",
+      "url": "https://the-internet.herokuapp.com/add_remove_elements/",
+      "group": "Динамический интерфейс",
+      "tags": [
+        "smoke",
+        "dom"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/add_remove_elements/"
+        },
+        {
+          "action": "click",
+          "title": "Добавить элемент",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Add Element"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Убедиться, что появилась кнопка Delete",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Delete"
+          }
+        }
+      ]
+    },
+    {
+      "key": "remove_single",
+      "name": "Удаление последнего элемента",
+      "url": "https://the-internet.herokuapp.com/add_remove_elements/",
+      "group": "Динамический интерфейс",
+      "tags": [
+        "dom"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/add_remove_elements/"
+        },
+        {
+          "action": "click",
+          "title": "Добавить элемент",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Add Element"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Удалить добавленный элемент",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Delete"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить, что контейнер снова пуст",
+          "locator": {
+            "by": "css",
+            "value": "#content:has(#elements:not(:has(button)))"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить, что новый элемент всё ещё можно добавить",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Add Element"
+          }
+        }
+      ]
+    },
+    {
+      "key": "keyboard",
+      "name": "Страница показывает последнюю нажатую клавишу",
+      "url": "https://the-internet.herokuapp.com/key_presses",
+      "group": "Динамический интерфейс",
+      "tags": [
+        "keyboard"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/key_presses"
+        },
+        {
+          "action": "press",
+          "title": "Нажать стрелку вниз",
+          "locator": {
+            "by": "css",
+            "value": "#target"
+          },
+          "value": "ArrowDown"
+        },
+        {
+          "action": "has_text",
+          "title": "Проверить отображение имени клавиши",
+          "locator": {
+            "by": "css",
+            "value": "#result"
+          },
+          "value": "You entered: DOWN"
+        }
+      ]
+    },
+    {
+      "key": "sort_last_name",
+      "name": "Сортировка таблицы по фамилии по возрастанию",
+      "url": "https://the-internet.herokuapp.com/tables",
+      "group": "Таблицы",
+      "tags": [
+        "table",
+        "sort"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/tables"
+        },
+        {
+          "action": "click",
+          "title": "Включить сортировку по фамилии",
+          "locator": {
+            "by": "css",
+            "value": "#table1 thead th:nth-child(1)"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Проверить первую фамилию по алфавиту",
+          "locator": {
+            "by": "css",
+            "value": "#table1 tbody tr:first-child td:first-child"
+          },
+          "value": "Bach"
+        }
+      ]
+    },
+    {
+      "key": "reverse_last_name",
+      "name": "Повторный клик сортирует фамилии в обратном порядке",
+      "url": "https://the-internet.herokuapp.com/tables",
+      "group": "Таблицы",
+      "tags": [
+        "table",
+        "sort"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/tables"
+        },
+        {
+          "action": "click",
+          "title": "Включить сортировку по фамилии",
+          "locator": {
+            "by": "css",
+            "value": "#table1 thead th:nth-child(1)"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Поменять направление сортировки",
+          "locator": {
+            "by": "css",
+            "value": "#table1 thead th:nth-child(1)"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Проверить первую фамилию в обратном порядке",
+          "locator": {
+            "by": "css",
+            "value": "#table1 tbody tr:first-child td:first-child"
+          },
+          "value": "Smith"
+        }
+      ]
+    },
+    {
+      "key": "login",
+      "name": "Вход под демопользователем",
+      "url": "https://the-internet.herokuapp.com/login",
+      "group": "Авторизация",
+      "tags": [
+        "auth"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу стенда",
+          "value": "https://the-internet.herokuapp.com/login"
+        },
+        {
+          "action": "fill",
+          "title": "Ввести публичный логин стенда",
+          "locator": {
+            "by": "css",
+            "value": "#username"
+          },
+          "value": "tomsmith"
+        },
+        {
+          "action": "fill",
+          "title": "Ввести публичный пароль стенда",
+          "locator": {
+            "by": "css",
+            "value": "#password"
+          },
+          "value": "SuperSecretPassword!"
+        },
+        {
+          "action": "click",
+          "title": "Нажать Login",
+          "locator": {
+            "by": "css",
+            "value": "form button[type=submit]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить заголовок защищённого раздела",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Secure Area"
+          }
+        }
+      ],
+      "role": "precondition"
+    },
+    {
+      "key": "logout",
+      "name": "Выход из защищённого раздела",
+      "url": "https://the-internet.herokuapp.com/secure",
+      "group": "Авторизация",
+      "tags": [
+        "auth",
+        "smoke"
+      ],
+      "steps": [
+        {
+          "action": "click",
+          "title": "Нажать Logout",
+          "locator": {
+            "by": "css",
+            "value": "a[href='/logout']"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Убедиться, что открылась страница входа",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Login Page"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить сообщение об успешном выходе",
+          "locator": {
+            "by": "text",
+            "value": "You logged out of the secure area!",
+            "exact": false
+          }
+        }
+      ],
+      "precondition": "login"
+    }
+  ]
+}

@@ -1,0 +1,597 @@
+{
+  "name": "Викторина",
+  "groups": [
+    "Каталог и рейтинг",
+    "Гостевой доступ",
+    "Информация и настройки"
+  ],
+  "cases": [
+    {
+      "key": "open_catalog",
+      "name": "Гость открывает каталог из главного меню",
+      "url": "https://ai-quality.dev/",
+      "group": "Каталог и рейтинг",
+      "tags": [
+        "smoke",
+        "навигация"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "click",
+          "title": "Открыть раздел «Викторины» из главного меню",
+          "locator": {
+            "by": "role",
+            "value": "link",
+            "name": "Викторины",
+            "exact": true,
+            "within": {
+              "by": "role",
+              "value": "navigation",
+              "name": "Главная навигация",
+              "exact": true
+            }
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить заголовок раздела",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Викторины",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить поле поиска тем",
+          "locator": {
+            "by": "role",
+            "value": "searchbox",
+            "name": "Поиск по каталогу тем",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "search_python",
+      "name": "Поиск Python открывает описание темы",
+      "url": "https://ai-quality.dev/#quizzes",
+      "group": "Каталог и рейтинг",
+      "tags": [
+        "поиск",
+        "тема"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/#quizzes"
+        },
+        {
+          "action": "fill",
+          "title": "Найти Python по названию",
+          "locator": {
+            "by": "role",
+            "value": "searchbox",
+            "name": "Поиск по каталогу тем",
+            "exact": true
+          },
+          "value": "Python"
+        },
+        {
+          "action": "click",
+          "title": "Выбрать тему Python",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Python Языки программирования",
+            "exact": false
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить заголовок в описании темы",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Python",
+            "exact": true,
+            "within": {
+              "by": "role",
+              "value": "complementary",
+              "name": "Описание темы",
+              "exact": true
+            }
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить действие «Начать», не запуская викторину",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Начать",
+            "exact": true,
+            "within": {
+              "by": "role",
+              "value": "complementary",
+              "name": "Описание темы",
+              "exact": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "clear_empty_search",
+      "name": "Поиск без совпадений можно сбросить",
+      "url": "https://ai-quality.dev/#quizzes",
+      "group": "Каталог и рейтинг",
+      "tags": [
+        "поиск",
+        "негативный"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/#quizzes"
+        },
+        {
+          "action": "fill",
+          "title": "Ввести запрос, не совпадающий ни с одной темой",
+          "locator": {
+            "by": "role",
+            "value": "searchbox",
+            "name": "Поиск по каталогу тем",
+            "exact": true
+          },
+          "value": "несуществующая-тема-9911"
+        },
+        {
+          "action": "visible",
+          "title": "Проверить подсказку «Темы не найдены»",
+          "locator": {
+            "by": "text",
+            "value": "Темы не найдены."
+          }
+        },
+        {
+          "action": "click",
+          "title": "Сбросить поисковый запрос",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Очистить поиск",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить возврат списка разделов",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Языки программирования",
+            "exact": false
+          }
+        }
+      ]
+    },
+    {
+      "key": "guest_ranking",
+      "name": "Рейтинг доступен без авторизации",
+      "url": "https://ai-quality.dev/",
+      "group": "Каталог и рейтинг",
+      "tags": [
+        "smoke",
+        "рейтинг"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "click",
+          "title": "Открыть полный рейтинг",
+          "locator": {
+            "by": "role",
+            "value": "link",
+            "name": "Рейтинг",
+            "exact": true,
+            "within": {
+              "by": "role",
+              "value": "navigation",
+              "name": "Главная навигация",
+              "exact": true
+            }
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить заголовок рейтинга",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Рейтинг",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Дождаться списка первых мест",
+          "locator": {
+            "by": "role",
+            "value": "list",
+            "name": "Первые места",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Убедиться, что пользователь остался гостем",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Войти",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "question_example",
+      "name": "Гость видит пример вопроса и ответы",
+      "url": "https://ai-quality.dev/",
+      "group": "Гостевой доступ",
+      "tags": [
+        "smoke",
+        "пример"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "visible",
+          "title": "Проверить пример вопроса на главной",
+          "locator": {
+            "by": "role",
+            "value": "region",
+            "name": "Пример вопроса",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить индикатор номера вопроса",
+          "locator": {
+            "by": "role",
+            "value": "progressbar",
+            "name": "Номер вопроса",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить список вариантов ответа",
+          "locator": {
+            "by": "role",
+            "value": "list",
+            "name": "Варианты ответа",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "auth_modal",
+      "name": "Открыть и закрыть окно входа без авторизации",
+      "url": "https://ai-quality.dev/",
+      "group": "Гостевой доступ",
+      "tags": [
+        "вход",
+        "модальное окно"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "click",
+          "title": "Открыть окно входа",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Войти",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить способ входа через Google, не открывая его",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Войти через Google",
+            "exact": true,
+            "within": {
+              "by": "role",
+              "value": "dialog",
+              "name": "Вход и регистрация",
+              "exact": true
+            }
+          }
+        },
+        {
+          "action": "click",
+          "title": "Закрыть окно входа",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Закрыть окно входа",
+            "exact": true
+          }
+        },
+        {
+          "action": "click",
+          "title": "Повторно открыть окно входа",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Войти",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Убедиться, что окно можно открыть снова",
+          "locator": {
+            "by": "role",
+            "value": "dialog",
+            "name": "Вход и регистрация",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "theme_persists",
+      "name": "Выбранная тема сохраняется после повторного открытия",
+      "url": "https://ai-quality.dev/",
+      "group": "Информация и настройки",
+      "tags": [
+        "настройки",
+        "тема"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "click",
+          "title": "Переключить оформление на светлую тему",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Включить светлую тему",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить, что новое состояние предлагает тёмную тему",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Включить тёмную тему",
+            "exact": true
+          }
+        },
+        {
+          "action": "goto",
+          "title": "Повторно открыть главную",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "visible",
+          "title": "Проверить, что светлая тема сохранилась",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Включить тёмную тему",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "cookie_info",
+      "name": "Подробнее о cookies открывается из уведомления",
+      "url": "https://ai-quality.dev/",
+      "group": "Информация и настройки",
+      "tags": [
+        "cookies",
+        "навигация"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "click",
+          "title": "Открыть описание cookies",
+          "locator": {
+            "by": "role",
+            "value": "link",
+            "name": "Подробнее о cookies",
+            "exact": true,
+            "within": {
+              "by": "role",
+              "value": "complementary",
+              "name": "Использование cookies",
+              "exact": true
+            }
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить страницу Cookies",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Cookies",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить раздел о настройках браузера",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Что запоминает браузер",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "terms_privacy",
+      "name": "Из условий можно перейти к политике конфиденциальности",
+      "url": "https://ai-quality.dev/terms",
+      "group": "Информация и настройки",
+      "tags": [
+        "документы",
+        "навигация"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/terms"
+        },
+        {
+          "action": "visible",
+          "title": "Проверить страницу условий",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Условия использования Quality Lab",
+            "exact": true
+          }
+        },
+        {
+          "action": "click",
+          "title": "Открыть политику по ссылке из текста условий",
+          "locator": {
+            "by": "role",
+            "value": "link",
+            "name": "политике конфиденциальности",
+            "exact": true,
+            "within": {
+              "by": "role",
+              "value": "article",
+              "name": null,
+              "exact": true
+            }
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить страницу политики",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Политика конфиденциальности",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить раздел о данных аккаунта",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Какие данные использует Quality Lab",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "author_feedback",
+      "name": "Переход с главной к обратной связи автора",
+      "url": "https://ai-quality.dev/",
+      "group": "Информация и настройки",
+      "tags": [
+        "автор",
+        "навигация"
+      ],
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу",
+          "value": "https://ai-quality.dev/"
+        },
+        {
+          "action": "click",
+          "title": "Открыть обратную связь с главной страницы",
+          "locator": {
+            "by": "role",
+            "value": "link",
+            "name": "Напишите мне",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить страницу автора",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Обо мне",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить заголовок обратной связи",
+          "locator": {
+            "by": "role",
+            "value": "heading",
+            "name": "Буду рад обратной связи",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Проверить, что показана ссылка на Telegram",
+          "locator": {
+            "by": "role",
+            "value": "link",
+            "name": "Написать в Telegram",
+            "exact": true
+          }
+        }
+      ]
+    }
+  ]
+}

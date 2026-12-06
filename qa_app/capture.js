@@ -1,0 +1,195 @@
+(() => {
+  if (window !== window.top) return;
+  const emit = data => window.__qaCapture(data).catch(() => {});
+  const quoted = text => JSON.stringify(String(text));
+  function clickRole(node) {
+    if (node.hasAttribute('role')) return node.getAttribute('role');
+    if (node.matches('a[href]')) return 'link';
+    if (node.matches('button,input[type=button],input[type=submit],input[type=reset],input[type=image]')) return 'button';
+    if (node.matches('footer')) return 'contentinfo';
+    return null;
+  }
+  function locator(node) {
+    const testId = node.getAttribute('data-testid');
+    if (testId) return {by:'test_id',value:testId};
+    if (node.id) return {by:'css',value:'#'+CSS.escape(node.id)};
+    const names = [node.getAttribute('aria-label'), node.labels?.[0]?.textContent];
+    const label = names.find(v=>v?.trim())?.trim();
+    if (label && node.matches('input, textarea, select')) return {by:'label',value:label};
+    if (node.matches('button, a[href], [role="button"], [role="link"]')) {
+      const role=clickRole(node);
+      const name=(label||node.textContent||'').trim().replace(/\s+/g,' ');
+      if (name.length && name.length<=120) {
+        const matches=[...document.querySelectorAll('a[href],button,[role="link"],[role="button"]')]
+          .filter(x=>clickRole(x)===role)
+          .filter(x=>(x.getAttribute('aria-label')||x.textContent||'').trim().replace(/\s+/g,' ')===name);
+        const byRole={by:'role',value:role,name};
+        if(matches.length===1)return byRole;
+        const nav=node.closest('nav:not([role]),[role="navigation"]');
+        const navName=nav?.getAttribute('aria-label')?.trim();
+        if(navName&&matches.filter(x=>nav.contains(x)).length===1){
+          const namedNavs=[...document.querySelectorAll('nav:not([role]),[role="navigation"]')]
+            .filter(x=>x.getAttribute('aria-label')?.trim()===navName);
+          if(namedNavs.length===1)return {...byRole,within:{by:'role',value:'navigation',name:navName}};
+        }
+      }
+    }
+    const name=node.getAttribute('name');
+    if (name) {
+      const value=node.localName+'[name='+quoted(name)+']';
+      if(document.querySelectorAll(value).length===1)return {by:'css',value};
+    }
+    const parts=[];
+    for (let x=node; x && x!==document.body; x=x.parentElement) {
+      if (x.id) {parts.unshift('#'+CSS.escape(x.id));break;}
+      const n=[...(x.parentElement?.children||[])].filter(y=>y.localName===x.localName).indexOf(x)+1;
+      parts.unshift(x.localName+':nth-of-type('+n+')');
+    }
+    return {by:'css',value:parts.join(' > ')||'body'};
+  }
+  function sensitive(node) {
+    return node.type==='password' || /pass(word|wd)?|парол|pwd|token|secret|api.?key|otp|credit.?card|cc-number|cc-csc/i
+      .test([node.name,node.id,node.autocomplete,node.getAttribute('aria-label'),node.labels?.[0]?.textContent].join(' '));
+  }
+  function publish(action,node,value,secret) {
+    try {
+      const field=node.matches('input,textarea,select');
+      const name=[node.getAttribute('aria-label'),node.labels?.[0]?.textContent,
+        node.getAttribute('alt'),node.getAttribute('title'),
+        field?node.getAttribute('placeholder'):node.textContent,
+        node.getAttribute('name'),node.id]
+        .find(v=>v?.trim());
+      const targetName=name?.trim().replace(/\s+/g,' ').slice(0,100);
+      emit({action,locator:locator(node),value,secret,targetName,targetRole:clickRole(node)});
+    }catch { /* non-HTML or disappearing elements */ }
+  }
+  const controls='button,a[href],input,textarea,select,label,[role="button"],[role="link"]';
+  const toolNames={pick:'Локатор', visible:'Видимость', has_text:'Текст', has_value:'Значение'};
+  let tool=null, overlay, border, tip, hovered, pressed;
+  const targetSize=new ResizeObserver(refreshPreview);
+  function setTool(mode) {
+    targetSize.disconnect();
+    overlay?.remove();
+    hovered=pressed=null;
+    tool=Object.hasOwn(toolNames,mode)?mode:null;
+    if(!tool)return;
+    overlay=document.createElement('qa-picker-overlay');
+    overlay.style.cssText='all:initial!important;display:block!important;position:fixed!important;inset:0!important;width:100%!important;height:100%!important;pointer-events:none!important;z-index:2147483647!important';
+    const root=overlay.attachShadow({mode:'closed'});
+    border=document.createElement('div');
+    border.style.cssText='position:fixed;box-sizing:border-box;border:3px solid #ffd400;box-shadow:0 0 0 1px #544600;border-radius:4px;pointer-events:none';
+    tip=document.createElement('div');
+    tip.style.cssText='position:fixed;left:12px;top:12px;max-width:min(480px,85vw);padding:6px 10px;border-radius:6px;background:#252525;color:white;font:13px/1.4 system-ui;overflow-wrap:anywhere;pointer-events:none';
+    root.append(border,tip);
+    document.documentElement.append(overlay);
+    if(overlay.showPopover){
+      overlay.popover='manual';
+      overlay.showPopover();
+    }
+    tip.textContent=toolNames[tool]+' · Выбери элемент · Esc — отмена';
+    border.hidden=true;
+  }
+  window.__qaSetTool=setTool;
+  function target(node) {
+    if(tool==='has_text')return node;
+    const control=node.closest(controls);
+    return (tool==='has_value' && control?.control)||control||node;
+  }
+  function preview(node) {
+    if(node!==hovered){
+      targetSize.disconnect();
+      hovered=node;
+      targetSize.observe(node);
+    }
+    const rect=node.getBoundingClientRect();
+    border.hidden=false;
+    Object.assign(border.style,{left:rect.left-5+'px',top:rect.top-5+'px',width:rect.width+10+'px',height:rect.height+10+'px'});
+    const l=locator(node);
+    tip.textContent=toolNames[tool]+' · '+[l.by,l.value,l.name].filter(Boolean).join(' ').slice(0,140)+' · Esc';
+    tip.style.left=Math.max(4,Math.min(rect.left,innerWidth-tip.offsetWidth-8))+'px';
+    tip.style.top=(rect.top>tip.offsetHeight+14?rect.top-tip.offsetHeight-10:Math.min(rect.bottom+10,innerHeight-tip.offsetHeight-4))+'px';
+  }
+  window.addEventListener('pointermove',e=>{
+    if(tool && e.target instanceof Element && target(e.target)!==hovered)preview(target(e.target));
+  },true);
+  function refreshPreview(){
+    if(!tool||!hovered)return;
+    if(hovered.getClientRects().length)preview(hovered);
+    else{
+      targetSize.disconnect();
+      hovered=null;
+      border.hidden=true;
+      tip.textContent=toolNames[tool]+' · Выбери элемент · Esc — отмена';
+      tip.style.left=tip.style.top='12px';
+    }
+  }
+  window.addEventListener('scroll',refreshPreview,true);
+  window.addEventListener('resize',refreshPreview);
+  function consume(e){e.preventDefault();e.stopImmediatePropagation();}
+  for(const type of ['pointerdown','pointerup','mousedown','mouseup']){
+    window.addEventListener(type,e=>{
+      if(!tool)return;
+      // A native click toggles a checkbox before click listeners run, then rolls back on preventDefault.
+      if(type==='pointerdown'&&e.target instanceof Element){
+        const node=target(e.target);
+        pressed={node,checked:node.checked};
+      }
+      consume(e);
+    },true);
+  }
+  window.addEventListener('keydown',e=>{
+    if(!tool)return;
+    consume(e);
+    if(e.key==='Escape'){setTool(null);emit({action:'cancel'});}
+  },true);
+  window.addEventListener('click',e=>{
+    if(!tool||!e.isTrusted||!(e.target instanceof Element))return;
+    consume(e);
+    const node=target(e.target);
+    let action=tool,value;
+    if(tool==='has_text'){
+      value=(node.textContent||'').trim().replace(/\s+/g,' ');
+      if(!value||value.length>2048||node.matches('input,textarea,select')){
+        tip.textContent='Выбери элемент с текстом до 2048 символов · Esc';
+        return;
+      }
+    }
+    if(tool==='has_value'){
+      if(!node.matches('input,textarea,select:not([multiple])')||sensitive(node)||node.type==='file'){
+        tip.textContent='Выбери обычное поле, список или флажок · Esc';
+        return;
+      }
+      if(node.matches('input[type=checkbox],input[type=radio]')){
+        const checked=pressed?.node===node?pressed.checked:node.checked;
+        action=checked?'is_checked':'is_unchecked';
+      }
+      else value=node.value;
+      if(value?.length>2048){tip.textContent='Значение длиннее 2048 символов · Esc';return;}
+    }
+    setTool(null);
+    publish(action,node,value);
+  },true);
+  function input(e) {
+    if(tool||!e.isTrusted||!(e.target instanceof Element))return;
+    const node=e.target;
+    if(node.matches('textarea, input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number]')) {
+      const secret=sensitive(node);publish('fill',node,secret?null:node.value,secret);
+    }
+  }
+  document.addEventListener('input',input,true);
+  document.addEventListener('change',e=>{
+    if(tool||!e.isTrusted||!(e.target instanceof Element))return;
+    const node=e.target;
+    if(node.matches('input[type=checkbox], input[type=radio]'))publish(node.checked?'check':'uncheck',node);
+    else if(node.matches('select:not([multiple])')&&!sensitive(node))publish('select_option',node,node.value);
+  },true);
+  document.addEventListener('click',e=>{
+    if(!e.isTrusted||!(e.target instanceof Element))return;
+    const control=e.target.closest(controls);
+    if(control?.matches('input:not([type=button]):not([type=submit]):not([type=reset]):not([type=image]),textarea,select,label'))return;
+    publish('click',control||e.target);
+  },true);
+  document.addEventListener('keydown',e=>{
+    if(e.isTrusted&&e.key==='Enter'&&e.target instanceof HTMLInputElement&&e.target.form)publish('press',e.target);
+  },true);
+})();

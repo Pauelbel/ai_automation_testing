@@ -1,0 +1,683 @@
+{
+  "name": "Sauce Demo",
+  "groups": [
+    "Каталог",
+    "Корзина",
+    "Оформление",
+    "Сессия"
+  ],
+  "cases": [
+    {
+      "key": "login",
+      "name": "Вход",
+      "url": "https://www.saucedemo.com/",
+      "group": "Сессия",
+      "tags": [
+        "авторизация"
+      ],
+      "role": "precondition",
+      "steps": [
+        {
+          "action": "goto",
+          "title": "Открыть страницу входа",
+          "value": "https://www.saucedemo.com/"
+        },
+        {
+          "action": "fill",
+          "title": "Ввести логин демонстрационного пользователя",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"username\"]"
+          },
+          "value": "standard_user"
+        },
+        {
+          "action": "fill",
+          "title": "Ввести публичный пароль стенда",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"password\"]"
+          },
+          "value": "secret_sauce"
+        },
+        {
+          "action": "click",
+          "title": "Войти в магазин",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"login-button\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Открывается каталог товаров",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"title\"]"
+          },
+          "value": "Products"
+        }
+      ]
+    },
+    {
+      "key": "catalog",
+      "name": "Каталог: есть товары и сортировка",
+      "url": "https://www.saucedemo.com/",
+      "group": "Каталог",
+      "tags": [
+        "smoke"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "visible",
+          "title": "Видна панель сортировки",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"product-sort-container\"]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Отображается список товаров",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"inventory-list\"]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Видна карточка рюкзака",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Backpack",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Видна карточка футболки",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Bolt T-Shirt",
+            "exact": true
+          }
+        }
+      ],
+      "postcondition": "cleanup-logout"
+    },
+    {
+      "key": "details",
+      "name": "Карточка товара: название, цена и возврат",
+      "url": "https://www.saucedemo.com/",
+      "group": "Каталог",
+      "tags": [
+        "smoke"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Открыть карточку рюкзака",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Backpack",
+            "exact": true
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Название рюкзака совпадает",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"inventory-item-name\"]"
+          },
+          "value": "Sauce Labs Backpack"
+        },
+        {
+          "action": "has_text",
+          "title": "Цена рюкзака совпадает",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"inventory-item-price\"]"
+          },
+          "value": "$29.99"
+        },
+        {
+          "action": "click",
+          "title": "Вернуться в каталог",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"back-to-products\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Снова отображается каталог",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"title\"]"
+          },
+          "value": "Products"
+        }
+      ]
+    },
+    {
+      "key": "sort-name",
+      "name": "Сортировка товаров по названию (Я → А)",
+      "url": "https://www.saucedemo.com/",
+      "group": "Каталог",
+      "tags": [
+        "сортировка"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "select_option",
+          "title": "Выбрать сортировку Name (Z to A)",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"product-sort-container\"]"
+          },
+          "value": "za"
+        },
+        {
+          "action": "has_text",
+          "title": "Первой стала футболка Test.allTheThings()",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"inventory-item\"]:first-child [data-test=\"inventory-item-name\"]"
+          },
+          "value": "Test.allTheThings() T-Shirt (Red)"
+        }
+      ]
+    },
+    {
+      "key": "sort-price",
+      "name": "Сортировка товаров от дешёвых к дорогим",
+      "url": "https://www.saucedemo.com/",
+      "group": "Каталог",
+      "tags": [
+        "сортировка"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "select_option",
+          "title": "Выбрать сортировку Price (low to high)",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"product-sort-container\"]"
+          },
+          "value": "lohi"
+        },
+        {
+          "action": "has_text",
+          "title": "Первым стал детский комбинезон",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"inventory-item\"]:first-child [data-test=\"inventory-item-name\"]"
+          },
+          "value": "Sauce Labs Onesie"
+        }
+      ]
+    },
+    {
+      "key": "single-cart",
+      "name": "Добавление товара и возврат к покупкам",
+      "url": "https://www.saucedemo.com/",
+      "group": "Корзина",
+      "tags": [
+        "smoke"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Добавить рюкзак Sauce Labs",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"add-to-cart-sauce-labs-backpack\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Счётчик корзины: 1",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-badge\"]"
+          },
+          "value": "1"
+        },
+        {
+          "action": "click",
+          "title": "Открыть корзину",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-link\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Открыта корзина",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"title\"]"
+          },
+          "value": "Your Cart"
+        },
+        {
+          "action": "visible",
+          "title": "В корзине есть товар «Sauce Labs Backpack»",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Backpack",
+            "exact": true
+          }
+        },
+        {
+          "action": "click",
+          "title": "Продолжить покупки",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"continue-shopping\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Виден каталог товаров",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"title\"]"
+          },
+          "value": "Products"
+        }
+      ]
+    },
+    {
+      "key": "two-cart",
+      "name": "Два разных товара в одной корзине",
+      "url": "https://www.saucedemo.com/",
+      "group": "Корзина",
+      "tags": [
+        "регресс"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Добавить рюкзак Sauce Labs",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"add-to-cart-sauce-labs-backpack\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Добавить велосипедный фонарь",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"add-to-cart-sauce-labs-bike-light\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Счётчик корзины: 2",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-badge\"]"
+          },
+          "value": "2"
+        },
+        {
+          "action": "click",
+          "title": "Открыть корзину",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-link\"]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "В корзине есть товар «Sauce Labs Backpack»",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Backpack",
+            "exact": true
+          }
+        },
+        {
+          "action": "visible",
+          "title": "В корзине есть товар «Sauce Labs Bike Light»",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Bike Light",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "remove",
+      "name": "Удаление одного товара пересчитывает количество",
+      "url": "https://www.saucedemo.com/",
+      "group": "Корзина",
+      "tags": [
+        "регресс"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Добавить рюкзак Sauce Labs",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"add-to-cart-sauce-labs-backpack\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Добавить велосипедный фонарь",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"add-to-cart-sauce-labs-bike-light\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Открыть корзину",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-link\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Удалить рюкзак",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"remove-sauce-labs-backpack\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Счётчик корзины: 1",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-badge\"]"
+          },
+          "value": "1"
+        },
+        {
+          "action": "visible",
+          "title": "В корзине есть товар «Sauce Labs Bike Light»",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Bike Light",
+            "exact": true
+          }
+        }
+      ]
+    },
+    {
+      "key": "required",
+      "name": "Оформление: имя обязательно",
+      "url": "https://www.saucedemo.com/",
+      "group": "Оформление",
+      "tags": [
+        "валидация"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Добавить рюкзак Sauce Labs",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"add-to-cart-sauce-labs-backpack\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Открыть корзину",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-link\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Перейти к оформлению",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"checkout\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Продолжить с пустым именем",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"continue\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Показано сообщение об обязательном имени",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"error\"]"
+          },
+          "value": "Error: First Name is required"
+        }
+      ]
+    },
+    {
+      "key": "order",
+      "name": "Демо-заказ: оформление от корзины до подтверждения",
+      "url": "https://www.saucedemo.com/",
+      "group": "Оформление",
+      "tags": [
+        "smoke",
+        "сквозной"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Добавить рюкзак Sauce Labs",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"add-to-cart-sauce-labs-backpack\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Открыть корзину",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"shopping-cart-link\"]"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Перейти к оформлению",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"checkout\"]"
+          }
+        },
+        {
+          "action": "fill",
+          "title": "Заполнить тестовое имя",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"firstName\"]"
+          },
+          "value": "Тест"
+        },
+        {
+          "action": "fill",
+          "title": "Заполнить тестовую фамилию",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"lastName\"]"
+          },
+          "value": "Пользователь"
+        },
+        {
+          "action": "fill",
+          "title": "Ввести почтовый индекс",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"postalCode\"]"
+          },
+          "value": "00001"
+        },
+        {
+          "action": "click",
+          "title": "Перейти к подтверждению",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"continue\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Открылась сводка заказа",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"title\"]"
+          },
+          "value": "Checkout: Overview"
+        },
+        {
+          "action": "visible",
+          "title": "В корзине есть товар «Sauce Labs Backpack»",
+          "locator": {
+            "by": "text",
+            "value": "Sauce Labs Backpack",
+            "exact": true
+          }
+        },
+        {
+          "action": "click",
+          "title": "Завершить демонстрационный заказ",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"finish\"]"
+          }
+        },
+        {
+          "action": "has_text",
+          "title": "Появилось подтверждение заказа",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"complete-header\"]"
+          },
+          "value": "Thank you for your order!"
+        }
+      ]
+    },
+    {
+      "key": "logout",
+      "name": "Выход возвращает на экран входа",
+      "url": "https://www.saucedemo.com/",
+      "group": "Сессия",
+      "tags": [
+        "авторизация"
+      ],
+      "role": "test",
+      "precondition": "login",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Открыть меню",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Open Menu"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Выйти из демонстрационного магазина",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"logout-sidebar-link\"]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Видно поле логина",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"username\"]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Видна кнопка входа",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"login-button\"]"
+          }
+        }
+      ]
+    },
+    {
+      "key": "cleanup-logout",
+      "name": "Завершить сеанс",
+      "url": "https://www.saucedemo.com/",
+      "group": "Сессия",
+      "tags": [
+        "авторизация"
+      ],
+      "role": "postcondition",
+      "steps": [
+        {
+          "action": "click",
+          "title": "Открыть меню",
+          "locator": {
+            "by": "role",
+            "value": "button",
+            "name": "Open Menu"
+          }
+        },
+        {
+          "action": "click",
+          "title": "Выйти из демонстрационного магазина",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"logout-sidebar-link\"]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Видно поле логина",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"username\"]"
+          }
+        },
+        {
+          "action": "visible",
+          "title": "Видна кнопка входа",
+          "locator": {
+            "by": "css",
+            "value": "[data-test=\"login-button\"]"
+          }
+        }
+      ]
+    }
+  ]
+}
