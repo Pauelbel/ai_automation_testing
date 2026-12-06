@@ -131,6 +131,12 @@ def test_full_browser_workflow(server):
                 page.get_by_text("Демо с ожидаемым падением · Упал").click()
                 expect(page.get_by_text("Развернуть тестовую страницу · прошёл")).to_be_visible()
                 expect(page.get_by_alt_text("Скриншот падения")).to_be_visible()
+                expect(page.locator(".test-result li img.capture")).to_be_visible()
+                with page.expect_popup() as opened:
+                    page.get_by_role("link",name="Открыть отчёт").click()
+                report_page=opened.value
+                expect(report_page.locator("body")).to_contain_text("UI-автотесты",timeout=12000)
+                report_page.close()
                 with page.expect_download() as downloaded:
                     page.get_by_role("link",name="Скачать Allure HTML").click()
                 assert downloaded.value.suggested_filename.endswith(".html")
@@ -392,6 +398,26 @@ def test_sidebar_resizes_and_remembers_desktop_width(server):
         expect(sidebar).to_have_css("width", f"{original:g}px")
         page.reload()
         expect(sidebar).to_have_css("width", f"{original:g}px")
+
+
+def test_successful_run_with_unavailable_allure_stays_passed(server):
+    from qa_app.store import Store
+    base, folder=server
+    store=Store(folder/"index.sqlite3")
+    for day in (1,2):
+        data={"date":f"2026-11-0{day}T12:00:00Z","report":False,"error":None,
+              "tests":[{"name":"Успешный тест","status":"passed","preconditions":[],"steps":[]}]}
+        data["error" if day==1 else "report_error"]="Ошибка сборки HTML"
+        store.save_run(str(day)*32,data)
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page=browser.new_page()
+        page.goto(base+"/#runs")
+        page.locator("#run-filter").select_option("passed")
+        expect(page.locator(".run-row").get_by_text("Пройден",exact=True)).to_have_count(2)
+        page.get_by_text("Отчёт не собран",exact=True).first.click()
+        expect(page.get_by_text("Ошибка сборки HTML").first).to_be_visible()
+        page.locator("#run-filter").select_option("failed")
+        expect(page.get_by_text("Нет прогонов с таким статусом.")).to_be_visible()
 
 
 def test_delete_single_run_from_results(server):
@@ -765,7 +791,7 @@ def test_recording_uses_one_browser_then_edits_before_saving(server):
             page.get_by_role("link",name="Основной",exact=True).click()
             page.get_by_label("URL стенда").fill(base+"/demo")
             page.get_by_role("button",name="Сохранить",exact=True).click()
-            expect(page.get_by_text("URL стенда сохранён.")).to_be_visible()
+            expect(page.get_by_text("Параметры проекта сохранены.")).to_be_visible()
             page.reload()
             expect(page.get_by_label("URL стенда")).to_have_value(base+"/demo")
             page.get_by_role("link",name="Автотесты",exact=True).click()
@@ -1347,6 +1373,44 @@ def test_delete_draft_from_header_requires_confirmation(server):
         expect(page.get_by_role("button",name="Начать запись")).to_be_visible()
 
 
+def test_allure_project_templates_open_in_browser(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False, timeout=60) as client, \
+         sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        case = client.post("/api/demo-case").json()
+        page = browser.new_page(viewport={"width":390,"height":800})
+        report = browser.new_page()
+        page.goto(base+"/#project-main")
+        select = page.get_by_role("combobox", name="Шаблон Allure", exact=True)
+        expect(select).to_have_value("awesome", timeout=2500)
+        expect(select).to_be_enabled()
+        def verify_report(url, template, marker):
+            report.goto(url)
+            if template=="classic":
+                suite=report.get_by_text("UI-автотесты",exact=True)
+                expect(suite).to_be_visible()
+                if not report.get_by_text(marker,exact=True).is_visible():
+                    suite.click()
+            expect(report.locator("body")).to_contain_text(marker)
+
+        for template, marker in [("classic",case["name"]),("dashboard","100%"),("allure2","Категории"),
+                                 ("awesome","UI-автотесты")]:
+            select.select_option(template)
+            page.get_by_role("button",name="Сохранить",exact=True).click()
+            expect(page.get_by_text("Параметры проекта сохранены.")).to_be_visible()
+            page.reload()
+            expect(select).to_have_value(template)
+            result = client.post("/api/runs", json={"tests":[case["id"]]}).json()
+            assert result["report"] and result["allure_template"]==template, result
+            url = f"{base}/api/runs/{result['id']}/report"
+            verify_report(url+"/view", template, marker)
+            html = client.get(url).content
+            assert b"googletagmanager.com/gtag/js" not in html
+            path = server[1]/"runs"/result["id"]/"report.html"
+            assert path.read_bytes() == html
+            verify_report(path.as_uri(), template, marker)
+
+
 def test_failure_media_switches_and_single_run_report(server):
     base, folder = server
     demo = base + "/demo"
@@ -1359,7 +1423,9 @@ def test_failure_media_switches_and_single_run_report(server):
             r.raise_for_status()
             return r.json()
         broken = missing_case("Падение с видео")
-        second = missing_case("Падение со скриншотом")
+        second = client.post("/api/cases",json={"name":"Падение со скриншотом","url":demo,"steps":[
+            {"action":"has_text","title":"Проверить состояние","value":"Проверка включена",
+             "locator":{"by":"role","value":"status"}}]}).json()
         browser = "msedge" if os.name == "nt" else "chromium"
         def run(ids, video, screenshot):
             prefs={"browser":browser,"headless":True,"video_on_failure":video,
@@ -1389,6 +1455,12 @@ def test_failure_media_switches_and_single_run_report(server):
         latest, root, jsons, latest_html=run([second["id"]], False, True)
         failed=latest["tests"][0]
         assert "screenshot" in failed and "video" not in failed
+        step=jsons[0]["steps"][-1]
+        assert step["attachments"][0]["source"]==failed["screenshot"]
+        params={p["name"]:p["value"] for p in step["parameters"]}
+        assert params["Ожидалось"]=="Проверка включена"
+        assert params["Фактически"]=="Ожидание запуска"
+        assert "status" in params["Локатор"]
         assert not list(root.glob("*.webm")) and len(list(root.glob("*.png")))==1
         assert base64.b64encode(video.content) not in latest_html.content
         assert jsons[0]["name"]==second["name"]

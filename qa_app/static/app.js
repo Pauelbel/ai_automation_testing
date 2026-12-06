@@ -185,7 +185,7 @@ async function activateProject(id){
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
   resetLive();standUrl='';recorderStarting=false;q('stand-url').value='';
   q('open-recorder').disabled=true;editor.dataset.mode='case';
-  q('stand-url').disabled=q('save-project-config').disabled=true;
+  q('stand-url').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
   editor.close();
   q('run-list').replaceChildren();
   q('run-filter').value='all';paintCases();paintProjects();
@@ -428,15 +428,26 @@ async function loadCases(){
   paintCases();
 }
 q('clear-selection').addEventListener('click',()=>{selected.clear();paintCases();q('select-visible')?.focus();});
-async function loadProjectConfig(){
-  const data=await api('/api/project/config');
+const templateSelect=q('allure-template');
+function showTemplateHint(){
+  q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint+' Выбор действует для новых прогонов.';
+}
+templateSelect.addEventListener('change',showTemplateHint);
+function paintProjectConfig(data){
   standUrl=data.url;q('stand-url').value=standUrl;
-  q('stand-url').disabled=q('save-project-config').disabled=false;
+  q('stand-url').required=Boolean(standUrl);
+  templateSelect.value=data.allure_template || 'awesome';
+  showTemplateHint();
+  q('stand-url').disabled=templateSelect.disabled=q('save-project-config').disabled=false;
+}
+async function loadProjectConfig(){
+  paintProjectConfig(await api('/api/project/config'));
 }
 q('project-config').addEventListener('submit',work(async()=>{
-  const data=await api('/api/project/config','PUT',{url:q('stand-url').value.trim()});
-  standUrl=data.url;q('stand-url').value=standUrl;
-  notice('URL стенда сохранён.');
+  const url=q('stand-url').value.trim() || undefined;
+  const data=await api('/api/project/config','PUT',{url,allure_template:templateSelect.value});
+  paintProjectConfig(data);
+  notice('Параметры проекта сохранены.');
 }));
 q('open-recorder').addEventListener('click',work(async()=>{
   if(recordingDraft){
@@ -1274,13 +1285,28 @@ q('start-run').addEventListener('click',work(async()=>{
   try{const run=await api('/api/runs','POST',{tests:[...selected]});expandedRuns.add(run.id);if(location.hash==='#runs')await loadRuns();else location.hash='runs';notice(run.error||'Прогон завершён.',Boolean(run.error));}
   finally{launching=false;selections();}
 }));
-function stepRows(steps){
+function screenshotImage(runId,source){
+  const img=el('img',null,'capture');img.alt='Скриншот падения';img.loading='lazy';
+  img.src=artifact('/api/runs/'+runId+'/screenshot/'+source);
+  return img;
+}
+function stepRows(steps,runId){
   if(!steps?.length)return el('p','Шагов нет.');
   const list=el('ol');
   for(const step of steps){
     const row=el('li',step.name+' · '+(step.status==='passed'?'прошёл':'упал'),step.status==='passed'?'good':'bad');
     if(step.statusDetails?.message)row.append(el('small',' '+step.statusDetails.message));
-    if(step.steps?.length)row.append(stepRows(step.steps));
+    if(step.parameters?.length){
+      const params=el('dl',null,'failure-details');
+      for(const param of step.parameters){
+        params.append(el('dt',param.name),el('dd',param.value));
+      }
+      row.append(params);
+    }
+    for(const attachment of step.attachments||[]){
+      if(attachment.type==='image/png')row.append(screenshotImage(runId,attachment.source));
+    }
+    if(step.steps?.length)row.append(stepRows(step.steps,runId));
     list.append(row);
   }
   return list;
@@ -1319,23 +1345,30 @@ function paintRuns(){
     },'text-button expand');
     toggle.setAttribute('aria-label','Подробности прогона от '+date);
     toggle.setAttribute('aria-expanded',String(!detailRow.hidden));toggle.setAttribute('aria-controls',panel.id);
-    const start=row.insertCell();start.append(toggle);
-    if(run.browser)start.append(el('small',run.browser+' · '+(run.headless?'в фоне':'с окном'),'scenario-url'));
+    row.insertCell().append(toggle);
     const ok=runPassed(run);
     row.insertCell().append(el('span',ok?'Пройден':'С ошибками','pill '+(ok?'good':'bad')));
     row.insertCell().textContent=run.tests.filter(t=>t.status==='passed').length+' / '+run.tests.length;
     const report=row.insertCell();
-    if(run.report){const a=el('a','Скачать Allure HTML','button subtle');a.href=artifact('/api/runs/'+run.id+'/report');report.append(a);}
-    else report.append(el('small','Недоступен'));
+    if(run.report){
+      const path='/api/runs/'+run.id+'/report', links=el('div',null,'row report-links');
+      const open=el('a','Открыть отчёт','button subtle');
+      open.href=artifact(path+'/view');open.target='_blank';open.rel='noopener noreferrer';
+      const download=el('a','Скачать Allure HTML');download.href=artifact(path);
+      links.append(open,download);report.append(links);
+    }else if(run.report_error){
+      const error=el('details',null,'report-error');
+      error.append(el('summary','Отчёт не собран'),el('small',run.report_error));report.append(error);
+    }else report.append(el('small','Недоступен'));
     const remove=iconButton('Удалить прогон от '+date,binPath,()=>confirmDeleteRun(run,date),'run-remove');
     remove.setAttribute('aria-haspopup','dialog');
     row.insertCell().append(remove);
     if(run.error)panel.append(el('p',run.error,'bad'));
     for(const t of run.tests){
       const detail=el('details',null,'test-result');detail.append(el('summary',t.name+' · '+(t.status==='passed'?'Пройден':'Упал'),t.status==='passed'?'good':'bad'));
-      if(t.preconditions.length){detail.append(el('h3','Предусловия'),stepRows(t.preconditions));}
-      detail.append(el('h3','Шаги теста'),stepRows(t.steps));
-      if(t.postconditions?.length)detail.append(el('h3','Постусловия'),stepRows(t.postconditions));
+      if(t.preconditions.length){detail.append(el('h3','Предусловия'),stepRows(t.preconditions,run.id));}
+      detail.append(el('h3','Шаги теста'),stepRows(t.steps,run.id));
+      if(t.postconditions?.length)detail.append(el('h3','Постусловия'),stepRows(t.postconditions,run.id));
       if(t.error)detail.append(el('p',t.error,'bad'));
       if(t.media_error)detail.append(el('p',t.media_error,'bad'));
       if(t.video){
@@ -1343,7 +1376,7 @@ function paintRuns(){
         video.setAttribute('aria-label','Видео падения');
         video.src=artifact('/api/runs/'+run.id+'/video/'+t.video);detail.append(video);
       }
-      if(t.screenshot){const img=el('img',null,'capture');img.alt='Скриншот падения';img.loading='lazy';img.src=artifact('/api/runs/'+run.id+'/screenshot/'+t.screenshot);detail.append(img);}
+      if(t.screenshot&&!detail.querySelector('.capture'))detail.append(screenshotImage(run.id,t.screenshot));
       if(t.repair)detail.append(button('Подобрать локатор с ИИ',()=>openSuggestion(t.repair,t.error)));
       panel.append(detail);
     }

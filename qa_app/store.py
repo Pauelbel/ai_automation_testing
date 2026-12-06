@@ -119,6 +119,9 @@ class Store:
         return row[0] if row else None
 
     def set_setting(self, key, value):
+        self.set_settings({key: value})
+
+    def set_settings(self, values):
         with self.connect() as db:
-            db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                       (key, value))
+            db.executemany("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           values.items())

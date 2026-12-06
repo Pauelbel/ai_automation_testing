@@ -74,6 +74,35 @@ def test_local_api_blocks_cross_site_writes(client):
     assert client.post("/api/demo-case", json={}).status_code == 201
 
 
+def test_report_template_is_scoped_and_saved_with_the_run(client):
+    config = "/api/project/config"
+    other = {"X-QA-Project":client.post("/api/projects",json={"name":"Второй"}).json()["id"]}
+    assert client.get(config).json() == {"url":"", "allure_template":"awesome"}
+    case = client.post("/api/demo-case").json()
+    for template in ("allure2","classic","dashboard","awesome"):
+        client.put(config,json={"allure_template":template}).raise_for_status()
+        assert client.put(config,json={"url":DEMO}).json() == {"url":DEMO,"allure_template":template}
+        with patch("qa_app.main.execute", return_value=[{"status":"passed"}]), \
+             patch("qa_app.main.render_report") as render:
+            run = client.post("/api/runs",json={"tests":[case["id"]]}).json()
+        assert run["report"] and run["allure_template"] == template
+        assert render.call_args.args[1] == template
+    assert {r["allure_template"] for r in client.get("/api/runs").json()} == {"allure2","classic","dashboard","awesome"}
+    assert client.get(config,headers=other).json() == {"url":"", "allure_template":"awesome"}
+    assert client.put(config,json={"url":DEMO+"/other", "allure_template":"--help"}).status_code == 422
+    assert client.get(config).json() == {"url":DEMO, "allure_template":"awesome"}
+
+
+def test_failed_report_build_does_not_fail_the_run(client):
+    case=client.post("/api/demo-case").json()
+    with patch("qa_app.main.execute",return_value=[{"status":"passed"}]), \
+         patch("qa_app.main.render_report",side_effect=RuntimeError("Allure недоступен")):
+        run=client.post("/api/runs",json={"tests":[case["id"]]}).json()
+    assert not run["error"] and not run["report"]
+    assert run["report_error"]=="Allure недоступен"
+    assert client.get("/api/runs").json()[0]==run
+
+
 def test_model_requires_explicit_installed_selection(client):
     data = {"url":DEMO, "locator":{"by":"role","value":"button"}, "description":"Включение"}
     assert client.post("/api/ollama/suggest", json=data).status_code == 409
@@ -187,6 +216,11 @@ def test_workspace_isolates_and_deletes_projects(client, tmp_path):
     url = f"/api/runs/{key}/report"
     assert client.get(url, params={"project":default}).status_code == 200
     assert client.get(url, params={"project":item["id"]}).status_code == 404
+    view=client.get(url+"/view",params={"project":default})
+    assert view.status_code==200 and view.headers["content-disposition"]=="inline"
+    assert "sandbox allow-scripts;" in view.headers["content-security-policy"]
+    assert "allow-same-origin" not in view.headers["content-security-policy"]
+    assert client.get(url+"/view",params={"project":item["id"]}).status_code==404
 
     assert client.delete("/api/groups/"+group["id"], headers=scope).status_code == 200
     assert client.get("/api/cases", headers=scope).json()[0]["group"] is None

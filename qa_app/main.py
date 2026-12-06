@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from playwright.sync_api import Error as BrowserError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from . import ollama
 from .ai_provider import APISettings, ProjectConnections
 from .prompts import PROMPTS, prompt_info, system_prompt
-from .schema import PromptEdit
+from .schema import AllureTemplate, ProjectConfig, PromptEdit
 from .browsers import BROWSERS, inventory
 from .execution import assert_host, execute, render_report, verify_locator
 from .workspace import DEFAULT_PROJECT, Workspace
@@ -190,18 +190,31 @@ def create_app(data_dir=None, channel=None):
         ]})
         return create_case(payload, store)
 
+    def report_template(store):
+        try:
+            return AllureTemplate(store.setting("allure_template"))
+        except ValueError:
+            return AllureTemplate.AWESOME
+
     @app.get("/api/project/config")
     def project_config(store=Depends(get_store)):
-        return {"url":store.setting("stand_url") or ""}
+        return {"url":store.setting("stand_url") or "", "allure_template":report_template(store)}
 
     @app.put("/api/project/config")
-    def set_project_config(payload:RecordingRequest, store=Depends(get_store)):
-        try:
-            origin(payload.url)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        store.set_setting("stand_url", payload.url)
-        return {"url":payload.url}
+    def set_project_config(payload:ProjectConfig, store=Depends(get_store)):
+        values = {}
+        if payload.url is not None:
+            try:
+                origin(payload.url)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            values["stand_url"] = payload.url
+        if payload.allure_template is not None:
+            values["allure_template"] = payload.allure_template
+        if not values:
+            raise HTTPException(422, "Укажите URL стенда или шаблон Allure.")
+        store.set_settings(values)
+        return project_config(store)
 
     @app.get("/api/recording")
     def recording_status(recorder=Depends(get_recorder)):
@@ -308,7 +321,12 @@ def create_app(data_dir=None, channel=None):
 
     @app.get("/api/runs")
     def runs(store=Depends(get_store)):
-        return store.all("runs")
+        items = store.all("runs")
+        for run in items:
+            # Older runs shared one error field for execution and HTML generation.
+            if "report_error" not in run and run.get("tests") and not run.get("report"):
+                run["report_error"], run["error"] = run.get("error"), None
+        return items
 
     @app.delete("/api/runs/{key}")
     def delete_run(key:Key, store=Depends(get_store)):
@@ -337,6 +355,7 @@ def create_app(data_dir=None, channel=None):
             selection.append((key, case, before, after))
         if sum(len(scenario.steps) for _, case, before, after in selection for scenario in (case, before, after) if scenario) > 160:
             raise HTTPException(422, "Не больше 160 шагов в одном запуске. Разбейте прогон на части.")
+        template = report_template(store)
         if not run_lock.acquire(blocking=False):
             raise HTTPException(409, "Дождитесь окончания текущего прогона.")
         key = uuid4().hex
@@ -345,7 +364,7 @@ def create_app(data_dir=None, channel=None):
         headed = not prefs.headless if payload.headed is None else payload.headed
         result = {"date":datetime.now(timezone.utc).isoformat(), "tests":[],
                   "browser":BROWSERS[prefs.browser], "headless":not headed,
-                  "report":False, "error":None}
+                  "allure_template":template, "report":False, "error":None, "report_error":None}
         try:
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, headed,
@@ -354,21 +373,48 @@ def create_app(data_dir=None, channel=None):
                 result["error"] = f"Прогон прерван. Проверьте запуск {BROWSERS[prefs.browser]} и доступ к каталогу результатов."
             if result["tests"]:
                 try:
-                    render_report(run_dir)
+                    render_report(run_dir, template)
                     result["report"] = True
                 except (RuntimeError, OSError) as exc:
-                    result["error"] = str(exc) if isinstance(exc, RuntimeError) else "Не удалось записать HTML-отчёт."
+                    result["report_error"] = str(exc) if isinstance(exc, RuntimeError) else "Не удалось записать HTML-отчёт."
             store.save_run(key, result)
             return {"id":key, **result}
         finally:
             run_lock.release()
 
-    @app.get("/api/runs/{key}/report")
-    def download(key:Key, project=Depends(project_key)):
+    def report_path(key:Key, project=Depends(project_key)):
         path = workspace.folder(project) / "runs" / key / "report.html"
         if not path.is_file():
             raise HTTPException(404, "HTML-отчёт не найден.")
+        return path
+
+    @app.get("/api/runs/{key}/report")
+    def download(key:Key, path=Depends(report_path)):
         return FileResponse(path, filename=f"allure-{key[:8]}.html", media_type="text/html")
+
+    @app.get("/api/runs/{key}/report/view", response_class=HTMLResponse)
+    def view_report(path=Depends(report_path)):
+        # Allure reads browser preferences at startup. Keep them local to this
+        # document so the report never needs access to the application's origin.
+        storage = """<script>
+        for (const name of ['localStorage','sessionStorage']) {
+          const data = new Map();
+          Object.defineProperty(window, name, {value:{
+            getItem: key => data.get(key) ?? null,
+            setItem: (key, value) => data.set(key, String(value)),
+            removeItem: key => data.delete(key), clear: () => data.clear()
+          }});
+        }
+        </script>"""
+        html = path.read_text(encoding="utf-8").replace("<head>", "<head>" + storage, 1)
+        return HTMLResponse(html, headers={
+            "Content-Disposition":"inline", "Cache-Control":"no-store",
+            "Content-Security-Policy":(
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' blob: data:; "
+                "style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; "
+                "connect-src data: blob:; worker-src blob:; form-action 'none'; base-uri 'self'; frame-ancestors 'none'"
+            ),
+        })
 
     @app.get("/api/runs/{key}/screenshot/{name}")
     def screenshot(key:Key, name:str, project=Depends(project_key)):

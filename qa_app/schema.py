@@ -1,3 +1,4 @@
+from enum import StrEnum
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -142,6 +143,18 @@ class BrowserSettings(Strict):
 
 class RecordingRequest(Strict):
     url: Annotated[str, Field(min_length=8, max_length=2048)]
+
+
+class AllureTemplate(StrEnum):
+    AWESOME = "awesome"
+    ALLURE2 = "allure2"
+    CLASSIC = "classic"
+    DASHBOARD = "dashboard"
+
+
+class ProjectConfig(Strict):
+    url: Annotated[str, Field(min_length=8, max_length=2048)] | None = None
+    allure_template: AllureTemplate | None = None
 
 
 class RecordingSave(Strict):

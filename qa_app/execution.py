@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, expect, sync_playwright
 
-from .schema import Step, origin
+from .schema import AllureTemplate, Step, origin
 from .browsers import launch_browser
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
@@ -118,6 +118,52 @@ def step_error(exc, step):
     return "Не удалось выполнить сценарий."
 
 
+def locator_description(locator):
+    root = locator_description(locator.within) if locator.within else "page"
+    value = json.dumps(locator.value, ensure_ascii=False)
+    if locator.by == "css":
+        expression = f"{root}.locator({value})"
+    elif locator.by == "test_id":
+        expression = f"{root}.get_by_test_id({value})"
+    else:
+        method = "get_by_role" if locator.by == "role" else OPS[locator.by]
+        name = f", name={json.dumps(locator.name, ensure_ascii=False)}" if locator.by=="role" and locator.name else ""
+        expression = f"{root}.{method}({value}{name}, exact={locator.exact})"
+    if locator.has:
+        expression += f".filter(has={locator_description(locator.has)})"
+    if locator.has_text:
+        expression += f".filter(has_text={json.dumps(locator.has_text, ensure_ascii=False)})"
+    return expression
+
+
+def failure_parameters(page, step):
+    if not step.locator or step.secret:
+        return []
+    params = [{"name":"Локатор", "value":locator_description(step.locator)}]
+    if step.action == "has_text":
+        params.append({"name":"Ожидалось", "value":step.value})
+    try:
+        target = locate(page, step.locator)
+        count = target.count()
+        if count != 1:
+            params.append({"name":"Совпадений", "value":str(count)})
+        elif step.action == "has_text":
+            # Never inspect input values or the contents of editable controls.
+            text = target.evaluate("""node => {
+                if (node.isContentEditable || node.matches('input,textarea,select,[type=password]') ||
+                    node.querySelector('input,textarea,select,[contenteditable]')) return null;
+                return (node.innerText ?? node.textContent ?? '').trim().slice(0, 1001);
+            }""", timeout=600)
+            if text is not None:
+                value = text[:1000] + "…" if len(text)>1000 else text or "Пустой текст"
+                params.append({"name":"Фактически", "value":value})
+        elif step.action=="visible":
+            params.append({"name":"Фактически", "value":"Элемент виден" if target.is_visible() else "Элемент скрыт"})
+    except BrowserError:
+        pass  # Page may already be closed. Preserve the original failure.
+    return params
+
+
 def sequence(page, case, records, initialize=False):
     if initialize and case.steps[0].action != "goto":
         navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
@@ -139,6 +185,7 @@ def sequence(page, case, records, initialize=False):
             apply_step(page, step)
         except (BrowserError, AssertionError, RuntimeError) as exc:
             row.update(status="failed", statusDetails={"message":step_error(exc, step)})
+            row["parameters"] = failure_parameters(page, step)
             return step, row["statusDetails"]["message"]
         finally:
             row["stop"] = now()
@@ -171,6 +218,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 context, page = select_page(browser, case.url, video_dir)
                 video = page.video if video_dir else None
                 failure = None
+                screenshots = []
                 failed_phase = "test"
                 try:
                     if before:
@@ -186,28 +234,31 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 except (BrowserError, AssertionError, RuntimeError) as exc:
                     failure = (None, step_error(exc, None))
                 finally:
-                    def failure_screenshot():
+                    def failure_screenshot(rows):
                         if not screenshot_on_failure:
                             return
                         filename = uuid4().hex + "-attachment.png"
                         try:
                             page.screenshot(path=str(results / filename), timeout=2000)
-                            attachments.append({"name": "Скриншот падения", "type": "image/png", "source": filename})
+                            target = rows[-1].setdefault("attachments", []) if rows and rows[-1]["status"]=="failed" else attachments
+                            target.append({"name":"Скриншот падения","type":"image/png","source":filename})
+                            screenshots.append(filename)
                         except BrowserError:
                             pass
                     try:
                         if failure:
-                            failure_screenshot()
+                            failure_screenshot(before_rows[-1]["steps"] if failed_phase=="precondition" else steps)
                         if after:
                             fixture = {"name":f"Постусловие: {after.name}", "stage":"finished",
                                        "start":now(), "steps":[]}
                             after_rows.append(fixture)
                             failed_after = sequence(page, after, fixture["steps"], initialize=page.url == "about:blank")
                             fixture.update(stop=now(), status="failed" if failed_after else "passed")
-                            if failed_after and not failure:
-                                failed_phase = "postcondition"
-                                failure = failed_after
-                                failure_screenshot()
+                            if failed_after:
+                                failure_screenshot(fixture["steps"])
+                                if not failure:
+                                    failed_phase = "postcondition"
+                                    failure = failed_after
                     finally:
                         context.close()
                 media_error = None
@@ -233,6 +284,8 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                         summary["repair"] = {"phase":failed_phase, "title":step.title, "step_index":step_index,
                                              "case_id":case.precondition if failed_phase == "precondition" else case.postcondition if failed_phase == "postcondition" else key,
                                              "url":source.url, "locator":step.locator.model_dump()}
+                if screenshots:
+                    summary["screenshot"] = screenshots[0]
                 for attachment in attachments:
                     field = {"image/png":"screenshot","video/webm":"video"}[attachment["type"]]
                     summary[field] = attachment["source"]
@@ -285,11 +338,12 @@ def find_allure():
     return node, found.resolve()
 
 
-def render_report(run_dir):
+def render_report(run_dir, template: AllureTemplate = AllureTemplate.AWESOME):
     node, cli = find_allure()
     with tempfile.TemporaryDirectory(prefix="qa-allure-") as tmp:
         target = Path(tmp) / "report"
-        args = [node, str(cli), "awesome", "--single-file", "--report-name", "UI-автотесты",
+        language = [] if template == AllureTemplate.AWESOME else ["--report-language", "ru"]
+        args = [node, str(cli), template.value, "--single-file", *language, "--report-name", "UI-автотесты",
                 "--output", str(target), str((run_dir / "allure-results").resolve())]
         try:
             proc = subprocess.run(args, cwd=tmp, capture_output=True, timeout=90,
@@ -306,4 +360,9 @@ def render_report(run_dir):
         )
         if "https://www.googletagmanager.com/gtag/js" in html:
             raise RuntimeError("В отчёте остался внешний скрипт. HTML не выдан.")
+        html = html.replace('<link rel="icon" href="favicon.ico">', '', 1)
+        if template == AllureTemplate.CLASSIC:
+            # Classic leaves its content area blank without an initial hash route.
+            entry = '<script>if (!location.hash) location.hash = "suites"</script>'
+            html = html.replace("<head>", "<head>" + entry, 1)
         (run_dir / "report.html").write_text(html, encoding="utf-8")

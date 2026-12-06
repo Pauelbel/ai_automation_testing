@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=48">
-<script defer src="/static/app.js?v=51"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=49">
+<script defer src="/static/app.js?v=52"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -68,8 +68,17 @@
   <section id="project-main" class="view" hidden>
     <div class="heading"><h1>Параметры проекта</h1><p>Значения используются только в этом проекте.</p></div>
     <form id="project-config" class="panel model">
-      <label>URL стенда <input id="stand-url" type="url" required maxlength="2048" placeholder="https://test.example.com"></label>
+      <label>URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
       <small>С этого адреса начинается запись нового автотеста.</small>
+      <label>Шаблон Allure
+        <select id="allure-template" aria-describedby="allure-hint" disabled>
+          <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>
+          <option value="allure2" data-hint="Обзор в стиле Allure 2 с категориями ошибок, графиками и временной шкалой.">Allure 2</option>
+          <option value="classic" data-hint="Список тестов и подробности выбранного теста рядом.">Classic</option>
+          <option value="dashboard" data-hint="Сводка с диаграммами без подробных шагов. Графики истории для одного прогона пусты.">Dashboard</option>
+        </select>
+      </label>
+      <small id="allure-hint" role="status"></small>
       <div class="browser-settings-actions"><button type="submit" id="save-project-config">Сохранить</button></div>
     </form>
   </section>
