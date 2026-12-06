@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=45">
-<script defer src="/static/app.js?v=48"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=48">
+<script defer src="/static/app.js?v=51"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
-<aside class="sidebar">
+<aside class="sidebar" id="sidebar">
   <a class="brand" href="#tests"><strong>AI Automation Testing</strong></a>
   <nav aria-label="Разделы">
     <button id="new-project" type="button"><span aria-hidden="true">+</span>Добавить проект</button>
@@ -19,6 +19,9 @@
     </div>
   </nav>
 </aside>
+<div id="sidebar-resizer" role="separator" tabindex="0" aria-orientation="vertical"
+     aria-controls="sidebar" aria-label="Ширина бокового меню"
+     title="Потяни за край или используй стрелки ← →. Двойной щелчок вернёт исходную ширину."></div>
 <div class="desk">
 <header class="bar"><span>Рабочее пространство</span><span aria-hidden="true">›</span><strong id="crumb">Проекты</strong></header>
 <main id="workspace" tabindex="-1">

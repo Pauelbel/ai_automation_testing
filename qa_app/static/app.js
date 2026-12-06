@@ -20,6 +20,72 @@ let standUrl='', recorderStarting=false, liveSteps=[], liveSignature='';
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
 const liveEdits=new Map(), liveDeleted=new Map();
 
+function setupSidebarResize(){
+  const handle=q('sidebar-resizer'), sidebar=q('sidebar');
+  const key='qa-sidebar-width', min=170;
+  let preferred=Number(localStorage.getItem(key)) || null;
+  let max, drag=null;
+  const clamp=width=>Math.max(min,Math.min(max,Math.round(width)));
+  function render(){
+    if(preferred===null)document.body.style.removeProperty('--sidebar-width');
+    else document.body.style.setProperty('--sidebar-width',clamp(preferred)+'px');
+    const width=preferred===null ? sidebar.offsetWidth : clamp(preferred);
+    handle.setAttribute('aria-valuenow',width);
+    handle.setAttribute('aria-valuetext',width+' пикс.');
+  }
+  function resize(){
+    max=Math.max(min,Math.min(420,document.documentElement.clientWidth-480));
+    handle.setAttribute('aria-valuemax',max);
+    render();
+  }
+  function save(){
+    if(preferred===null)localStorage.removeItem(key);
+    else localStorage.setItem(key,preferred);
+  }
+  handle.setAttribute('aria-valuemin',min);
+  window.addEventListener('resize',resize);
+  resize();
+  handle.addEventListener('pointerdown',event=>{
+    if(event.button!==0 || !event.isPrimary || drag)return;
+    // A draggable test row can slide under the initial press as the menu narrows.
+    event.preventDefault();
+    drag={id:event.pointerId,x:event.clientX,width:sidebar.offsetWidth,previous:preferred};
+    handle.setPointerCapture(event.pointerId);
+    document.body.classList.add('resizing-sidebar');
+  });
+  handle.addEventListener('pointermove',event=>{
+    if(drag?.id!==event.pointerId)return;
+    preferred=clamp(drag.width+event.clientX-drag.x);
+    render();
+  });
+  handle.addEventListener('pointercancel',event=>{
+    if(drag?.id!==event.pointerId)return;
+    preferred=drag.previous;
+    render();
+  });
+  handle.addEventListener('lostpointercapture',event=>{
+    if(drag?.id!==event.pointerId)return;
+    drag=null;
+    document.body.classList.remove('resizing-sidebar');
+    save();
+  });
+  handle.addEventListener('dblclick',()=>{
+    preferred=null;
+    render();
+    save();
+  });
+  handle.addEventListener('keydown',event=>{
+    const width=sidebar.offsetWidth;
+    const sizes={ArrowLeft:width-10,ArrowRight:width+10,Home:min,End:max};
+    if(!Object.hasOwn(sizes,event.key))return;
+    event.preventDefault();
+    preferred=clamp(sizes[event.key]);
+    render();
+    save();
+  });
+}
+setupSidebarResize();
+
 async function api(url, method='GET', body){
   const requestedProject=project;
   const catalog=url.startsWith('/api/projects');

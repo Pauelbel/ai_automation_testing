@@ -353,6 +353,47 @@ def test_project_tabs_keep_runs_separate(server):
         finally:
             browser.close()
 
+def test_sidebar_resizes_and_remembers_desktop_width(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False) as client:
+        client.post("/api/demo-case").raise_for_status()
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page(viewport={"width":1280,"height":800})
+        page.goto(base+"/#tests")
+        handle = page.get_by_role("separator", name="Ширина бокового меню")
+        sidebar = page.locator(".sidebar")
+        expect(handle).to_be_visible(timeout=2000)
+        original = sidebar.bounding_box()["width"]
+        page.mouse.move(original, 250)
+        page.mouse.down()
+        page.mouse.move(original + 96, 300, steps=5)
+        page.mouse.up()
+        expect(sidebar).to_have_css("width", f"{original+96:g}px")
+        page.reload()
+        expect(sidebar).to_have_css("width", f"{original+96:g}px")
+        handle.press("ArrowLeft")
+        expect(sidebar).to_have_css("width", f"{original+86:g}px")
+        page.set_viewport_size({"width":720,"height":800})
+        expect(page.locator(".desk")).to_have_css("width", "480px")
+        page.set_viewport_size({"width":390,"height":800})
+        expect(handle).to_be_hidden()
+        expect(sidebar).to_have_css("width","390px")
+        page.set_viewport_size({"width":1280,"height":800})
+        expect(sidebar).to_have_css("width", f"{original+86:g}px")
+        row = page.locator(".case-grid tr[draggable=true]").first
+        row.scroll_into_view_if_needed()
+        y = row.bounding_box()["y"] + 14
+        page.mouse.move(sidebar.bounding_box()["width"], y)
+        page.mouse.down()
+        page.mouse.move(50, y, steps=4)
+        page.mouse.up()
+        expect(sidebar).to_have_css("width", "170px")
+        handle.dblclick()
+        expect(sidebar).to_have_css("width", f"{original:g}px")
+        page.reload()
+        expect(sidebar).to_have_css("width", f"{original:g}px")
+
+
 def test_delete_single_run_from_results(server):
     from qa_app.store import Store
     base, folder = server
