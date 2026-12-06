@@ -140,7 +140,7 @@ def test_full_browser_workflow(server):
                     "candidate":{"by":"role","value":"button","name":"Включить проверку","exact":True},
                     "verification":{"matches":1,"visible":True},
                 }))
-                page.get_by_role("button",name="Подобрать локатор в Ollama").click()
+                page.get_by_role("button",name="Подобрать локатор с ИИ").click()
                 page.get_by_role("button",name="Предложить локатор").click()
                 page.get_by_role("button",name="Открыть в редакторе").click()
                 expect(page.get_by_role("textbox", name="Локатор", exact=True)).to_have_value('role=button[name="Включить проверку"]')
@@ -864,7 +864,7 @@ def test_locator_assistance_lives_by_the_step_and_prefills_context(server):
             page = browser.new_page()
             page.goto(base, wait_until="domcontentloaded")
             page.get_by_role("link", name="Настройки", exact=True).click()
-            page.get_by_role("link", name="Ollama", exact=True).click()
+            page.get_by_role("link", name="Модели ИИ", exact=True).click()
             expect(page.get_by_role("heading", name="Подключение")).to_be_visible()
             expect(page.get_by_role("button", name="Предложить локатор")).to_have_count(0)
             page.get_by_role("link", name="Автотесты").click() if page.get_by_role("link", name="Автотесты").is_visible() else page.locator(".brand").click()
@@ -1149,6 +1149,35 @@ def test_system_prompt_edit_save_cancel_and_restore(server):
         expect(forms.last.get_by_role("textbox")).to_have_value("Промпт 1")
 
 
+def test_compatible_model_settings_are_project_specific(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False) as client:
+        client.post("/api/projects",json={"name":"Другой стенд"}).raise_for_status()
+    with sync_playwright() as pw:
+        with pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+            page=browser.new_page(viewport={"width":390,"height":850})
+            page.route("**/api/ollama/models", lambda r:r.fulfill(json={"models":["local"],"selected":None}))
+            page.goto(base+"/#ollama")
+            provider=page.get_by_label("Провайдер")
+            provider.select_option("openai")
+            page.get_by_label("Базовый URL").fill("http://localhost:1234/v1")
+            page.get_by_label("Идентификатор модели").fill("local/chat")
+            key=page.locator("#ai-key")
+            key.fill("ui-test-key")
+            page.get_by_role("button",name="Сохранить подключение").click()
+            expect(page.locator("#ai-state")).to_contain_text("local/chat")
+            expect(key).to_have_value("")
+            page.reload()
+            expect(provider).to_have_value("openai")
+            expect(key).to_have_value("")
+            expect(page.get_by_label("Удалить ключ")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            page.get_by_role("button",name="Другой стенд",exact=True).click()
+            page.goto(base+"/#ollama")
+            expect(provider).to_have_value("ollama")
+            expect(page.get_by_label("Модель Ollama")).to_be_visible()
+
+
 @pytest.mark.parametrize("width", [390, 1280])
 def test_navigation_from_settings_to_project(server, width):
     base, _ = server
@@ -1179,7 +1208,7 @@ def test_navigation_from_settings_to_project(server, width):
             expect(picker).to_have_css("appearance","base-select")
             assert picker.evaluate("(node) => getComputedStyle(node, '::picker(select)').borderRadius") == "7px"
             picker.press("Escape")
-        page.get_by_role("link", name="Ollama", exact=True).click()
+        page.get_by_role("link", name="Модели ИИ", exact=True).click()
         expect(page.locator("#ollama")).to_be_visible()
         skip = page.get_by_role("link", name="К содержимому")
         skip.focus()

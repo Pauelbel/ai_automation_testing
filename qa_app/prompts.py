@@ -1,4 +1,4 @@
-"""Project-specific system prompts for the two Ollama workflows."""
+"""Project-specific prompts for live selection and locator repair."""
 
 PROMPTS = {
     "live": {

@@ -112,6 +112,7 @@ function paintProjects(){
   }
 }
 async function activateProject(id){
+  q('ai-connection').reset();q('ai-provider').disabled=true;
   project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
@@ -172,7 +173,8 @@ function paintTabs(){
   q('crumb').textContent=settings?'Настройки':(item?.name??'Проекты');
   if(!item)return;
   if(target==='runs') work(loadRuns)();
-  if(target==='ollama') work(loadModels)();
+  if(target==='ollama') work(loadConnection)();
+  else q('ai-key').value='';
   if(target==='prompts') work(loadPrompts)();
   if(target==='browsers') work(loadBrowserSettings)();
 }
@@ -911,7 +913,7 @@ function liveLocatorChoices(root,original,active){
       base.list.replaceChildren(...rows);
       if(!data.options.some(item=>sameLocator(item.locator,original)))base.list.append(option({locator:original},false));
       base.note.textContent=rows.length===1?'Найден один проверенный вариант.':'';
-      if(!data.model)ai.note.textContent='Для подбора выбери локальную модель в настройках Ollama.';
+      if(!data.model)ai.note.textContent='Для подбора выбери модель в настройках ИИ.';
       else if(showingAI&&!manualMode)await suggest();
     }catch(error){
       if(active())ai.note.textContent=base.note.textContent=error.message==='Not Found'?'Перезапусти сервер и начни новую запись для подбора локаторов.':error.message;
@@ -1276,7 +1278,7 @@ function paintRuns(){
         video.src=artifact('/api/runs/'+run.id+'/video/'+t.video);detail.append(video);
       }
       if(t.screenshot){const img=el('img',null,'capture');img.alt='Скриншот падения';img.loading='lazy';img.src=artifact('/api/runs/'+run.id+'/screenshot/'+t.screenshot);detail.append(img);}
-      if(t.repair)detail.append(button('Подобрать локатор в Ollama',()=>openSuggestion(t.repair,t.error)));
+      if(t.repair)detail.append(button('Подобрать локатор с ИИ',()=>openSuggestion(t.repair,t.error)));
       panel.append(detail);
     }
   }
@@ -1324,7 +1326,7 @@ locatorDialog.addEventListener('close',()=>{
 function showLocatorError(error){
   q('locator-error').hidden=false;
   q('locator-error').textContent=error.message||'Не удалось подобрать локатор.';
-  if(/выберите.*модель/i.test(error.message||''))q('locator-settings').hidden=false;
+  if(/модел|ключ|API/i.test(error.message||''))q('locator-settings').hidden=false;
 }
 q('review-suggestion').addEventListener('click',async()=>{
   if(!candidate||!repairTarget)return;
@@ -1394,11 +1396,53 @@ function promptEditor(item){
 }
 async function loadPrompts(){
   const list=q('prompt-list');
-  q('prompt-project').textContent='Проект «'+currentProject().name+'». Каждый промпт сохраняется отдельно и действует со следующего запроса к Ollama.';
+  q('prompt-project').textContent='Проект «'+currentProject().name+'». Каждый промпт сохраняется отдельно и действует со следующего запроса к модели.';
   list.replaceChildren();
   const items=await api('/api/settings/prompts');
   list.replaceChildren(...items.map(promptEditor));
 }
+function showProvider(){
+  const local=q('ai-provider').value==='ollama';
+  q('ollama-fields').hidden=!local;q('ai-connection').hidden=local;
+  if(local){q('ai-key').value='';work(loadModels)();}
+}
+function paintConnection(data){
+  q('ai-provider').disabled=false;q('ai-provider').value=data.provider;
+  q('ai-state').textContent='Проект «'+currentProject().name+'». '+
+    (data.model?'Активная модель — '+data.model+'.':'Модель не выбрана.')+
+    (data.needs_key?' Введи ключ повторно или выбери «Удалить ключ».':'');
+  q('ai-url').value=data.base_url;
+  q('ai-model').value=data.base_url?data.model:'';
+  q('ai-key').value='';q('ai-key').disabled=false;
+  q('ai-key').placeholder=data.has_key?'Ключ задан. Оставь пустым, чтобы сохранить его.':'Если требуется провайдером';
+  q('ai-clear').checked=false;q('ai-clear-row').hidden=!data.has_key&&!data.needs_key;
+  showProvider();
+}
+async function loadConnection(){
+  q('ai-provider').disabled=true;q('ai-state').textContent='';
+  q('ollama-fields').hidden=q('ai-connection').hidden=true;
+  try{paintConnection(await api('/api/settings/ai'));}
+  catch(error){
+    if(error.message!=='Not Found')throw error;
+    q('ai-state').textContent='Для подключения нового провайдера сохрани запись и перезапусти сервер.';
+    q('ai-provider').value='ollama';showProvider();
+  }
+}
+q('ai-provider').addEventListener('change',showProvider);
+q('ai-clear').addEventListener('change',()=>{
+  q('ai-key').disabled=q('ai-clear').checked;q('ai-key').value='';
+});
+q('ai-connection').addEventListener('submit',work(async()=>{
+  const base_url=q('ai-url').value.trim(), model=q('ai-model').value.trim();
+  const api_key=q('ai-key').value.trim()||null, clear_key=q('ai-clear').checked;
+  const url=new URL(base_url);
+  if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)
+    throw Error('Укажи адрес API без логина, пароля и параметров.');
+  if(url.protocol==='http:'&&!['localhost','127.0.0.1','[::1]','host.docker.internal'].includes(url.hostname))
+    throw Error('Для удалённого API нужен HTTPS.');
+  paintConnection(await api('/api/settings/ai','PUT',{base_url,model,api_key,clear_key}));
+  notice('Подключение сохранено для текущего проекта.');
+}));
 async function loadModels(){
   const data=await api('/api/ollama/models');const s=q('model-choice');
   s.replaceChildren(...data.models.map(n=>option(n,n)));
@@ -1407,7 +1451,7 @@ async function loadModels(){
   q('select-model').disabled=s.disabled;
   q('model-state').textContent=data.error||(!data.models.length?'Ollama подключена, но список установленных моделей пуст.':data.selected?'Выбрана: '+data.selected:'Выбери модель для подсказок.');
 }
-q('select-model').addEventListener('click',work(async()=>{await api('/api/ollama/model','PUT',{model:q('model-choice').value});await loadModels();}));
+q('select-model').addEventListener('click',work(async()=>{await api('/api/ollama/model','PUT',{model:q('model-choice').value});await loadConnection();}));
 q('refresh-model').addEventListener('click',work(loadModels));
 q('suggest').addEventListener('submit',async e=>{
   e.preventDefault();
@@ -1416,7 +1460,7 @@ q('suggest').addEventListener('submit',async e=>{
   const current=()=>locatorDialog.open&&locatorGeneration===gen&&repairTarget===target;
   button.disabled=true;candidate=null;
   q('locator-error').hidden=q('locator-settings').hidden=q('locator-review').hidden=q('review-suggestion').hidden=true;
-  q('locator-progress').textContent='Ollama подбирает локатор. Тест не меняется.';
+  q('locator-progress').textContent='Модель подбирает локатор. Тест не меняется.';
   q('locator-progress').hidden=false;
   try {
     const out=await api('/api/ollama/suggest','POST',{

@@ -14,6 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import ollama
+from .ai_provider import APISettings, ProjectConnections
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import PromptEdit
 from .browsers import BROWSERS, inventory
@@ -28,6 +29,7 @@ STATIC = Path(__file__).with_name("static")
 def create_app(data_dir=None, channel=None):
     data = Path(data_dir or os.environ.get("QA_DATA_DIR", ".qa-data")).resolve()
     workspace = Workspace(data)
+    connections = ProjectConnections()
     run_lock = Lock()
     channel = (channel if channel is not None else os.environ.get("QA_BROWSER", "msedge" if os.name == "nt" else ""))
     channel = channel or "chromium"
@@ -179,7 +181,7 @@ def create_app(data_dir=None, channel=None):
 
     @app.post("/api/demo-case", status_code=201)
     def demo_case(request:Request, store=Depends(get_store)):
-        url = str(request.base_url).rstrip("/") + "/demo"
+        url = os.environ.get("QA_DEMO_ORIGIN", str(request.base_url)).rstrip("/") + "/demo"
         payload = Scenario.model_validate({"name":"Демо: включить режим проверки", "url":url, "steps":[
             {"action":"goto", "title":"Открыть демонстрационную страницу", "value":url},
             {"action":"click","title":"Нажать «Включить проверку»","locator":{"by":"role","value":"button","name":"Включить проверку"}},
@@ -213,17 +215,15 @@ def create_app(data_dir=None, channel=None):
     @app.post("/api/recording/locator-options")
     def locator_options(payload:Locator, recorder=Depends(get_recorder), store=Depends(get_store)):
         batch = browser_command(recorder, options=payload.model_dump())
-        return {"token":batch["token"], "options":batch["options"], "model":store.setting("model")}
+        return {"token":batch["token"], "options":batch["options"], "model":connections.get(store).model}
 
     @app.post("/api/recording/locator-ai")
     def locator_ai(payload:LocatorBatch, recorder=Depends(get_recorder), store=Depends(get_store)):
-        model = store.setting("model")
-        if not model:
-            raise HTTPException(409, "Выбери локальную модель в настройках Ollama.")
+        connection = selected_connection(store)
         context = browser_command(recorder, inspect=payload.token)
         try:
             prompt = system_prompt(store, "live")
-            choices = ollama.locators_from_dom(model, context, prompt=prompt)
+            choices = ollama.locators_from_dom(connection.model, context, prompt=prompt, connection=connection)
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
         checked = browser_command(recorder, token=payload.token, proposals=choices)
@@ -232,7 +232,7 @@ def create_app(data_dir=None, channel=None):
             context["failedAttempts"] = checked["rejected"]
             context["alreadyVerified"] = [item["locator"] for item in checked["options"]]
             try:
-                more = ollama.locators_from_dom(model, context, prompt=prompt)
+                more = ollama.locators_from_dom(connection.model, context, prompt=prompt, connection=connection)
             except RuntimeError as exc:
                 if not checked["options"]:
                     raise HTTPException(503, str(exc)) from None
@@ -386,6 +386,22 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(404, "Видео не найдено.")
         return FileResponse(path, media_type="video/webm")
 
+    def selected_connection(store):
+        connection = connections.get(store)
+        if not connection.model:
+            raise HTTPException(409, "Выбери модель в настройках ИИ.")
+        if connection.needs_key:
+            raise HTTPException(409, "Введи ключ API заново в настройках ИИ.")
+        return connection
+
+    @app.get("/api/settings/ai")
+    def get_ai_settings(store=Depends(get_store)):
+        return connections.get(store).public()
+
+    @app.put("/api/settings/ai")
+    def set_ai_settings(payload:APISettings, store=Depends(get_store)):
+        return connections.save(store, payload)
+
     @app.get("/api/ollama/models")
     def model_list(store=Depends(get_store)):
         try:
@@ -400,17 +416,15 @@ def create_app(data_dir=None, channel=None):
                 raise HTTPException(422, "Модель не установлена в Ollama.")
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
-        store.set_setting("model", data.model)
+        connections.use_ollama(store, data.model)
         return {"selected":data.model}
 
     @app.post("/api/ollama/suggest")
     def suggest(payload:Suggestion, store=Depends(get_store)):
-        current = store.setting("model")
-        if not current:
-            raise HTTPException(409, "Сначала выберите установленную модель Ollama.")
+        connection = selected_connection(store)
         try:
             origin(payload.url)
-            candidate = ollama.propose(current, payload, prompt=system_prompt(store, "repair"))
+            candidate = ollama.propose(connection.model, payload, prompt=system_prompt(store, "repair"), connection=connection)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         except RuntimeError as exc:

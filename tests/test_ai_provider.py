@@ -1,0 +1,98 @@
+import json
+from unittest.mock import patch
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from qa_app.main import create_app
+
+
+SETTINGS = "/api/settings/ai"
+CONFIG = {"base_url":"https://models.example/v1/", "model":"test/chat"}
+ACTION = {"url":"http://localhost/demo", "locator":{"by":"css","value":"#go"}, "description":"Запуск"}
+
+
+@pytest.fixture
+def client(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://localhost") as session:
+        yield session
+
+
+def test_key_is_write_only_bound_to_project_and_endpoint(client, tmp_path):
+    secret = "local-placeholder-key"
+    other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
+    saved = client.put(SETTINGS, json={**CONFIG, "api_key":secret})
+    assert saved.status_code == 200 and saved.json()["has_key"] and secret not in saved.text
+    assert client.get(SETTINGS, headers=other).json()["provider"] == "ollama"
+    assert secret not in client.get(SETTINGS).text
+    assert client.put(SETTINGS,json={**CONFIG,"model":"next"}).json()["has_key"]
+    assert all(secret.encode() not in path.read_bytes() for path in tmp_path.rglob("*.sqlite3"))
+    with TestClient(create_app(tmp_path), base_url="http://localhost") as fresh:
+        assert fresh.get(SETTINGS).json()["needs_key"]
+        assert fresh.post("/api/ollama/suggest",json=ACTION).status_code==409
+    assert not client.put(SETTINGS,json={**CONFIG,"base_url":"https://other.example/v1"}).json()["has_key"]
+    client.put(SETTINGS,json={**CONFIG,"api_key":secret}).raise_for_status()
+    assert not client.put(SETTINGS,json={**CONFIG,"clear_key":True}).json()["has_key"]
+    with patch("qa_app.ollama.models",return_value=["local"]):
+        client.put("/api/ollama/model",json={"model":"local"}).raise_for_status()
+    assert client.get(SETTINGS).json()["provider"]=="ollama"
+
+
+@pytest.mark.parametrize("url",["file:///tmp/no","https://usr:pw@example.org/v1","https://example.org?key=value",
+                               "http://public.example/v1","https://example.org/#url","http://169.254.169.254"])
+def test_invalid_endpoint(client,url):
+    assert client.put(SETTINGS,json={**CONFIG,"base_url":url,"api_key":"example"}).status_code==422
+
+
+def test_chat_completions_for_repair_and_recording(client):
+    client.put(SETTINGS,json={**CONFIG,"api_key":"test-key"}).raise_for_status()
+    def serve(request):
+        assert str(request.url)=="https://models.example/v1/chat/completions"
+        assert request.headers["Authorization"]=="Bearer test-key"
+        body=json.loads(request.content)
+        assert body["model"]==CONFIG["model"] and "test-key" not in str(body)
+        live="locators" in body["response_format"]["json_schema"]["schema"]["properties"]
+        item={"by":"id","value":"go","name":"","scope":"","reason":"ID"}
+        answer={"locators":[item]} if live else {"by":"test_id","value":"go","name":None,"exact":True}
+        return httpx.Response(200,json={"choices":[{"message":{"content":json.dumps(answer)}}]})
+    transport=httpx.MockTransport(serve)
+    real=httpx.Client
+    def browser(**kwargs):
+        if "inspect" in kwargs:
+            return {"target":{"id":"go"}}
+        assert kwargs["proposals"][0]["locator"]["value"]=="#go"
+        return {"token":"b"*32,"options":kwargs["proposals"]*2}
+    with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=transport,**kw)), \
+         patch("qa_app.main.verify_locator",return_value={"matches":1,"visible":True}), \
+         patch("qa_app.recording.BrowserRecorder.browser_command",side_effect=browser):
+        assert client.post("/api/ollama/suggest",json=ACTION).json()["candidate"]["value"]=="go"
+        assert len(client.post("/api/recording/locator-ai",json={"token":"a"*32}).json()["options"])==2
+
+
+def test_compatible_model_without_key_or_structured_output(client):
+    client.put(SETTINGS,json={**CONFIG,"base_url":"http://localhost:1234"}).raise_for_status()
+    def serve(request):
+        assert request.url.path=="/v1/chat/completions" and "Authorization" not in request.headers
+        if "response_format" in json.loads(request.content):
+            return httpx.Response(400,json={"error":"unsupported response_format"})
+        return httpx.Response(200,json={"choices":[{"message":{"content":'{"by":"text","value":"Go"}'}}]})
+    real=httpx.Client
+    with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(serve),**kw)), \
+         patch("qa_app.main.verify_locator",return_value={"matches":1,"visible":True}):
+        assert client.post("/api/ollama/suggest",json=ACTION).json()["candidate"]["value"]=="Go"
+
+
+@pytest.mark.parametrize("status",[307,401,429,500])
+def test_provider_error_does_not_expose_key_or_follow_redirect(client,status):
+    secret="example-private-token"
+    client.put(SETTINGS,json={**CONFIG,"api_key":secret}).raise_for_status()
+    calls=[]
+    def serve(request):
+        calls.append(request.url.host)
+        return httpx.Response(status,headers={"Location":"https://other.example/v1"},text=secret)
+    real=httpx.Client
+    with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(serve),**kw)):
+        response=client.post("/api/ollama/suggest",json=ACTION)
+    assert response.status_code==503 and secret not in response.text
+    assert calls==["models.example"]

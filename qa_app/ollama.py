@@ -1,13 +1,15 @@
 import json
+import os
 
 import httpx
 from pydantic import ValidationError
 
 from .schema import Locator
+from .ai_provider import complete
 from .locator_options import anchored_xpath, stable_id
 from .prompts import PROMPTS
 
-OLLAMA = "http://127.0.0.1:11434"
+OLLAMA = os.getenv("QA_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 
 
 def models():
@@ -20,8 +22,9 @@ def models():
         raise RuntimeError("Ollama не ответила на запрос списка моделей. Запустите её на этом ПК.") from None
 
 
-def locators_from_dom(model, context, *, prompt=None):
-    if model.endswith((":cloud", "-cloud")) or model not in models():
+def locators_from_dom(model, context, *, prompt=None, connection=None):
+    compatible = connection and connection.base_url
+    if not compatible and (model.endswith((":cloud", "-cloud")) or model not in models()):
         raise RuntimeError("Выбранная локальная модель недоступна.")
     kinds = ["role","text","label","placeholder","test_id","title","alt","css","id","xpath"]
     fields = {"by":{"type":"string","enum":kinds}, "value":{"type":"string","maxLength":300},
@@ -36,14 +39,17 @@ def locators_from_dom(model, context, *, prompt=None):
                    {"role":"system","content":prompt or PROMPTS["live"]["default"]},
                    {"role":"user","content":json.dumps(context,ensure_ascii=False)}]}
     try:
-        with httpx.Client(base_url=OLLAMA,timeout=60,trust_env=False) as http:
-            response=http.post("/api/chat",json=request)
-            response.raise_for_status()
-            items=json.loads(response.json()["message"]["content"])["locators"]
-            if not isinstance(items,list):
-                raise ValueError
+        if compatible:
+            items=complete(connection, request["messages"], schema)["locators"]
+        else:
+            with httpx.Client(base_url=OLLAMA,timeout=60,trust_env=False) as http:
+                response=http.post("/api/chat",json=request)
+                response.raise_for_status()
+                items=json.loads(response.json()["message"]["content"])["locators"]
+        if not isinstance(items,list):
+            raise ValueError
     except (httpx.HTTPError,ValueError,KeyError,TypeError):
-        raise RuntimeError("Не удалось получить варианты от Ollama. Попробуй ещё раз.") from None
+        raise RuntimeError("Не удалось получить варианты от модели. Попробуй ещё раз.") from None
     proposals=[]
     for data in items[:4]:
         if not isinstance(data,dict) or not all(isinstance(data.get(k),str) for k in fields):
@@ -72,8 +78,9 @@ def locators_from_dom(model, context, *, prompt=None):
     return proposals
 
 
-def propose(model, data, *, prompt=None):
-    if model not in models():
+def propose(model, data, *, prompt=None, connection=None):
+    compatible = connection and connection.base_url
+    if not compatible and model not in models():
         raise RuntimeError("Выбранная модель не установлена в Ollama.")
     context = {"locator": data.locator.model_dump(), "intent": data.description, "excerpt": data.excerpt}
     schema = {"type":"object","properties":{
@@ -88,6 +95,11 @@ def propose(model, data, *, prompt=None):
             {"role":"user","content":json.dumps(context, ensure_ascii=False)},
         ],
     }
+    if compatible:
+        try:
+            return Locator.model_validate(complete(connection, request["messages"], schema))
+        except ValidationError:
+            raise RuntimeError("Модель вернула некорректный локатор. Тест не изменён.") from None
     try:
         with httpx.Client(base_url=OLLAMA, timeout=90, trust_env=False) as http:
             response = http.post("/v1/chat/completions", json=request)

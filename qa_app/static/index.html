@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=44">
-<script defer src="/static/app.js?v=46"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=45">
+<script defer src="/static/app.js?v=48"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar">
@@ -89,7 +89,7 @@
   <section id="browsers" class="view" hidden>
     <h1>Настройки</h1>
     <nav class="project-tabs settings-tabs" aria-label="Вкладки настроек">
-      <a href="#browsers" aria-current="page">Браузеры</a><a href="#ollama">Ollama</a><a href="#prompts">Системные промпты</a>
+      <a href="#browsers" aria-current="page">Браузеры</a><a href="#ollama">Модели ИИ</a><a href="#prompts">Системные промпты</a>
     </nav>
     <form id="browser-settings" class="panel model">
       <h2>Playwright</h2>
@@ -116,21 +116,41 @@
   <section id="ollama" class="view" hidden>
     <h1>Настройки</h1>
     <nav class="project-tabs settings-tabs" aria-label="Вкладки настроек">
-      <a href="#browsers">Браузеры</a><a href="#ollama" aria-current="page">Ollama</a><a href="#prompts">Системные промпты</a>
+      <a href="#browsers">Браузеры</a><a href="#ollama" aria-current="page">Модели ИИ</a><a href="#prompts">Системные промпты</a>
     </nav>
     <section class="panel model">
-      <h2>Подключение</h2><p>Используются модели, уже установленные на этом ПК. Запрос отправляется на <code>127.0.0.1:11434</code>.</p>
+      <h2>Подключение</h2>
+      <p id="ai-state" role="status"></p>
+      <label>Провайдер
+        <select id="ai-provider" disabled>
+          <option value="ollama">Ollama</option>
+          <option value="openai">OpenAI-совместимый API</option>
+        </select>
+      </label>
+      <div id="ollama-fields" hidden>
+      <p>Выбери модель, установленную в Ollama.</p>
       <div class="row"><select id="model-choice" aria-label="Модель Ollama"></select>
         <button id="select-model" type="button">Выбрать</button>
         <button id="refresh-model" type="button" class="subtle">Обновить список</button></div>
       <p id="model-state" role="status"></p>
-      <small>Подсказка доступна рядом со шагом теста или в подробностях падения.</small>
+      </div>
+      <form id="ai-connection" hidden autocomplete="off">
+        <div class="grid-fields">
+          <label>Базовый URL<input id="ai-url" type="url" required maxlength="500" placeholder="https://api.openai.com/v1" spellcheck="false"></label>
+          <label>Идентификатор модели<input id="ai-model" required maxlength="180" placeholder="Имя модели у провайдера" spellcheck="false"></label>
+        </div>
+        <label>Ключ API (необязательно)<input id="ai-key" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="ai-key-help"></label>
+        <label class="inline" id="ai-clear-row" hidden><input type="checkbox" id="ai-clear">Удалить ключ</label>
+        <small id="ai-key-help">Ключ хранится в памяти до перезапуска сервера. При смене адреса введи его заново.</small>
+        <p>При подборе локатора модель получит данные шага или фрагмент страницы. Используй доверенный сервер и тестовые данные.</p>
+        <button type="submit">Сохранить подключение</button>
+      </form>
     </section>
   </section>
   <section id="prompts" class="view" hidden>
     <h1>Настройки</h1>
     <nav class="project-tabs settings-tabs" aria-label="Вкладки настроек">
-      <a href="#browsers">Браузеры</a><a href="#ollama">Ollama</a><a href="#prompts" aria-current="page">Системные промпты</a>
+      <a href="#browsers">Браузеры</a><a href="#ollama">Модели ИИ</a><a href="#prompts" aria-current="page">Системные промпты</a>
     </nav>
     <p id="prompt-project"></p>
     <div id="prompt-list"></div>
@@ -162,7 +182,7 @@
     </div>
     <p id="locator-error" class="bad" role="alert" hidden></p>
     <div class="row dialog-actions">
-      <a class="button subtle" id="locator-settings" href="#ollama" hidden>Настройки Ollama</a>
+      <a class="button subtle" id="locator-settings" href="#ollama" hidden>Настройки ИИ</a>
       <button id="locator-close" type="button" class="subtle">Закрыть</button>
       <button id="request-suggestion" type="submit">Предложить локатор</button>
       <button id="review-suggestion" type="button" hidden>Подставить в шаг</button>
