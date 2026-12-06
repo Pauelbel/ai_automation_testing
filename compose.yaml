@@ -1,0 +1,18 @@
+services:
+  app:
+    build: .
+    init: true
+    shm_size: 1gb
+    ports:
+      - "127.0.0.1:${QA_PORT:-8765}:8765"
+      - "127.0.0.1:${QA_DESKTOP_PORT:-6080}:6080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      QA_DEMO_ORIGIN: http://127.0.0.1:8765
+      QA_OLLAMA_URL: http://host.docker.internal:11434
+    volumes:
+      - qa-data:/data
+
+volumes:
+  qa-data:

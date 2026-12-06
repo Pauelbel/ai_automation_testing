@@ -4,4 +4,17 @@ __pycache__/
 .pytest_cache/
 .qa-data/
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+.coverage
+htmlcov/
+allure-results/
+allure-report/
+test-results/
+*.log
+.idea/
+.vscode/
+.DS_Store
 *.pyc

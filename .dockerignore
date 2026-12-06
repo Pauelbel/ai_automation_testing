@@ -1,0 +1,10 @@
+*
+!requirements.txt
+!qa_app/
+!qa_app/**
+!docker/
+!docker/entrypoint.sh
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.sqlite3
