@@ -346,12 +346,17 @@ def find_allure():
     candidates = []
     if configured := os.getenv("QA_ALLURE_JS"):
         candidates.append(Path(configured))
+    candidates.append(Path.home() / "qa-tools" / "node_modules" / "allure" / "cli.js")
     candidates.append(tools / "allure" / "node_modules" / "allure" / "cli.js")
     if roaming := os.getenv("APPDATA"):
         candidates.append(Path(roaming) / "npm" / "node_modules" / "allure" / "cli.js")
     found = next((path for path in candidates if path.is_file()), None)
-    if not node or not found:
-        raise RuntimeError("Для HTML нужен Allure 3 и Node.js. Укажите QA_ALLURE_JS и при необходимости QA_NODE.")
+    if not node and not found:
+        raise RuntimeError("Не найдены Node.js и Allure 3. Установите их по инструкции в README и перезапустите приложение.")
+    if not node:
+        raise RuntimeError("Не найден Node.js. Установите его или укажите путь в QA_NODE и перезапустите приложение.")
+    if not found:
+        raise RuntimeError("Не найден Allure 3. Установите его в папку qa-tools по инструкции в README или укажите путь в QA_ALLURE_JS.")
     return node, found.resolve()
 
 

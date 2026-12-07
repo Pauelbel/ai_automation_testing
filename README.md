@@ -172,14 +172,16 @@ python -m uvicorn qa_app.main:app --host 127.0.0.1 --port 8765
 
 В деталях упавшего шага можно посмотреть локатор и скриншот, если съёмка включена и браузер смог его сделать. При несовпадении текста приложение показывает ожидаемый и фактический текст. Значения полей ввода в это сравнение не попадают.
 
-Для единого HTML-отчёта при локальном запуске установите Node.js 22 и Allure 3. В Docker они уже есть. Пример для PowerShell перед запуском приложения
+Для единого HTML-отчёта нужны [Node.js с npm](https://nodejs.org/en/download/) и [Allure 3](https://allurereport.org/docs/v3/install/). В Docker они уже есть. На Windows после установки Node.js откройте новое окно PowerShell и выполните один раз
 
 ```powershell
-npm install --prefix "$HOME/qa-tools" allure@3.33.0
-$env:QA_ALLURE_JS = "$HOME/qa-tools/node_modules/allure/cli.js"
+npm.cmd install --prefix "$HOME/qa-tools" allure@3.33.0
+node "$HOME/qa-tools/node_modules/allure/cli.js" --version
 ```
 
-На Linux и macOS используйте ту же команду npm и `export QA_ALLURE_JS="$HOME/qa-tools/node_modules/allure/cli.js"`. Если `node` отсутствует в PATH, задайте путь к нему в `QA_NODE`. Без Allure результаты прогонов сохраняются, но HTML не собирается.
+На Linux и macOS замените `npm.cmd` на `npm`. Приложение автоматически ищет Allure в папке `qa-tools` домашнего каталога. Для другой установки укажите путь к `cli.js` в `QA_ALLURE_JS`. Если `node` отсутствует в PATH, задайте путь к нему в `QA_NODE`.
+
+После установки перезапустите приложение и повторите прогон. Без Allure результаты тестов сохраняются. HTML формируется при новом прогоне, предыдущие отчёты автоматически не пересобираются.
 
 | Переменная | Назначение |
 | --- | --- |

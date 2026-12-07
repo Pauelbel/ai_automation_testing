@@ -173,6 +173,33 @@ def test_report_template_is_scoped_and_saved_with_the_run(client):
     assert client.get(config).json() == {"url":DEMO, "allure_template":"awesome"}
 
 
+def test_find_allure_in_documented_user_folder(tmp_path, monkeypatch):
+    from qa_app.execution import find_allure
+
+    monkeypatch.delenv("QA_NODE", raising=False)
+    monkeypatch.delenv("QA_ALLURE_JS", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    with patch("qa_app.execution.shutil.which", return_value=None):
+        with pytest.raises(RuntimeError, match="Node.js и Allure 3"):
+            find_allure()
+    with patch("qa_app.execution.shutil.which", return_value="node"):
+        with pytest.raises(RuntimeError, match="Не найден Allure 3"):
+            find_allure()
+        cli = tmp_path / "qa-tools" / "node_modules" / "allure" / "cli.js"
+        cli.parent.mkdir(parents=True)
+        cli.touch()
+        assert find_allure() == ("node", cli)
+        explicit = tmp_path / "custom.js"
+        explicit.touch()
+        monkeypatch.setenv("QA_ALLURE_JS", str(explicit))
+        assert find_allure() == ("node", explicit)
+    with patch("qa_app.execution.shutil.which", return_value=None):
+        with pytest.raises(RuntimeError, match="Не найден Node.js"):
+            find_allure()
+
+
 def test_failed_report_build_does_not_fail_the_run(client):
     case=client.post("/api/demo-case").json()
     with patch("qa_app.main.execute",return_value=[{"status":"passed"}]), \
