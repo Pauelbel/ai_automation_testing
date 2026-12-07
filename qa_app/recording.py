@@ -266,10 +266,12 @@ class BrowserRecorder:
             request = self.path / "locator-request.json"
             response = self.path / "locator-result.json"
             tmp = request.with_suffix(".tmp")
+            # Allow the configured lookup to finish, plus time to dispatch and highlight.
+            budget = 4 + command.get("locator_timeout_s", 0)
             tmp.write_text(json.dumps({"id":request_id, **command,
-                                       "deadline":time.time() + 4}), encoding="utf-8")
+                                       "deadline":time.time() + budget}), encoding="utf-8")
             tmp.replace(request)
-            deadline = time.monotonic() + 4
+            deadline = time.monotonic() + budget
             while time.monotonic() < deadline:
                 if self.status() != "recording":
                     raise ValueError("Браузер записи закрыт.")

@@ -842,6 +842,67 @@ def test_picker_suppresses_site_actions_and_protects_values():
             assert [event["action"] for event in events[-2:]]==["cancel","click"]
 
 
+def test_recording_waits_for_locator_beyond_old_command_deadline(server):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    class SlowPage(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type","text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write("""<button onclick="setTimeout(()=>document.querySelector('#later').hidden=false,5200)">
+                Включить проверку</button><button id="later" hidden>Готово</button>""".encode())
+
+    base, folder = server
+    with ThreadingHTTPServer(("127.0.0.1",0),SlowPage) as site, httpx.Client(base_url=base,trust_env=False,timeout=20) as client:
+        Thread(target=site.serve_forever,daemon=True).start()
+        url=f"http://127.0.0.1:{site.server_port}/"
+        prefs={"browser":"msedge" if os.name=="nt" else "chromium","locator_timeout_s":8}
+        client.put("/api/settings/browsers",json=prefs).raise_for_status()
+        client.post("/api/recording/start",json={"url":url}).raise_for_status()
+        try:
+            deadline=time.monotonic()+12
+            while not (folder/"recording-draft"/"test-captured").exists():
+                assert time.monotonic()<deadline
+                time.sleep(.05)
+            result=client.post("/api/recording/check-locator",json={"by":"css","value":"#later"})
+            assert result.json()=={"matches":1,"visible":True,"highlighted":True}
+        finally:
+            client.post("/api/recording/stop").raise_for_status()
+            site.shutdown()
+
+
+def test_delayed_locator_and_independent_step_waits():
+    from qa_app.capture_worker import highlight_locator
+    from qa_app.execution import sequence
+    from qa_app.schema import Locator, Scenario, WaitSettings
+
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        button = Locator(by="css", value="#later")
+        page.set_content("""<button id="later" hidden>Wait</button>
+            <script>setTimeout(()=>document.querySelector('button').hidden=false,350)</script>""")
+        assert highlight_locator(page,button,timeout_s=2)["highlighted"]
+        page.set_content("""<div id="status">pending</div><script>
+            setTimeout(()=>document.body.insertAdjacentHTML('beforeend','<button id="later">Go</button>'),1250)
+            document.onclick=()=>setTimeout(()=>document.querySelector('#status').textContent='ok',1250)
+        </script>""")
+        scenario = Scenario(name="Тест",url="http://localhost",steps=[
+            {"action":"click","title":"Нажать","locator":button},
+            {"action":"has_text","title":"Текст","locator":{"by":"css","value":"#status"},"value":"ok"}])
+        waits=WaitSettings(action_timeout_s=3,assertion_timeout_s=3,precondition_timeout_s=1)
+        assert sequence(page,scenario,[],waits=waits) is None
+        page.set_content('<div id="status">pending</div>')
+        waits.action_timeout_s=1
+        failed, message=sequence(page,scenario,[],waits=waits)
+        assert failed.action=="click" and "1 с" in message
+        page.set_content('<button id="later">Go</button><div id="status">pending</div>')
+        waits.assertion_timeout_s=1
+        failed, message=sequence(page,scenario,[],waits=waits)
+        assert failed.action=="has_text" and "1 с" in message
+
+
 def test_locator_check_paints_yellow_border_over_modal():
     from qa_app.capture_worker import highlight_locator
     from qa_app.schema import Locator
@@ -1386,9 +1447,14 @@ def test_test_properties_code_and_browser_settings(server):
             page.get_by_role("link",name="Настройки",exact=True).click()
             expect(page.get_by_role("heading",name="Playwright")).to_be_visible()
             prefs=client.get("/api/settings/browsers").json()
-            wait=page.get_by_label("Ожидание шага предусловия, с",exact=True)
+            wait=page.locator("#precondition-timeout")
             expect(wait).to_have_value("30")
             wait.fill("45")
+            page.locator("#action-timeout").fill("17")
+            page.locator("#assertion-timeout").fill("9")
+            page.locator("#locator-timeout").fill("8")
+            page.locator("#navigation-timeout").fill("36")
+            page.locator("#launch-timeout").fill("31")
             available={item["id"] for item in prefs["options"] if item["installed"]}
             if "firefox" not in available:
                 pytest.skip("This test needs installed Playwright Firefox")
@@ -1405,6 +1471,14 @@ def test_test_properties_code_and_browser_settings(server):
             expect(page.get_by_text("Настройки браузеров сохранены.")).to_be_visible()
             page.reload()
             expect(wait).to_have_value("45")
+            for name, value in [("action","17"),("assertion","9"),("locator","8"),("navigation","36"),("launch","31")]:
+                expect(page.locator(f"#{name}-timeout")).to_have_value(value)
+            page.get_by_role("button",name="Сбросить ожидания").click()
+            expect(wait).to_have_value("30")
+            expect(page.locator("#action-timeout")).to_have_value("15")
+            expect(page.locator("#qa-browser")).to_have_value("firefox")
+            expect(page.locator("#run-video")).to_be_checked()
+            assert client.get("/api/settings/browsers").json()["precondition_timeout_s"]==45
             run=client.post("/api/runs",json={"tests":[scenario["id"]]}).json()
             assert run["browser"]=="Firefox (Playwright)" and run["headless"]
             assert "video" not in run["tests"][0] and "screenshot" not in run["tests"][0]
@@ -1522,6 +1596,8 @@ def test_navigation_from_settings_to_project(server, width):
         settings.click()
         expect(page.locator("#browsers")).to_be_visible()
         picker = page.locator("#qa-browser")
+        expect(page.locator("#locator-timeout")).to_have_value("5")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         if page.evaluate("CSS.supports('appearance', 'base-select') && CSS.supports('selector(::picker(select))')"):
             picker.focus()
             picker.press("Space")

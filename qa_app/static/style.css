@@ -118,9 +118,14 @@ a { color: inherit }
 #ai-state { overflow-wrap: anywhere }
 .model .row select { min-width: min(250px,100%) }
 .browser-toggles { margin-top: 12px }
-.wait-heading { margin-top: 18px }
-#browser-settings .wait-setting { grid-template-columns: minmax(0, 1fr) 84px; align-items: center; gap: 12px }
-#precondition-timeout { min-width: 0; width: 100% }
+.wait-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 18px 0 4px }
+#reset-waits { font-size: 13px; min-height: 30px }
+#wait-fields { margin-top: 6px }
+.wait-setting { display: grid; grid-template-columns: minmax(0, 1fr) 70px 10px; gap: 8px; align-items: center; padding: 8px 0 }
+.wait-setting + .wait-setting { border-top: 1px solid var(--line) }
+#wait-fields label { margin: 0; font-weight: 500 }
+.wait-setting input { width: 100%; min-width: 0; text-align: right; font-variant-numeric: tabular-nums }
+.wait-setting small { display: block; margin-top: 2px }
 #browser-settings .browser-switch { display:flex; justify-content:space-between; padding: 9px 0; min-height: 42px; border-bottom: 1px solid var(--line); color: inherit; gap: 12px; cursor: pointer }
 .browser-switch small { display:block; margin-top:2px; color:var(--muted) }
 .capture-video { display: block; width: min(100%, 720px); margin: 8px 0 }

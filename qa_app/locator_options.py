@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError
 
-from .execution import locate
+from .execution import locate, wait_for_target
 from .schema import Locator
 
 
@@ -191,7 +191,7 @@ class LiveOptions:
             return locator.value == original.name
         return locator.by == "css" and bool(re.fullmatch(r'(?:a|xpath=//(?:a|\*))?\[@?href=[^\]]+\]', locator.value))
 
-    def collect(self, page, original):
+    def collect(self, page, original, *, timeout_s=0, cancelled=None):
         self.original = original
         self.token = None
         self.generated = []
@@ -200,6 +200,7 @@ class LiveOptions:
             self.element.dispose()
             self.element = None
         target = locate(page, original)
+        wait_for_target(target, timeout_s, cancelled)
         count = target.count()
         if not count:
             raise ValueError("Элемент не найден. Вернись на страницу этого шага и повтори подбор.")
@@ -273,20 +274,23 @@ class LiveOptions:
         self.generated_token = uuid4().hex
         return {"token":self.generated_token, "options":verified, "rejected":rejected}
 
-    def check_choice(self, page, token, index):
+    def check_choice(self, page, token, index, *, timeout_s=0, cancelled=None):
         items = self.generated if token == self.generated_token else self.options
         if not token or token not in (self.token,self.generated_token) or not 0 <= index < len(items):
             raise ValueError("Подбор устарел. Обнови варианты.")
         item = items[index]["locator"]
         try:
-            state = match_state(page, Locator.model_validate(item), self.element)
+            locator = Locator.model_validate(item)
+            if timeout_s:
+                wait_for_target(locate(page, locator), timeout_s, cancelled)
+            state = match_state(page, locator, self.element)
             valid = state["same"] and self.element.is_visible()
             return (item if valid else None), state["count"]
         except BrowserError as exc:
             raise ValueError("Страница изменилась. Обнови варианты перед выбором локатора.") from exc
 
-    def resolve(self, page, token, index):
-        item, _ = self.check_choice(page, token, index)
+    def resolve(self, page, token, index, **lookup):
+        item, _ = self.check_choice(page, token, index, **lookup)
         if item is None:
             raise ValueError("Страница изменилась. Обнови варианты перед выбором локатора.")
         return item

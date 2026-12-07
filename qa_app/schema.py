@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 Short = Annotated[str, Field(min_length=1, max_length=180)]
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 Browser = Literal["msedge", "chrome", "chromium", "firefox"]
-DEFAULT_PRECONDITION_TIMEOUT_S = 30
+WaitSeconds = Annotated[int, Field(ge=1, le=300, strict=True)]
 Tag = Annotated[str, Field(min_length=1, max_length=32)]
 
 
@@ -137,9 +137,17 @@ class RunRequest(Strict):
     headed: bool | None = None
 
 
-class BrowserSettings(Strict):
+class WaitSettings(Strict):
+    launch_timeout_s: WaitSeconds = 30
+    navigation_timeout_s: WaitSeconds = 30
+    action_timeout_s: WaitSeconds = 15
+    assertion_timeout_s: WaitSeconds = 15
+    locator_timeout_s: WaitSeconds = 5
+    precondition_timeout_s: WaitSeconds = 30
+
+
+class BrowserSettings(WaitSettings):
     browser: Browser
-    precondition_timeout_s: int = Field(default=DEFAULT_PRECONDITION_TIMEOUT_S, ge=1, le=300, strict=True)
     headless: bool = True
     screenshot_on_failure: bool = True
     video_on_failure: bool = False

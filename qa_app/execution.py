@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, expect, sync_playwright
 
-from .schema import DEFAULT_PRECONDITION_TIMEOUT_S, AllureTemplate, Step, origin
+from .schema import AllureTemplate, Step, WaitSettings, origin
 from .browsers import launch_browser
 from .passwords import PasswordError, unseal
 
@@ -40,18 +40,30 @@ def locate(page, locator):
     return found
 
 
-def select_page(browser, video_dir=None, *, recording=False):
+def wait_for_target(target, timeout_s, cancelled=None):
+    """Wait once for visibility, then let callers count all matches, including hidden ones."""
+    if not timeout_s or target.count() > 1:
+        return
+    deadline = time.monotonic() + timeout_s
+    while (remaining := deadline - time.monotonic()) > 0:
+        if cancelled and cancelled():
+            raise ValueError("Запись остановлена.")
+        try:
+            target.first.wait_for(state="visible", timeout=max(1, min(remaining, .4) * 1000 if cancelled else remaining * 1000))
+            return
+        except BrowserTimeout:
+            if not cancelled:
+                return
+
+
+def select_page(browser, video_dir=None, *, recording=False, waits):
     media = {"record_video_dir": video_dir} if video_dir is not None else {}
     context = browser.new_context(accept_downloads=False, service_workers="block", no_viewport=recording, **media)
 
     page = context.new_page()
-    page.set_default_timeout(5_000)
-    page.set_default_navigation_timeout(20_000)
+    page.set_default_timeout(waits.action_timeout_s * 1000)
+    page.set_default_navigation_timeout(waits.navigation_timeout_s * 1000)
     return context, page
-
-
-def launch(playwright, channel, headed=False):
-    return launch_browser(playwright, channel, headless=not headed)
 
 
 class LoginError(RuntimeError):
@@ -115,7 +127,8 @@ def step_error(exc, step, timeout_s=None):
     if isinstance(exc, (LoginError, PasswordError)):
         return str(exc)
     if isinstance(exc, AssertionError):
-        return "Проверка не прошла: условие не выполнено или локатор не определяет один элемент."
+        limit = f" Лимит ожидания — {timeout_s} с." if timeout_s else ""
+        return "Проверка не прошла. Условие не выполнено или локатор не определяет один элемент." + limit
     if step and step.secret and not os.getenv(step.secret):
         if step.secret == "QA_PASSWORD":
             return "Старая запись не содержит пароль. Запишите авторизацию заново и выберите её в предусловиях."
@@ -181,17 +194,17 @@ def failure_parameters(page, step):
     return params
 
 
-def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, timeout_s=None):
-    timeout_ms = timeout_s * 1000 if timeout_s is not None else None
+def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, waits, precondition=False):
+    navigation_s = waits.precondition_timeout_s if precondition else waits.navigation_timeout_s
     if initialize and case.steps[0].action != "goto":
         navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
         try:
             row = {"name":navigation.title,"stage":"finished","start":now()}
             records.append(row)
-            apply_step(page, navigation, timeout_ms=timeout_ms)
+            apply_step(page, navigation, timeout_ms=navigation_s * 1000)
             row["status"] = "passed"
         except BrowserError as exc:
-            message = step_error(exc, navigation, timeout_s)
+            message = step_error(exc, navigation, navigation_s)
             row.update(status="failed",statusDetails={"message":message})
             return None, message
         finally:
@@ -199,10 +212,18 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
     for step in case.steps:
         if cancelled and cancelled():
             return None
+        if precondition:
+            timeout_s = waits.precondition_timeout_s
+        elif step.action == "goto":
+            timeout_s = waits.navigation_timeout_s
+        elif step.action in {"visible","has_text","has_value","is_checked","is_unchecked"}:
+            timeout_s = waits.assertion_timeout_s
+        else:
+            timeout_s = waits.action_timeout_s
         row = {"name": step.title, "start": now(), "stage": "finished"}
         records.append(row)
         try:
-            apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_ms)
+            apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_s * 1000)
         except (BrowserError, AssertionError, RuntimeError) as exc:
             row.update(status="failed", statusDetails={"message":step_error(exc, step, timeout_s)})
             row["parameters"] = failure_parameters(page, step)
@@ -218,13 +239,14 @@ def write_json(path, data):
 
 
 def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, video_on_failure=False,
-            project_dir=None, precondition_timeout_s=DEFAULT_PRECONDITION_TIMEOUT_S):
+            project_dir=None, waits=None):
+    waits = waits or WaitSettings()
     results = run_dir / "allure-results"
     results.mkdir(parents=True)
     records = []
     scratch = tempfile.TemporaryDirectory(prefix='qa-video-') if video_on_failure else nullcontext(None)
     with scratch as video_dir, sync_playwright() as pw:
-        browser = launch(pw, channel, headed)
+        browser = launch_browser(pw, channel, headless=not headed, timeout_s=waits.launch_timeout_s)
         try:
             for item in selection:
                 key, case, before, *tail = item
@@ -236,7 +258,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                           "stage": "finished", "start": now(), "steps": steps, "attachments": attachments,
                           "labels": [{"name": "suite", "value": "UI-автотесты"}] +
                                     [{"name":"tag", "value":tag} for tag in case.tags]}
-                context, page = select_page(browser, video_dir)
+                context, page = select_page(browser, video_dir, waits=waits)
                 video = page.video if video_dir else None
                 failure = None
                 screenshots = []
@@ -248,12 +270,12 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                                    "start": now(), "steps": []}
                         before_rows.append(fixture)
                         failure = sequence(page, before, fixture["steps"], initialize=True,
-                                           project_dir=project_dir, timeout_s=precondition_timeout_s)
+                                           project_dir=project_dir, waits=waits, precondition=True)
                         fixture.update(stop=now(), status="failed" if failure else "passed")
                     if not failure:
                         failed_phase = "test"
                         failure = sequence(page, case, steps, initialize=not before or page.url == "about:blank",
-                                           project_dir=project_dir)
+                                           project_dir=project_dir, waits=waits)
                 except (BrowserError, AssertionError, RuntimeError) as exc:
                     failure = (None, step_error(exc, None))
                 finally:
@@ -276,7 +298,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                                        "start":now(), "steps":[]}
                             after_rows.append(fixture)
                             failed_after = sequence(page, after, fixture["steps"], initialize=page.url == "about:blank",
-                                                    project_dir=project_dir)
+                                                    project_dir=project_dir, waits=waits)
                             fixture.update(stop=now(), status="failed" if failed_after else "passed")
                             if failed_after:
                                 failure_screenshot(fixture["steps"])
@@ -319,18 +341,15 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
     return records
 
 
-def verify_locator(url, locator, channel):
+def verify_locator(url, locator, prefs):
     with sync_playwright() as pw:
-        browser = launch(pw, channel)
+        browser = launch_browser(pw, prefs.browser, headless=True, timeout_s=prefs.launch_timeout_s)
         try:
-            context, page = select_page(browser)
+            context, page = select_page(browser, waits=prefs)
             try:
                 page.goto(url, wait_until="domcontentloaded")
                 candidate = locate(page, locator)
-                try:
-                    candidate.first.wait_for(state="visible", timeout=3000)
-                except BrowserTimeout:
-                    pass
+                wait_for_target(candidate, prefs.locator_timeout_s)
                 total = candidate.count()
                 return {"matches":total, "visible":total == 1 and candidate.is_visible()}
             finally:

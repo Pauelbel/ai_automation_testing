@@ -6,10 +6,10 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from playwright.sync_api import Error as BrowserError, sync_playwright
+from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 from .schema import Locator, RecorderTool, Scenario, Step, origin
-from .execution import locate, select_page, sequence
+from .execution import locate, select_page, sequence, wait_for_target
 from .store import Store
 from .passwords import PasswordError, seal
 from .locator_options import LiveOptions
@@ -30,9 +30,10 @@ HIGHLIGHT_STYLE = (
 )
 
 
-def highlight_locator(page, locator):
+def highlight_locator(page, locator, *, timeout_s=0, cancelled=None):
     page.hide_highlight()
     target = locate(page, locator)
+    wait_for_target(target, timeout_s, cancelled)
     matches = target.count()
     visible = matches == 1 and target.is_visible()
     if visible:
@@ -53,10 +54,11 @@ def service_browser_command(folder, page, select_tool, options):
         return
     try:
         origin(page.url)
+        lookup = {"timeout_s":job.get("locator_timeout_s", 0), "cancelled":(folder / "stop").exists}
         if "replace_steps" in job:
             result = select_tool("pause", replacement=job["replace_steps"])
         elif "options" in job:
-            result = options.collect(page, Locator.model_validate(job["options"]))
+            result = options.collect(page, Locator.model_validate(job["options"]), **lookup)
         elif "inspect" in job:
             result = options.inspect(job["inspect"])
         elif "proposals" in job:
@@ -64,18 +66,18 @@ def service_browser_command(folder, page, select_tool, options):
         elif "choice" in job:
             choice = job["choice"]
             if choice["highlight"]:
-                item, matches = options.check_choice(page, choice["token"], choice["index"])
+                item, matches = options.check_choice(page, choice["token"], choice["index"], **lookup)
                 if item is None:
                     page.hide_highlight()
                     result = {"matches":matches, "visible":False, "highlighted":False, "stale":True}
                 else:
                     result = {"locator":item, **highlight_locator(page, Locator.model_validate(item))}
             else:
-                result = {"locator":options.resolve(page, choice["token"], choice["index"])}
+                result = {"locator":options.resolve(page, choice["token"], choice["index"], **lookup)}
         elif "mode" in job:
             result = select_tool(RecorderTool(mode=job["mode"]).mode)
         else:
-            result = highlight_locator(page, Locator.model_validate(job["locator"]))
+            result = highlight_locator(page, Locator.model_validate(job["locator"]), **lookup)
     except ValueError as exc:
         result = {"error":str(exc)}
     except BrowserError:
@@ -226,15 +228,16 @@ def capture(folder, url, channel, precondition=None):
 
     try:
         with sync_playwright() as pw:
+            store = Store(folder.parent / "index.sqlite3")
+            prefs = store.browser_settings(channel or "chromium")
             headless = os.environ.get("QA_CAPTURE_TEST_HEADLESS") == "1"
-            browser = launch_browser(pw, channel, headless=headless)
+            browser = launch_browser(pw, channel, headless=headless, timeout_s=prefs.launch_timeout_s)
             browser.on("disconnected", disconnected)
-            context, page = select_page(browser, recording=True)
+            context, page = select_page(browser, recording=True, waits=prefs)
             # Attach on every new document, including a redirect still in flight
             # when the precondition ends. Only expose the binding after setup.
             page.add_init_script(SCRIPT)
             if precondition:
-                store = Store(folder.parent / "index.sqlite3")
                 before = store.case(precondition)
                 if not before or before.role != "precondition":
                     error = "Предусловие недоступно в проекте."
@@ -242,7 +245,7 @@ def capture(folder, url, channel, precondition=None):
                     return
                 rows = []
                 failed = sequence(page, before, rows, initialize=True,
-                                  timeout_s=store.browser_settings(channel or "chromium").precondition_timeout_s,
+                                  waits=prefs, precondition=True,
                                   project_dir=folder.parent,
                                   cancelled=(folder / "stop").exists)
                 if failed or page.is_closed() or (folder / "stop").exists():
@@ -254,8 +257,10 @@ def capture(folder, url, channel, precondition=None):
             page.on("framenavigated", navigate)
             try:
                 if not precondition:
-                    page.goto(url, wait_until="domcontentloaded", timeout=20000)
+                    page.goto(url, wait_until="domcontentloaded")
                     add({"action":"goto", "title":"Открыть страницу", "value":start_url})
+            except BrowserTimeout:
+                error = f"Страница не загрузилась за {prefs.navigation_timeout_s} с. Проверьте адрес или увеличьте ожидание загрузки страницы."
             except (BrowserError, ValueError):
                 if not page.is_closed():
                     error = "Не удалось открыть стенд. Проверь адрес и доступность страницы."

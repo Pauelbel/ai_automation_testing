@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=53">
-<script defer src="/static/app.js?v=58"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=54">
+<script defer src="/static/app.js?v=59"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -126,11 +126,12 @@
           <span class="switch-control"><input id="run-screenshot" type="checkbox" role="switch" aria-labelledby="screenshot-label"><span class="switch-track" aria-hidden="true"></span></span>
         </label>
       </div>
-      <h2 class="wait-heading">Ожидания</h2>
-      <label class="wait-setting">Ожидание шага предусловия, с
-        <input id="precondition-timeout" type="number" required min="1" max="300" step="1" aria-describedby="wait-hint">
-      </label>
-      <small id="wait-hint">От 1 до 300 секунд на каждый шаг при записи и прогоне. Как только элемент готов, действие выполняется сразу.</small>
+      <div class="wait-heading">
+        <h2 id="wait-title">Ожидания</h2>
+        <button id="reset-waits" class="subtle" type="button" disabled>Сбросить ожидания</button>
+      </div>
+      <small id="wait-hint">От 1 до 300 секунд. Как только условие выполнено, тест идёт дальше.</small>
+      <div id="wait-fields" role="group" aria-labelledby="wait-title" aria-describedby="wait-hint"></div>
       <p id="browser-state" role="status"></p>
       <div class="browser-settings-actions"><button id="save-browsers" type="submit">Сохранить</button></div>
     </form>

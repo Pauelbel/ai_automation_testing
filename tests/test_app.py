@@ -137,21 +137,29 @@ def test_recording_uses_only_the_entry_url_and_selected_precondition(client):
         assert start.call_args.args[0]==login and start.call_args.kwargs=={"precondition":before["id"]}
 
 
-def test_precondition_timeout_is_project_specific_and_used_for_runs(client):
+def test_waits_are_project_specific_and_used_for_runs_and_recording(client):
     path = "/api/settings/browsers"
     other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
     with patch("qa_app.main.inventory", return_value=[{"id":"chromium","installed":True}]):
         prefs = {"browser":"chromium"}
-        assert client.put(path,json=prefs).json()["precondition_timeout_s"] == 30
-        for invalid in (0, 301, 1.5, True):
-            assert client.put(path,json={**prefs,"precondition_timeout_s":invalid}).status_code == 422
-        client.put(path,json={**prefs,"precondition_timeout_s":45}).raise_for_status()
-        assert client.get(path).json()["precondition_timeout_s"] == 45
-        assert client.get(path,headers=other).json()["precondition_timeout_s"] == 30
+        defaults = {"launch_timeout_s":30,"navigation_timeout_s":30,"action_timeout_s":15,
+                    "assertion_timeout_s":15,"locator_timeout_s":5,"precondition_timeout_s":30}
+        original = client.put(path,json=prefs).json()
+        assert defaults.items() <= original.items()
+        custom = {name:40+i for i,name in enumerate(defaults)}
+        for name in defaults:
+            for invalid in (0, 301, 1.5, True):
+                assert client.put(path,json={**prefs,name:invalid}).status_code == 422
+        client.put(path,json={**prefs,**custom}).raise_for_status()
+        assert custom.items() <= client.get(path).json().items()
+        assert defaults.items() <= client.get(path,headers=other).json().items()
     case=client.post("/api/demo-case").json()
     with patch("qa_app.main.execute",return_value=[]) as run:
         client.post("/api/runs",json={"tests":[case["id"]]}).raise_for_status()
-        assert run.call_args.kwargs["precondition_timeout_s"] == 45
+        assert custom.items() <= run.call_args.kwargs["waits"].model_dump().items()
+    with patch("qa_app.recording.BrowserRecorder.browser_command",return_value={"matches":0}) as command:
+        client.post("/api/recording/check-locator",json={"by":"css","value":"#late"}).raise_for_status()
+        assert command.call_args.kwargs["locator_timeout_s"] == custom["locator_timeout_s"]
 
 
 def test_report_template_is_scoped_and_saved_with_the_run(client):

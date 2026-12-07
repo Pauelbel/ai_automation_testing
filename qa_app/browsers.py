@@ -13,11 +13,11 @@ BROWSERS = {
 }
 
 
-def launch_browser(playwright, browser, *, headless):
+def launch_browser(playwright, browser, *, headless, timeout_s):
     if browser == "firefox":
-        return playwright.firefox.launch(headless=headless, timeout=15000)
+        return playwright.firefox.launch(headless=headless, timeout=timeout_s * 1000)
     channel = browser if browser in {"msedge", "chrome"} else None
-    return playwright.chromium.launch(channel=channel, headless=headless, timeout=15000)
+    return playwright.chromium.launch(channel=channel, headless=headless, timeout=timeout_s * 1000)
 
 
 def inventory():

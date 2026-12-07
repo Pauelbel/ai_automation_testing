@@ -1859,7 +1859,35 @@ q('apply-code').addEventListener('click',async()=>{
     }
   }finally{apply.disabled=q('close-code').disabled=codeSource.readOnly=false;}
 });
+const waitFields=[
+  ['launch','Запуск браузера','Сколько ждать открытия браузера для записи или прогона.'],
+  ['navigation','Загрузка страницы','Открытие стенда и шаг «Открыть страницу».'],
+  ['action','Ожидание элемента','Поиск элемента и готовность к клику, вводу или выбору.'],
+  ['assertion','Проверки в тесте','Ожидание видимости, текста, значения или состояния флажка.'],
+  ['locator','Проверка локатора','Поиск на странице при проверке и подборе локатора.'],
+  ['precondition','Шаг предусловия','Для каждого шага перед записью и прогоном, включая вход и переходы.']
+];
+function paintWaits(prefs){
+  const fields=q('wait-fields');
+  fields.replaceChildren(...waitFields.map(([key,title,description])=>{
+    const row=el('div',null,'wait-setting'), text=el('div');
+    const name=key+'_timeout_s', input=el('input'), caption=el('label',title), hint=el('small',description);
+    input.id=key+'-timeout';input.name=name;input.type='number';
+    input.required=true;input.min='1';input.max='300';input.step='1';
+    input.defaultValue=prefs.wait_defaults[name];input.value=prefs[name];
+    caption.htmlFor=input.id;hint.id=input.id+'-hint';
+    input.setAttribute('aria-describedby',hint.id);
+    text.append(caption,hint);row.append(text,input,el('span','с'));
+    return row;
+  }));
+  q('reset-waits').disabled=false;
+}
+q('reset-waits').addEventListener('click',()=>{
+  for(const field of q('wait-fields').querySelectorAll('input'))field.value=field.defaultValue;
+  notice('Восстановлены стандартные ожидания. Нажми «Сохранить», чтобы применить их к проекту.');
+});
 async function loadBrowserSettings(){
+  q('reset-waits').disabled=q('save-browsers').disabled=true;
   const prefs=await api('/api/settings/browsers');
   const browser=q('qa-browser');
   browser.replaceChildren(...prefs.options.map(item=>{
@@ -1867,7 +1895,8 @@ async function loadBrowserSettings(){
     choice.disabled=!item.installed;return choice;
   }));
   browser.value=prefs.browser;
-  q('precondition-timeout').value=prefs.precondition_timeout_s;
+  paintWaits(prefs);
+  q('save-browsers').disabled=false;
   q('run-headless').checked=prefs.headless;
   q('run-video').checked=prefs.video_on_failure;
   q('run-screenshot').checked=prefs.screenshot_on_failure;
@@ -1876,8 +1905,9 @@ async function loadBrowserSettings(){
     'Недоступны: '+unavailable.map(x=>x.name).join(', ')+'. Установи нужные браузеры Playwright или выбери уже установленные.':'';
 }
 q('browser-settings').addEventListener('submit',work(async()=>{
+  const waits=Object.fromEntries([...q('wait-fields').querySelectorAll('input')].map(field=>[field.name,field.valueAsNumber]));
   await api('/api/settings/browsers','PUT',{browser:q('qa-browser').value,headless:q('run-headless').checked,
-    precondition_timeout_s:q('precondition-timeout').valueAsNumber,
+    ...waits,
     video_on_failure:q('run-video').checked,screenshot_on_failure:q('run-screenshot').checked});
   notice('Настройки браузеров сохранены.');
 }));

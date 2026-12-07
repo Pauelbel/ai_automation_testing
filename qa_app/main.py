@@ -19,7 +19,7 @@ from .recording import parse_recording
 from .schema import CodeEdit
 from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models
 from .prompts import PROMPTS, prompt_info, system_prompt
-from .schema import AllureTemplate, ProjectConfig, PromptEdit
+from .schema import AllureTemplate, ProjectConfig, PromptEdit, WaitSettings
 from .browsers import BROWSERS, inventory
 from .execution import execute, render_report, verify_locator
 from .workspace import DEFAULT_PROJECT, Workspace
@@ -138,7 +138,8 @@ def create_app(data_dir=None, channel=None):
 
     @app.get("/api/settings/browsers")
     def get_browser_settings(store=Depends(get_store)):
-        return {**store.browser_settings(channel).model_dump(), "options":inventory()}
+        return {**store.browser_settings(channel).model_dump(), "options":inventory(),
+                "wait_defaults":WaitSettings().model_dump()}
 
     @app.put("/api/settings/browsers")
     def set_browser_settings(payload:BrowserSettings, store=Depends(get_store)):
@@ -234,12 +235,14 @@ def create_app(data_dir=None, channel=None):
         return {"status":status, "workflow":"draft", **recorder.live_state()}
 
     @app.post("/api/recording/check-locator")
-    def check_recorded_locator(payload:Locator, recorder=Depends(get_recorder)):
-        return browser_command(recorder,locator=payload.model_dump())
+    def check_recorded_locator(payload:Locator, recorder=Depends(get_recorder), store=Depends(get_store)):
+        return browser_command(recorder,locator=payload.model_dump(),
+                               locator_timeout_s=store.browser_settings(channel).locator_timeout_s)
 
     @app.post("/api/recording/locator-options")
     def locator_options(payload:Locator, recorder=Depends(get_recorder), store=Depends(get_store)):
-        batch = browser_command(recorder, options=payload.model_dump())
+        batch = browser_command(recorder, options=payload.model_dump(),
+                                locator_timeout_s=store.browser_settings(channel).locator_timeout_s)
         return {"token":batch["token"], "options":batch["options"], "model":connections.get(store).model}
 
     @app.post("/api/recording/locator-ai")
@@ -266,8 +269,9 @@ def create_app(data_dir=None, channel=None):
         return {"token":checked["token"], "options":checked["options"]}
 
     @app.post("/api/recording/locator-choice")
-    def locator_choice(payload:LocatorChoice, recorder=Depends(get_recorder)):
-        return browser_command(recorder, choice=payload.model_dump())
+    def locator_choice(payload:LocatorChoice, recorder=Depends(get_recorder), store=Depends(get_store)):
+        return browser_command(recorder, choice=payload.model_dump(),
+                               locator_timeout_s=store.browser_settings(channel).locator_timeout_s)
 
     @app.post("/api/recording/tool")
     def select_tool(payload:RecorderTool, recorder=Depends(get_recorder)):
@@ -382,7 +386,7 @@ def create_app(data_dir=None, channel=None):
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, headed,
                     project_dir=store.path.parent,
-                    precondition_timeout_s=prefs.precondition_timeout_s,
+                    waits=prefs,
                     screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
             except (BrowserError, OSError):
                 result["error"] = f"Прогон прерван. Проверьте запуск {BROWSERS[prefs.browser]} и доступ к каталогу результатов."
@@ -498,7 +502,7 @@ def create_app(data_dir=None, channel=None):
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
         try:
-            check = verify_locator(payload.url, candidate, store.browser_settings(channel).browser)
+            check = verify_locator(payload.url, candidate, store.browser_settings(channel))
         except BrowserError:
             check = {"matches":None, "visible":False}
         return {"candidate":candidate.model_dump(), "verification":check}
