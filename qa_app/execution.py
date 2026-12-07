@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, expect, sync_playwright
 
-from .schema import AllureTemplate, Step, origin
+from .schema import DEFAULT_PRECONDITION_TIMEOUT_S, AllureTemplate, Step, origin
 from .browsers import launch_browser
 from .passwords import PasswordError, unseal
 
@@ -58,54 +58,60 @@ class LoginError(RuntimeError):
     pass
 
 
-def apply_step(page, step, *, project_dir=None, stand=None):
+def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None):
     if step.action == "goto":
-        page.goto(step.value, wait_until="domcontentloaded")
+        page.goto(step.value, wait_until="domcontentloaded", timeout=timeout_ms)
         return
     locator = locate(page, step.locator)
     if step.action == "visible":
-        expect(locator).to_be_visible(timeout=5000)
+        expect(locator).to_be_visible(timeout=timeout_ms)
     elif step.action == "has_text":
-        expect(locator).to_have_text(step.value, timeout=5000)
+        expect(locator).to_have_text(step.value, timeout=timeout_ms)
     elif step.action == "has_value":
-        expect(locator).to_have_value(step.value, timeout=5000)
+        expect(locator).to_have_value(step.value, timeout=timeout_ms)
     elif step.action in {"is_checked", "is_unchecked"}:
-        expect(locator).to_be_checked(checked=step.action=="is_checked", timeout=5000)
+        expect(locator).to_be_checked(checked=step.action=="is_checked", timeout=timeout_ms)
     elif step.action == "fill":
+        # Looking up the original document and filling its field share one time budget.
+        deadline = time.monotonic() + timeout_ms / 1000 if timeout_ms else None
+
+        def remaining():
+            return max(1, (deadline - time.monotonic()) * 1000) if deadline else None
+
         if step.password_token:
             if project_dir is None or not stand:
                 raise LoginError("Откройте сценарий в проекте, где записан вход.")
-            field = locator.element_handle()
+            field = locator.element_handle(timeout=timeout_ms)
             if not field:
                 raise LoginError("Не найдено поле пароля.")
             # Bind decryption to the actual element's document, even after redirects.
             form = field.evaluate("node => node.ownerDocument.location.origin")
-            field.fill(unseal(step.password_token, project_dir, stand, form))
+            field.fill(unseal(step.password_token, project_dir, stand, form), timeout=remaining())
             return
         value = os.getenv(step.secret) if step.secret else step.value
         if value is None:
             raise RuntimeError(f"Переменная {step.secret} не задана.")
         if step.input_origin or (step.secret and stand):
             # Never retarget a recorded login field to another document during a redirect.
-            field = locator.element_handle()
+            field = locator.element_handle(timeout=timeout_ms)
             if not field or origin(field.evaluate("node => node.ownerDocument.location.origin")) != origin(step.input_origin or stand):
                 raise LoginError("Адрес страницы входа изменился. Запишите вход заново.")
-            field.fill(value)
+            field.fill(value, timeout=remaining())
         else:
-            locator.fill(value)
+            locator.fill(value, timeout=timeout_ms)
     elif step.action == "click":
-        locator.click()
+        locator.click(timeout=timeout_ms)
     elif step.action == "press":
-        locator.press(step.value)
+        locator.press(step.value, timeout=timeout_ms)
     elif step.action == "check":
-        locator.check()
+        locator.check(timeout=timeout_ms)
     elif step.action == "uncheck":
-        locator.uncheck()
+        locator.uncheck(timeout=timeout_ms)
     elif step.action == "select_option":
-        locator.select_option(step.value)
+        locator.select_option(step.value, timeout=timeout_ms)
 
 
-def step_error(exc, step):
+def step_error(exc, step, timeout_s=None):
     if isinstance(exc, (LoginError, PasswordError)):
         return str(exc)
     if isinstance(exc, AssertionError):
@@ -119,6 +125,9 @@ def step_error(exc, step):
         if "strict mode violation" in message:
             return "Локатор нашёл несколько элементов. Уточните его."
         if "Timeout" in message or "timeout" in message:
+            if timeout_s:
+                return (f"Время ожидания шага истекло ({timeout_s} с). Проверьте страницу и локатор. "
+                        "Изменить лимит можно в разделе «Настройки → Браузеры → Ожидания».")
             return "Истекло время ожидания. Проверьте локатор и состояние страницы."
         if "net::ERR_BLOCKED" in message or "net::ERR_FAILED" in message:
             return "Не удалось открыть страницу. Проверьте адрес и перенаправления на другой домен."
@@ -172,16 +181,17 @@ def failure_parameters(page, step):
     return params
 
 
-def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None):
+def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, timeout_s=None):
+    timeout_ms = timeout_s * 1000 if timeout_s is not None else None
     if initialize and case.steps[0].action != "goto":
         navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
         try:
             row = {"name":navigation.title,"stage":"finished","start":now()}
             records.append(row)
-            apply_step(page, navigation)
+            apply_step(page, navigation, timeout_ms=timeout_ms)
             row["status"] = "passed"
         except BrowserError as exc:
-            message = step_error(exc, navigation)
+            message = step_error(exc, navigation, timeout_s)
             row.update(status="failed",statusDetails={"message":message})
             return None, message
         finally:
@@ -192,9 +202,9 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
         row = {"name": step.title, "start": now(), "stage": "finished"}
         records.append(row)
         try:
-            apply_step(page, step, project_dir=project_dir, stand=case.url)
+            apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_ms)
         except (BrowserError, AssertionError, RuntimeError) as exc:
-            row.update(status="failed", statusDetails={"message":step_error(exc, step)})
+            row.update(status="failed", statusDetails={"message":step_error(exc, step, timeout_s)})
             row["parameters"] = failure_parameters(page, step)
             return step, row["statusDetails"]["message"]
         finally:
@@ -208,7 +218,7 @@ def write_json(path, data):
 
 
 def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, video_on_failure=False,
-            project_dir=None):
+            project_dir=None, precondition_timeout_s=DEFAULT_PRECONDITION_TIMEOUT_S):
     results = run_dir / "allure-results"
     results.mkdir(parents=True)
     records = []
@@ -238,7 +248,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                                    "start": now(), "steps": []}
                         before_rows.append(fixture)
                         failure = sequence(page, before, fixture["steps"], initialize=True,
-                                           project_dir=project_dir)
+                                           project_dir=project_dir, timeout_s=precondition_timeout_s)
                         fixture.update(stop=now(), status="failed" if failure else "passed")
                     if not failure:
                         failed_phase = "test"

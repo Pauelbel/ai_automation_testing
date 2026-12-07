@@ -137,6 +137,23 @@ def test_recording_uses_only_the_entry_url_and_selected_precondition(client):
         assert start.call_args.args[0]==login and start.call_args.kwargs=={"precondition":before["id"]}
 
 
+def test_precondition_timeout_is_project_specific_and_used_for_runs(client):
+    path = "/api/settings/browsers"
+    other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
+    with patch("qa_app.main.inventory", return_value=[{"id":"chromium","installed":True}]):
+        prefs = {"browser":"chromium"}
+        assert client.put(path,json=prefs).json()["precondition_timeout_s"] == 30
+        for invalid in (0, 301, 1.5, True):
+            assert client.put(path,json={**prefs,"precondition_timeout_s":invalid}).status_code == 422
+        client.put(path,json={**prefs,"precondition_timeout_s":45}).raise_for_status()
+        assert client.get(path).json()["precondition_timeout_s"] == 45
+        assert client.get(path,headers=other).json()["precondition_timeout_s"] == 30
+    case=client.post("/api/demo-case").json()
+    with patch("qa_app.main.execute",return_value=[]) as run:
+        client.post("/api/runs",json={"tests":[case["id"]]}).raise_for_status()
+        assert run.call_args.kwargs["precondition_timeout_s"] == 45
+
+
 def test_report_template_is_scoped_and_saved_with_the_run(client):
     config = "/api/project/config"
     other = {"X-QA-Project":client.post("/api/projects",json={"name":"Второй"}).json()["id"]}

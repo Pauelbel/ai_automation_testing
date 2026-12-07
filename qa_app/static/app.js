@@ -1816,6 +1816,7 @@ async function loadBrowserSettings(){
     choice.disabled=!item.installed;return choice;
   }));
   browser.value=prefs.browser;
+  q('precondition-timeout').value=prefs.precondition_timeout_s;
   q('run-headless').checked=prefs.headless;
   q('run-video').checked=prefs.video_on_failure;
   q('run-screenshot').checked=prefs.screenshot_on_failure;
@@ -1825,6 +1826,7 @@ async function loadBrowserSettings(){
 }
 q('browser-settings').addEventListener('submit',work(async()=>{
   await api('/api/settings/browsers','PUT',{browser:q('qa-browser').value,headless:q('run-headless').checked,
+    precondition_timeout_s:q('precondition-timeout').valueAsNumber,
     video_on_failure:q('run-video').checked,screenshot_on_failure:q('run-screenshot').checked});
   notice('Настройки браузеров сохранены.');
 }));

@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from .schema import Scenario
+from .schema import BrowserSettings, Scenario
 
 
 class Store:
@@ -117,6 +117,10 @@ class Store:
         with self.connect() as db:
             row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
         return row[0] if row else None
+
+    def browser_settings(self, channel):
+        value = self.setting("browsers")
+        return BrowserSettings.model_validate_json(value) if value else BrowserSettings(browser=channel)
 
     def set_setting(self, key, value):
         self.set_settings({key: value})

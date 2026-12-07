@@ -116,6 +116,9 @@ a { color: inherit }
 #ai-state { overflow-wrap: anywhere }
 .model .row select { min-width: min(250px,100%) }
 .browser-toggles { margin-top: 12px }
+.wait-heading { margin-top: 18px }
+#browser-settings .wait-setting { grid-template-columns: minmax(0, 1fr) 84px; align-items: center; gap: 12px }
+#precondition-timeout { min-width: 0; width: 100% }
 #browser-settings .browser-switch { display:flex; justify-content:space-between; padding: 9px 0; min-height: 42px; border-bottom: 1px solid var(--line); color: inherit; gap: 12px; cursor: pointer }
 .browser-switch small { display:block; margin-top:2px; color:var(--muted) }
 .capture-video { display: block; width: min(100%, 720px); margin: 8px 0 }

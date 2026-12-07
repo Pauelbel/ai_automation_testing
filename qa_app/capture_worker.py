@@ -234,13 +234,15 @@ def capture(folder, url, channel, precondition=None):
             # when the precondition ends. Only expose the binding after setup.
             page.add_init_script(SCRIPT)
             if precondition:
-                before = Store(folder.parent / "index.sqlite3").case(precondition)
+                store = Store(folder.parent / "index.sqlite3")
+                before = store.case(precondition)
                 if not before or before.role != "precondition":
                     error = "Предусловие недоступно в проекте."
                     snapshot()
                     return
                 rows = []
                 failed = sequence(page, before, rows, initialize=True,
+                                  timeout_s=store.browser_settings(channel or "chromium").precondition_timeout_s,
                                   project_dir=folder.parent,
                                   cancelled=(folder / "stop").exists)
                 if failed or page.is_closed() or (folder / "stop").exists():

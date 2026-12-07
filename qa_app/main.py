@@ -124,10 +124,6 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(404, "Группа не найдена.") from None
         return {"deleted": True}
 
-    def browser_settings(store):
-        value = store.setting("browsers")
-        return BrowserSettings.model_validate_json(value) if value else BrowserSettings(browser=channel)
-
     @app.get("/api/settings/prompts")
     def list_prompts(store=Depends(get_store)):
         return [prompt_info(store, key) for key in PROMPTS]
@@ -142,7 +138,7 @@ def create_app(data_dir=None, channel=None):
 
     @app.get("/api/settings/browsers")
     def get_browser_settings(store=Depends(get_store)):
-        return {**browser_settings(store).model_dump(), "options":inventory()}
+        return {**store.browser_settings(channel).model_dump(), "options":inventory()}
 
     @app.put("/api/settings/browsers")
     def set_browser_settings(payload:BrowserSettings, store=Depends(get_store)):
@@ -294,7 +290,7 @@ def create_app(data_dir=None, channel=None):
                 if not before or before.role != "precondition":
                     raise ValueError("Предусловие не найдено в проекте.")
                 url = before.url
-            recorder.start(url, browser_settings(store).browser, precondition=payload.precondition)
+            recorder.start(url, store.browser_settings(channel).browser, precondition=payload.precondition)
             return {"status":"recording"}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -377,7 +373,7 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(409, "Дождитесь окончания текущего прогона.")
         key = uuid4().hex
         run_dir = workspace.folder(project) / "runs" / key
-        prefs = browser_settings(store)
+        prefs = store.browser_settings(channel)
         headed = not prefs.headless if payload.headed is None else payload.headed
         result = {"date":datetime.now(timezone.utc).isoformat(), "tests":[],
                   "browser":BROWSERS[prefs.browser], "headless":not headed,
@@ -386,6 +382,7 @@ def create_app(data_dir=None, channel=None):
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, headed,
                     project_dir=store.path.parent,
+                    precondition_timeout_s=prefs.precondition_timeout_s,
                     screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
             except (BrowserError, OSError):
                 result["error"] = f"Прогон прерван. Проверьте запуск {BROWSERS[prefs.browser]} и доступ к каталогу результатов."
@@ -494,7 +491,7 @@ def create_app(data_dir=None, channel=None):
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
         try:
-            check = verify_locator(payload.url, candidate, browser_settings(store).browser)
+            check = verify_locator(payload.url, candidate, store.browser_settings(channel).browser)
         except BrowserError:
             check = {"matches":None, "visible":False}
         return {"candidate":candidate.model_dump(), "verification":check}

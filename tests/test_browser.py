@@ -575,6 +575,30 @@ def test_recording_uses_native_window_size(server, monkeypatch, tmp_path):
     assert observed == [None]
 
 
+def test_recording_honors_custom_precondition_timeout(server, monkeypatch):
+    from qa_app.capture_worker import capture
+    from qa_app.schema import BrowserSettings, Scenario
+    from qa_app.store import Store
+
+    base, root = server
+    url = base + "/demo"
+    channel = "msedge" if os.name == "nt" else "chromium"
+    store = Store(root / "index.sqlite3")
+    prefs = BrowserSettings(browser=channel, precondition_timeout_s=1)
+    store.set_setting("browsers", prefs.model_dump_json())
+    before = store.save_case(Scenario(name="Вход", url=url, role="precondition", steps=[
+        {"action":"goto", "title":"Открыть стенд", "value":url},
+        {"action":"fill", "title":"Логин", "locator":{"by":"css","value":"#missing-login"}, "value":"test"},
+    ]))
+    folder = root / "recording-draft"
+    folder.mkdir(exist_ok=True)
+    monkeypatch.setenv("QA_CAPTURE_TEST_HEADLESS", "1")
+    capture(folder, url, channel, before)
+    draft = json.loads((folder / "draft.json").read_text(encoding="utf-8"))
+    assert not draft["steps"]
+    assert "шаг 2" in draft["error"] and "(1 с)" in draft["error"] and "Ожидания" in draft["error"]
+
+
 @pytest.mark.parametrize("start_at_login", [True, False])
 def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch, tmp_path, start_at_login):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -598,6 +622,9 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
                 state = self.path.split("=")[1]
                 html = (f'<form method="post" action="/login/{state}"><input name="username">'
                         '<input type="password" name="password"><button>Sign in</button></form>')
+                if start_at_login and state in {"session-4", "session-5"}:
+                    # The login app mounts its form after DOMContentLoaded, beyond the old 5 s limit.
+                    html = f'<script>setTimeout(() => document.body.innerHTML = {json.dumps(html)}, 6100)</script><body></body>'
             elif self.path.startswith("/relay"):
                 html = f'<script>setTimeout(()=>location.replace("{stand}/callback?code={sessions[-1]}"),150)</script>'
             elif self.path.startswith("/callback"):
@@ -1369,6 +1396,9 @@ def test_test_properties_code_and_browser_settings(server):
             page.get_by_role("link",name="Настройки",exact=True).click()
             expect(page.get_by_role("heading",name="Playwright")).to_be_visible()
             prefs=client.get("/api/settings/browsers").json()
+            wait=page.get_by_label("Ожидание шага предусловия, с",exact=True)
+            expect(wait).to_have_value("30")
+            wait.fill("45")
             available={item["id"] for item in prefs["options"] if item["installed"]}
             if "firefox" not in available:
                 pytest.skip("This test needs installed Playwright Firefox")
@@ -1383,6 +1413,8 @@ def test_test_properties_code_and_browser_settings(server):
             expect(toggle).to_be_checked()
             page.get_by_role("button",name="Сохранить",exact=True).click()
             expect(page.get_by_text("Настройки браузеров сохранены.")).to_be_visible()
+            page.reload()
+            expect(wait).to_have_value("45")
             run=client.post("/api/runs",json={"tests":[scenario["id"]]}).json()
             assert run["browser"]=="Firefox (Playwright)" and run["headless"]
             assert "video" not in run["tests"][0] and "screenshot" not in run["tests"][0]
