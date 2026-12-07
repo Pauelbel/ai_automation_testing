@@ -179,7 +179,7 @@ function paintProjects(){
   }
 }
 async function activateProject(id){
-  q('ai-connection').reset();q('ai-provider').disabled=true;
+  cancelDiscovery();q('ai-connection').reset();q('ai-provider').disabled=true;
   project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
@@ -241,7 +241,7 @@ function paintTabs(){
   if(!item)return;
   if(target==='runs') work(loadRuns)();
   if(target==='ollama') work(loadConnection)();
-  else q('ai-key').value='';
+  else {cancelDiscovery();q('ai-key').value='';}
   if(target==='prompts') work(loadPrompts)();
   if(target==='browsers') work(loadBrowserSettings)();
 }
@@ -559,7 +559,7 @@ function addLocatorField(grid,step,i){
   input.setAttribute('aria-describedby',hint.id);
   line.append(label('Локатор',input),button('Подобрать локатор',()=>{
     if(!input.reportValidity())return;
-    openSuggestion({step_index:i,title:step.title,url:stepUrl(steps,i,q('case-url').value.trim()),locator:l,fromEditor:true});
+    openSuggestion({step_index:i,title:step.title,url:stepUrl(steps,i,q('case-url').value.trim()),locator:l});
   },'subtle step-suggest'));
   info.append(hint,mode);
   block.append(line,info);
@@ -1402,7 +1402,6 @@ function paintRuns(){
         video.src=artifact('/api/runs/'+run.id+'/video/'+t.video);detail.append(video);
       }
       if(t.screenshot&&!detail.querySelector('.capture'))detail.append(screenshotImage(run.id,t.screenshot));
-      if(t.repair)detail.append(button('Подобрать локатор с ИИ',()=>openSuggestion(t.repair,t.error)));
       panel.append(detail);
     }
   }
@@ -1420,23 +1419,14 @@ function sameLocator(a,b){
   return ['by','value','exact','name','has_text'].every(key=>(a[key]??null)===(b[key]??null))
     &&sameLocator(a.within,b.within)&&sameLocator(a.has,b.has);
 }
-function openSuggestion(target, explanation=''){
-  if(!target.fromEditor){
-    const current=cases.find(x=>x.id===target.case_id);
-    const step=current?.steps?.[target.step_index];
-    if(!step||step.title!==target.title||current.url!==target.url||!sameLocator(step.locator,target.locator)){
-      throw Error('Этот шаг уже изменён. Открой актуальный сценарий и подбери локатор там.');
-    }
-    target={...target,caseUrl:target.url,url:stepUrl(current.steps,target.step_index,target.url)};
-  }
+function openSuggestion(target){
   locatorOrigin=document.activeElement;locatorGeneration++;
   repairTarget=structuredClone(target);candidate=null;
   q('locator-step').textContent='Шаг '+(target.step_index+1)+': '+target.title;
-  q('intent').value=(explanation?target.title+': '+explanation:target.title).slice(0,700);
+  q('intent').value=target.title.slice(0,700);
   q('locator-review').hidden=q('locator-error').hidden=q('locator-progress').hidden=q('locator-settings').hidden=true;
   q('request-suggestion').disabled=false;
   q('review-suggestion').hidden=true;
-  q('review-suggestion').textContent=target.fromEditor?'Подставить в шаг':'Открыть в редакторе';
   locatorDialog.showModal();q('intent').focus();
 }
 q('locator-close').addEventListener('click',()=>locatorDialog.close());
@@ -1452,32 +1442,18 @@ function showLocatorError(error){
   q('locator-error').textContent=error.message||'Не удалось подобрать локатор.';
   if(/модел|ключ|API/i.test(error.message||''))q('locator-settings').hidden=false;
 }
-q('review-suggestion').addEventListener('click',async()=>{
+q('review-suggestion').addEventListener('click',()=>{
   if(!candidate||!repairTarget)return;
-  const target=repairTarget, replacement=structuredClone(candidate);
-  const review=q('review-suggestion');review.disabled=true;
-  try {
-    if(target.fromEditor){
-      const step=steps[target.step_index];
-      if(!step||!sameLocator(step.locator,target.locator))throw Error('Шаг изменился. Подбери локатор ещё раз.');
-    }else{
-      await loadCases();
-      if(repairTarget!==target)return;
-      const saved=cases.find(x=>x.id===target.case_id);
-      const old=saved?.steps?.[target.step_index];
-      if(!old||old.title!==target.title||saved.url!==target.caseUrl||
-         stepUrl(saved.steps,target.step_index,saved.url)!==target.url||
-         !sameLocator(old.locator,target.locator)){
-        throw Error('Шаг изменился после прогона. Открой актуальный сценарий и подбери локатор там.');
-      }
-      location.hash='tests';paintTabs();edit(saved);
-    }
-    steps[target.step_index].locator=replacement;
-    locatorDialog.close();paintSteps(target.step_index);
-    q('step-list').children[target.step_index]?.querySelector('.step-suggest')?.focus({preventScroll:true});
-    notice('Локатор подставлен в редактор. Чтобы применить его, сохрани тест.');
-  }catch(error){if(repairTarget===target)showLocatorError(error);}
-  finally{review.disabled=false;}
+  const {step_index:index,locator}=repairTarget;
+  const step=steps[index];
+  if(!step||!sameLocator(step.locator,locator)){
+    showLocatorError(Error('Шаг изменился. Подбери локатор ещё раз.'));
+    return;
+  }
+  step.locator=structuredClone(candidate);
+  locatorDialog.close();paintSteps(index);
+  q('step-list').children[index]?.querySelector('.step-suggest')?.focus({preventScroll:true});
+  notice('Локатор подставлен в редактор. Чтобы применить его, сохрани тест.');
 });
 function promptEditor(item){
   const form=el('form',null,'prompt-editor');
@@ -1525,10 +1501,76 @@ async function loadPrompts(){
   const items=await api('/api/settings/prompts');
   list.replaceChildren(...items.map(promptEditor));
 }
+let discoveryRevision=0, discoveryTimer=null, discoveryTask=null;
+const modelChoice=q('ai-model-choice'), manualModel=q('ai-model'), modelState=q('ai-model-state');
+function cancelDiscovery(){
+  clearTimeout(discoveryTimer);discoveryTimer=null;discoveryTask=null;discoveryRevision++;
+}
+function endpointFields(){
+  return {base_url:q('ai-url').value.trim(),api_key:q('ai-key').value.trim()||null,clear_key:q('ai-clear').checked};
+}
+function showManualModel(show){
+  q('ai-manual-row').hidden=!show;manualModel.disabled=!show;manualModel.required=show;
+}
+function showModelList(models,selected,message){
+  modelChoice.replaceChildren(...models.map(name=>option(name,name)));
+  modelChoice.append(option('','Ввести вручную'));
+  modelChoice.disabled=!models.length;
+  modelChoice.value=selected||'';
+  showManualModel(!modelChoice.value);
+  modelState.textContent=message;
+}
+function discoverModels(delay=0){
+  cancelDiscovery();
+  const revision=discoveryRevision;
+  const ready=q('ai-url').value.trim() && q('ai-url').validity.valid;
+  q('ai-refresh').disabled=!ready;
+  modelChoice.disabled=true;
+  modelChoice.replaceChildren(option('',ready?'Загружаем модели…':'Укажи адрес API'));
+  showManualModel(false);
+  modelState.textContent='';
+  if(!ready)return;
+  const load=async()=>{
+    const previous=manualModel.value.trim();
+    try{
+      const data=await api('/api/settings/ai/models','POST',endpointFields());
+      if(revision!==discoveryRevision)return;
+      const selected=previous||data.selected;
+      if(previous&&!data.models.includes(previous)){
+        showModelList(data.models,null,'Этой модели нет в списке. Проверь идентификатор или выбери другую.');
+        return;
+      }
+      showModelList(data.models,selected,!data.models.length?'Список пуст. Можно указать модель вручную.':
+        !selected?'Выбери модель для чата или введи её идентификатор.':
+        previous?'Можно выбрать другую модель из списка.':'Модель выбрана автоматически. Можно выбрать другую.');
+    }catch(error){
+      if(revision!==discoveryRevision||error.name==='AbortError')return;
+      showModelList([],null,error.message+' Можно указать модель вручную.');
+    }
+  };
+  const start=()=>{discoveryTimer=null;discoveryTask=load();};
+  if(delay)discoveryTimer=setTimeout(start,delay);
+  else start();
+}
+modelChoice.addEventListener('change',()=>{
+  manualModel.value=modelChoice.value;
+  showManualModel(!modelChoice.value);
+  modelState.textContent='';
+  if(!modelChoice.value)manualModel.focus();
+});
+q('ai-refresh').addEventListener('click',()=>discoverModels());
+q('ai-url').addEventListener('input',()=>{
+  // A key typed for one endpoint must never follow an edited address.
+  q('ai-key').value='';manualModel.value='';
+  q('ai-key').placeholder='Если требуется провайдером';
+  discoverModels(600);
+});
+q('ai-key').addEventListener('input',()=>discoverModels(550));
 function showProvider(){
   const local=q('ai-provider').value==='ollama';
   q('ollama-fields').hidden=!local;q('ai-connection').hidden=local;
-  if(local){q('ai-key').value='';work(loadModels)();}
+  if(local){cancelDiscovery();q('ai-key').value='';work(loadModels)();}
+  else discoverModels();
 }
 function paintConnection(data){
   q('ai-provider').disabled=false;q('ai-provider').value=data.provider;
@@ -1536,13 +1578,14 @@ function paintConnection(data){
     (data.model?'Активная модель — '+data.model+'.':'Модель не выбрана.')+
     (data.needs_key?' Введи ключ повторно или выбери «Удалить ключ».':'');
   q('ai-url').value=data.base_url;
-  q('ai-model').value=data.base_url?data.model:'';
+  manualModel.value=data.base_url?data.model:'';
   q('ai-key').value='';q('ai-key').disabled=false;
   q('ai-key').placeholder=data.has_key?'Ключ задан. Оставь пустым, чтобы сохранить его.':'Если требуется провайдером';
   q('ai-clear').checked=false;q('ai-clear-row').hidden=!data.has_key&&!data.needs_key;
   showProvider();
 }
 async function loadConnection(){
+  cancelDiscovery();
   q('ai-provider').disabled=true;q('ai-state').textContent='';
   q('ollama-fields').hidden=q('ai-connection').hidden=true;
   try{paintConnection(await api('/api/settings/ai'));}
@@ -1555,16 +1598,24 @@ async function loadConnection(){
 q('ai-provider').addEventListener('change',showProvider);
 q('ai-clear').addEventListener('change',()=>{
   q('ai-key').disabled=q('ai-clear').checked;q('ai-key').value='';
+  discoverModels();
 });
 q('ai-connection').addEventListener('submit',work(async()=>{
-  const base_url=q('ai-url').value.trim(), model=q('ai-model').value.trim();
-  const api_key=q('ai-key').value.trim()||null, clear_key=q('ai-clear').checked;
-  const url=new URL(base_url);
+  if(discoveryTimer)discoverModels();
+  const revision=discoveryRevision;
+  await discoveryTask;
+  if(revision!==discoveryRevision)return;
+  const model=modelChoice.value||manualModel.value.trim();
+  if(!model){manualModel.focus();manualModel.reportValidity();return;}
+  const fields=endpointFields();
+  const url=new URL(fields.base_url);
   if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)
     throw Error('Укажи адрес API без логина, пароля и параметров.');
   if(url.protocol==='http:'&&!['localhost','127.0.0.1','[::1]','host.docker.internal'].includes(url.hostname))
     throw Error('Для удалённого API нужен HTTPS.');
-  paintConnection(await api('/api/settings/ai','PUT',{base_url,model,api_key,clear_key}));
+  const saved=await api('/api/settings/ai','PUT',{...fields,model});
+  if(revision!==discoveryRevision)return;
+  paintConnection(saved);
   notice('Подключение сохранено для текущего проекта.');
 }));
 async function loadModels(){

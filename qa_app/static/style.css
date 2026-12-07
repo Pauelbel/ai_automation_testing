@@ -113,6 +113,8 @@ a { color: inherit }
 #project-config :is(input,select) { min-width: 0 }
 #ai-connection input:not([type=checkbox]), #ai-connection label { min-width: 0 }
 #ai-connection small { display: block; margin: 6px 0 12px }
+.api-model-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
+.api-model-row select { flex: 1 1 180px; min-width: 0 }
 #ai-state { overflow-wrap: anywhere }
 .model .row select { min-width: min(250px,100%) }
 .browser-toggles { margin-top: 12px }

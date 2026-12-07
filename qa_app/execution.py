@@ -281,7 +281,6 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                             if failed_after:
                                 failure_screenshot(fixture["steps"])
                                 if not failure:
-                                    failed_phase = "postcondition"
                                     failure = failed_after
                     finally:
                         context.close()
@@ -299,15 +298,9 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 summary = {"case_id": key, "name": case.name, "status": result["status"],
                            "steps": steps, "preconditions": before_rows, "postconditions":after_rows, "tags":case.tags}
                 if failure:
-                    step, description = failure
+                    _, description = failure
                     result["statusDetails"] = {"message": description}
                     summary["error"] = description
-                    if step and step.locator:
-                        source = before if failed_phase == "precondition" else after if failed_phase == "postcondition" else case
-                        step_index = next(i for i, current in enumerate(source.steps) if current is step)
-                        summary["repair"] = {"phase":failed_phase, "title":step.title, "step_index":step_index,
-                                             "case_id":case.precondition if failed_phase == "precondition" else case.postcondition if failed_phase == "postcondition" else key,
-                                             "url":source.url, "locator":step.locator.model_dump()}
                 if screenshots:
                     summary["screenshot"] = screenshots[0]
                 for attachment in attachments:

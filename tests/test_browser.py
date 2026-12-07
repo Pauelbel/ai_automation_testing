@@ -142,26 +142,16 @@ def test_full_browser_workflow(server):
                 assert downloaded.value.suggested_filename.endswith(".html")
                 content = Path(downloaded.value.path()).read_text(encoding="utf-8")
                 assert len(content) > 10000 and "https://www.googletagmanager.com/gtag/js" not in content
-                page.route("**/api/ollama/suggest", lambda route: route.fulfill(json={
-                    "candidate":{"by":"role","value":"button","name":"Включить проверку","exact":True},
-                    "verification":{"matches":1,"visible":True},
-                }))
-                page.get_by_role("button",name="Подобрать локатор с ИИ").click()
-                page.get_by_role("button",name="Предложить локатор").click()
-                page.get_by_role("button",name="Открыть в редакторе").click()
-                expect(page.get_by_role("textbox", name="Локатор", exact=True)).to_have_value('role=button[name="Включить проверку"]')
+                expect(page.get_by_role("button",name="Подобрать локатор",exact=False)).to_have_count(0)
                 old_case = next(x for x in client.get("/api/cases").json() if x["name"]==broken["name"])
                 assert old_case["steps"][0]["locator"]["name"] == "Такой кнопки нет"
-                page.get_by_role("button",name="Сохранить тест").click()
-                expect(page.get_by_text("Тест сохранён.")).to_be_visible()
-                updated = next(x for x in client.get("/api/cases").json() if x["name"]==broken["name"])
-                assert updated["steps"][0]["locator"]["name"] == "Включить проверку"
             finally:
                 browser.close()
 
         first = client.get("/api/runs").json()[0]
         assert [x["status"] for x in first["tests"]].count("passed") == 1
         assert [x["status"] for x in first["tests"]].count("failed") == 1
+        assert all("repair" not in x for x in first["tests"])
         base_res = client.post("/api/runs",json={"tests":[next(x["case_id"] for x in first["tests"] if x["status"]=="passed")]})
         base_res.raise_for_status()
         second = base_res.json()
@@ -1470,9 +1460,21 @@ def test_compatible_model_settings_are_project_specific(server):
             provider=page.get_by_label("Провайдер")
             provider.select_option("openai")
             page.get_by_label("Базовый URL").fill("http://localhost:1234/v1")
-            page.get_by_label("Идентификатор модели").fill("local/chat")
+            def discover(route):
+                data=route.request.post_data_json
+                if "other" in data["base_url"]:
+                    assert not data["api_key"]
+                    return route.fulfill(status=503,json={"detail":"Список недоступен."})
+                selected="local/chat" if data["api_key"]=="ui-test-key" else "other/chat"
+                route.fulfill(json={"models":["other/chat","local/chat"],"selected":selected})
+            page.route("**/api/settings/ai/models",discover)
             key=page.locator("#ai-key")
             key.fill("ui-test-key")
+            choices=page.locator("#ai-model-choice")
+            expect(choices).to_have_value("local/chat")
+            choices.select_option("other/chat")
+            expect(choices).to_have_value("other/chat")
+            choices.select_option("local/chat")
             page.get_by_role("button",name="Сохранить подключение").click()
             expect(page.locator("#ai-state")).to_contain_text("local/chat")
             expect(key).to_have_value("")
@@ -1480,6 +1482,15 @@ def test_compatible_model_settings_are_project_specific(server):
             expect(provider).to_have_value("openai")
             expect(key).to_have_value("")
             expect(page.get_by_label("Удалить ключ")).to_be_visible()
+            expect(choices).to_have_value("local/chat")
+            key.fill("temporary-test")
+            page.get_by_label("Базовый URL").fill("https://other.example/v1")
+            expect(key).to_have_value("")
+            expect(page.get_by_label("Идентификатор модели")).to_be_visible()
+            expect(page.locator("#ai-model-state")).to_contain_text("Список недоступен")
+            page.get_by_label("Идентификатор модели").fill("manual/chat")
+            page.get_by_role("button",name="Сохранить подключение").click()
+            expect(page.locator("#ai-state")).to_contain_text("manual/chat")
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.get_by_role("button",name="Другой стенд",exact=True).click()
             page.goto(base+"/#ollama")

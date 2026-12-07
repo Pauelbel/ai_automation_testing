@@ -45,6 +45,45 @@ def test_invalid_endpoint(client,url):
     assert client.put(SETTINGS,json={**CONFIG,"base_url":url,"api_key":"example"}).status_code==422
 
 
+def test_discovery_is_read_only_and_keeps_keys_on_their_endpoint(client):
+    path = SETTINGS + "/models"
+    client.put(SETTINGS,json={**CONFIG,"api_key":"saved-key"}).raise_for_status()
+    other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
+    original = client.get(SETTINGS).json()
+    calls = []
+    def serve(request):
+        assert request.method == "GET" and request.url.path == "/v1/models"
+        calls.append((request.url.host, request.headers.get("Authorization")))
+        return httpx.Response(200,json={"data":[{"id":"embedding-small"},{"id":"first/chat"},
+            {"id":"first/chat"},None,{"id":"bad id"},{"id":CONFIG["model"]}]})
+    real=httpx.Client
+    with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(serve),**kw)):
+        params = {"base_url":CONFIG["base_url"]}
+        result=client.post(path,json=params).json()
+        assert result == {"models":["embedding-small","first/chat","test/chat"],"selected":"test/chat"}
+        assert client.post(path,json=params,headers=other).json()["selected"]=="first/chat"
+        client.post(path,json={**params,"clear_key":True}).raise_for_status()
+        client.post(path,json={"base_url":"https://another.example"}).raise_for_status()
+        client.post(path,json={**params,"api_key":"temporary-key"}).raise_for_status()
+        assert client.post(path,json={"base_url":"http://untrusted.example"}).status_code==422
+    assert calls == [("models.example","Bearer saved-key"),("models.example",None),("models.example",None),
+                     ("another.example",None),("models.example","Bearer temporary-key")]
+    assert client.get(SETTINGS).json()==original
+
+
+@pytest.mark.parametrize("status",[200,302,401,404,429,503])
+def test_discovery_does_not_forward_credentials_or_echo_errors(client,status):
+    calls=[]
+    def serve(request):
+        calls.append(request.url.host)
+        return httpx.Response(status,headers={"Location":"https://other.example/v1"},text="example-private-token")
+    real=httpx.Client
+    with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(serve),**kw)):
+        response=client.post(SETTINGS+"/models",json={"base_url":CONFIG["base_url"],"api_key":"example-private-token"})
+    assert calls==["models.example"]
+    assert response.status_code==503 and "example-private-token" not in response.text
+
+
 def test_chat_completions_for_repair_and_recording(client):
     client.put(SETTINGS,json={**CONFIG,"api_key":"test-key"}).raise_for_status()
     def serve(request):
