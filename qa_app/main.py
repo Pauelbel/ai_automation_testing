@@ -17,7 +17,7 @@ from . import ollama
 from .passwords import PasswordError
 from .recording import parse_recording
 from .schema import CodeEdit
-from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models
+from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models, probe_model
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, ProjectConfig, PromptEdit, WaitSettings
 from .browsers import BROWSERS, inventory
@@ -467,6 +467,14 @@ def create_app(data_dir=None, channel=None):
     def list_provider_models(payload:APIEndpoint, store=Depends(get_store)):
         try:
             return discover_models(connections.preview(store, payload))
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from None
+
+    @app.post("/api/settings/ai/probe")
+    def check_provider_model(payload:APISettings, store=Depends(get_store)):
+        try:
+            probe_model(connections.preview(store, payload), payload.model)
+            return {"ok":True}
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
 

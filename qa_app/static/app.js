@@ -1502,66 +1502,76 @@ async function loadPrompts(){
   list.replaceChildren(...items.map(promptEditor));
 }
 let discoveryRevision=0, discoveryTimer=null, discoveryTask=null;
-const modelChoice=q('ai-model-choice'), manualModel=q('ai-model'), modelState=q('ai-model-state');
+const modelInput=q('ai-model'), modelState=q('ai-model-state'), modelList=q('ai-models');
 function cancelDiscovery(){
   clearTimeout(discoveryTimer);discoveryTimer=null;discoveryTask=null;discoveryRevision++;
+  q('ai-refresh').textContent='Найти модели';
+  q('ai-refresh').disabled=!q('ai-url').value.trim();
+  q('ai-probe').disabled=!modelInput.value.trim()||q('ai-refresh').disabled;
+  modelState.textContent='';
 }
 function endpointFields(){
-  return {base_url:q('ai-url').value.trim(),api_key:q('ai-key').value.trim()||null,clear_key:q('ai-clear').checked};
-}
-function showManualModel(show){
-  q('ai-manual-row').hidden=!show;manualModel.disabled=!show;manualModel.required=show;
-}
-function showModelList(models,selected,message){
-  modelChoice.replaceChildren(...models.map(name=>option(name,name)));
-  modelChoice.append(option('','Ввести вручную'));
-  modelChoice.disabled=!models.length;
-  modelChoice.value=selected||'';
-  showManualModel(!modelChoice.value);
-  modelState.textContent=message;
+  const base_url=q('ai-url').value.trim();
+  let url;
+  try{url=new URL(base_url);}catch{throw Error('Укажи полный адрес API с http:// или https://.');}
+  if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)
+    throw Error('Укажи адрес API без логина, пароля и параметров.');
+  if(url.protocol==='http:'&&!['localhost','127.0.0.1','[::1]','host.docker.internal'].includes(url.hostname))
+    throw Error('Для удалённого API нужен HTTPS.');
+  return {base_url,api_key:q('ai-key').value.trim()||null,clear_key:q('ai-clear').checked};
 }
 function discoverModels(delay=0){
   cancelDiscovery();
+  modelList.replaceChildren();
+  if(!q('ai-url').value.trim())return;
   const revision=discoveryRevision;
-  const ready=q('ai-url').value.trim() && q('ai-url').validity.valid;
-  q('ai-refresh').disabled=!ready;
-  modelChoice.disabled=true;
-  modelChoice.replaceChildren(option('',ready?'Загружаем модели…':'Укажи адрес API'));
-  showManualModel(false);
-  modelState.textContent='';
-  if(!ready)return;
   const load=async()=>{
-    const previous=manualModel.value.trim();
+    const button=q('ai-refresh');
+    button.disabled=true;button.textContent='Поиск…';
+    modelState.textContent='Получаю список моделей…';
     try{
       const data=await api('/api/settings/ai/models','POST',endpointFields());
       if(revision!==discoveryRevision)return;
-      const selected=previous||data.selected;
-      if(previous&&!data.models.includes(previous)){
-        showModelList(data.models,null,'Этой модели нет в списке. Проверь идентификатор или выбери другую.');
-        return;
-      }
-      showModelList(data.models,selected,!data.models.length?'Список пуст. Можно указать модель вручную.':
-        !selected?'Выбери модель для чата или введи её идентификатор.':
-        previous?'Можно выбрать другую модель из списка.':'Модель выбрана автоматически. Можно выбрать другую.');
+      modelList.replaceChildren(...data.models.map(name=>option(name,name)));
+      if(!modelInput.value.trim())modelInput.value=data.selected||data.models[0]||'';
+      modelState.textContent=!data.models.length?'Список пуст. Введи имя модели вручную.':
+        !data.models.includes(modelInput.value)?'Введённого имени нет в списке. Можно проверить модель напрямую.':
+        'Найдено моделей: '+data.models.length+'. Можно выбрать другую или ввести имя вручную.';
     }catch(error){
-      if(revision!==discoveryRevision||error.name==='AbortError')return;
-      showModelList([],null,error.message+' Можно указать модель вручную.');
+      if(revision===discoveryRevision&&error.name!=='AbortError')
+        modelState.textContent=error.message+' Можно указать имя модели вручную.';
+    }finally{
+      if(revision===discoveryRevision){
+        button.disabled=false;button.textContent='Найти модели';
+        q('ai-probe').disabled=!modelInput.value.trim();
+      }
     }
   };
   const start=()=>{discoveryTimer=null;discoveryTask=load();};
   if(delay)discoveryTimer=setTimeout(start,delay);
   else start();
 }
-modelChoice.addEventListener('change',()=>{
-  manualModel.value=modelChoice.value;
-  showManualModel(!modelChoice.value);
-  modelState.textContent='';
-  if(!modelChoice.value)manualModel.focus();
-});
+modelInput.addEventListener('input',cancelDiscovery);
 q('ai-refresh').addEventListener('click',()=>discoverModels());
+q('ai-probe').addEventListener('click',async()=>{
+  cancelDiscovery();
+  const revision=discoveryRevision;
+  q('ai-probe').disabled=true;
+  modelState.textContent='Проверяю ответ модели…';
+  try{
+    await api('/api/settings/ai/probe','POST',{...endpointFields(),model:modelInput.value.trim()});
+    if(revision===discoveryRevision)modelState.textContent='Модель ответила. Подключение работает.';
+  }catch(error){
+    if(revision===discoveryRevision&&error.name!=='AbortError')modelState.textContent=error.message;
+  }finally{
+    if(revision===discoveryRevision)q('ai-probe').disabled=false;
+  }
+});
 q('ai-url').addEventListener('input',()=>{
   // A key typed for one endpoint must never follow an edited address.
-  q('ai-key').value='';manualModel.value='';
+  q('ai-key').value='';modelInput.value='';
+  q('ai-clear').checked=false;q('ai-key').disabled=false;
+  q('ai-clear-row').hidden=true;
   q('ai-key').placeholder='Если требуется провайдером';
   discoverModels(600);
 });
@@ -1578,7 +1588,7 @@ function paintConnection(data){
     (data.model?'Активная модель — '+data.model+'.':'Модель не выбрана.')+
     (data.needs_key?' Введи ключ повторно или выбери «Удалить ключ».':'');
   q('ai-url').value=data.base_url;
-  manualModel.value=data.base_url?data.model:'';
+  modelInput.value=data.base_url?data.model:'';
   q('ai-key').value='';q('ai-key').disabled=false;
   q('ai-key').placeholder=data.has_key?'Ключ задан. Оставь пустым, чтобы сохранить его.':'Если требуется провайдером';
   q('ai-clear').checked=false;q('ai-clear-row').hidden=!data.has_key&&!data.needs_key;
@@ -1601,19 +1611,13 @@ q('ai-clear').addEventListener('change',()=>{
   discoverModels();
 });
 q('ai-connection').addEventListener('submit',work(async()=>{
-  if(discoveryTimer)discoverModels();
+  if(!modelInput.value.trim()&&discoveryTimer)discoverModels();
   const revision=discoveryRevision;
-  await discoveryTask;
+  if(!modelInput.value.trim())await discoveryTask;
   if(revision!==discoveryRevision)return;
-  const model=modelChoice.value||manualModel.value.trim();
-  if(!model){manualModel.focus();manualModel.reportValidity();return;}
-  const fields=endpointFields();
-  const url=new URL(fields.base_url);
-  if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)
-    throw Error('Укажи адрес API без логина, пароля и параметров.');
-  if(url.protocol==='http:'&&!['localhost','127.0.0.1','[::1]','host.docker.internal'].includes(url.hostname))
-    throw Error('Для удалённого API нужен HTTPS.');
-  const saved=await api('/api/settings/ai','PUT',{...fields,model});
+  const model=modelInput.value.trim();
+  if(!model){modelInput.focus();modelState.textContent='Введи имя модели или нажми «Найти модели».';return;}
+  const saved=await api('/api/settings/ai','PUT',{...endpointFields(),model});
   if(revision!==discoveryRevision)return;
   paintConnection(saved);
   notice('Подключение сохранено для текущего проекта.');

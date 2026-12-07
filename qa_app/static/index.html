@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=54">
-<script defer src="/static/app.js?v=59"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=55">
+<script defer src="/static/app.js?v=60"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -158,20 +158,23 @@
       <p id="model-state" role="status"></p>
       </div>
       <form id="ai-connection" hidden autocomplete="off">
-        <div class="grid-fields">
-          <label>Базовый URL<input id="ai-url" type="url" required maxlength="500" placeholder="https://api.openai.com/v1" spellcheck="false"></label>
-          <label>Ключ API (необязательно)<input id="ai-key" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="ai-key-help"></label>
-        </div>
-        <label class="inline" id="ai-clear-row" hidden><input type="checkbox" id="ai-clear">Удалить ключ</label>
-        <small id="ai-key-help">Ключ хранится в памяти до перезапуска сервера. При смене адреса введи его заново.</small>
-        <label for="ai-model-choice">Модель</label>
+        <label for="ai-url">Базовый URL</label>
         <div class="api-model-row">
-          <select id="ai-model-choice" aria-describedby="ai-model-state" disabled></select>
-          <button id="ai-refresh" type="button" class="subtle">Обновить список</button>
+          <input id="ai-url" type="url" required maxlength="1024" placeholder="https://example.com/v1" spellcheck="false" aria-describedby="ai-url-help">
+          <button id="ai-refresh" type="button" class="subtle">Найти модели</button>
+        </div>
+        <small id="ai-url-help">Можно вставить полный адрес с окончанием /v1/chat/completions.</small>
+        <label>Ключ API (необязательно)<input id="ai-key" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="ai-key-help"></label>
+        <label class="inline" id="ai-clear-row" hidden><input type="checkbox" id="ai-clear">Удалить ключ</label>
+        <small id="ai-key-help">Введи ключ без Bearer. При смене адреса или перезапуске сервера введи его заново.</small>
+        <label for="ai-model">Имя модели</label>
+        <div class="api-model-row">
+          <input id="ai-model" list="ai-models" maxlength="200" placeholder="Выбери из списка или введи вручную" spellcheck="false" aria-describedby="ai-model-state">
+          <datalist id="ai-models"></datalist>
+          <button id="ai-probe" type="button" class="subtle" disabled>Проверить модель</button>
         </div>
         <small id="ai-model-state" role="status"></small>
-        <label id="ai-manual-row" hidden>Идентификатор модели<input id="ai-model" maxlength="180" placeholder="Имя модели у провайдера" spellcheck="false"></label>
-        <p>При подборе локатора модель получит данные шага или фрагмент страницы. Используй доверенный сервер и тестовые данные.</p>
+        <p>Проверка отправит короткую тестовую фразу. При подборе локатора модель получит данные шага или фрагмент страницы.</p>
         <button type="submit">Сохранить подключение</button>
       </form>
     </section>

@@ -55,12 +55,12 @@ def test_discovery_is_read_only_and_keeps_keys_on_their_endpoint(client):
         assert request.method == "GET" and request.url.path == "/v1/models"
         calls.append((request.url.host, request.headers.get("Authorization")))
         return httpx.Response(200,json={"data":[{"id":"embedding-small"},{"id":"first/chat"},
-            {"id":"first/chat"},None,{"id":"bad id"},{"id":CONFIG["model"]}]})
+            {"id":"first/chat"},None,{"id":"Chat local 7B"},{"id":"bad\nid"},{"id":CONFIG["model"]}]})
     real=httpx.Client
     with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(serve),**kw)):
         params = {"base_url":CONFIG["base_url"]}
         result=client.post(path,json=params).json()
-        assert result == {"models":["embedding-small","first/chat","test/chat"],"selected":"test/chat"}
+        assert result == {"models":["embedding-small","first/chat","Chat local 7B","test/chat"],"selected":"test/chat"}
         assert client.post(path,json=params,headers=other).json()["selected"]=="first/chat"
         client.post(path,json={**params,"clear_key":True}).raise_for_status()
         client.post(path,json={"base_url":"https://another.example"}).raise_for_status()
@@ -69,6 +69,48 @@ def test_discovery_is_read_only_and_keeps_keys_on_their_endpoint(client):
     assert calls == [("models.example","Bearer saved-key"),("models.example",None),("models.example",None),
                      ("another.example",None),("models.example","Bearer temporary-key")]
     assert client.get(SETTINGS).json()==original
+
+
+def test_local_discovery_and_probe_use_same_base_and_never_save_implicitly(client):
+    params={"base_url":"http://localhost:1234/gateway/v1/chat/completions/","api_key":"demo-key"}
+    name="Local Chat " + "x"*185
+    calls=[]
+    def serve(request):
+        assert request.headers["Authorization"]=="Bearer demo-key"
+        assert request.extensions["timeout"]["read"]==30
+        assert str(request.url).startswith("http://127.0.0.1:1234/gateway/v1/")
+        calls.append(request.url.path)
+        if request.method=="GET":
+            return httpx.Response(200,json={"data":[{"id":name},{"id":name},{"id":"\u202eunsafe"},{"id":"   "}]})
+        data=json.loads(request.content)
+        assert data["model"]==name and not data["stream"] and "response_format" not in data
+        assert len(data["messages"])==1 and "demo-key" not in str(data)
+        if data["max_tokens"]==256:
+            return httpx.Response(200,json={"choices":[{"finish_reason":"length","message":{"content":""}}]})
+        assert data["max_tokens"]==1024
+        return httpx.Response(200,json={"choices":[{"message":{"content":"готово"}}]})
+    real=httpx.Client
+    with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(serve),**kw)):
+        assert client.post(SETTINGS+"/models",json=params).json()=={"models":[name],"selected":name}
+        assert client.post(SETTINGS+"/probe",json={**params,"model":name}).json()=={"ok":True}
+        assert client.get(SETTINGS).json()["provider"]=="ollama"
+        assert client.put(SETTINGS,json={**params,"model":name}).json()["model"]==name
+        assert client.post(SETTINGS+"/probe",json={"base_url":params["base_url"],"model":name}).json()=={"ok":True}
+    assert calls==["/gateway/v1/models"]+["/gateway/v1/chat/completions"]*4
+    for bad in (" ", "bad\nname", "\u202efoo", "x"*201):
+        assert client.put(SETTINGS,json={**params,"model":bad}).status_code==422
+
+
+@pytest.mark.parametrize("status",[200,307,401,404,429,503])
+def test_probe_errors_do_not_expose_key_or_server_body(client,status):
+    def serve(request):
+        assert request.url.host=="models.example"
+        return httpx.Response(status,headers={"Location":"https://other.example/v1"},text="private-response")
+    real=httpx.Client
+    with patch("qa_app.ai_provider.httpx.Client",side_effect=lambda **kw:real(transport=httpx.MockTransport(serve),**kw)):
+        response=client.post(SETTINGS+"/probe",json={**CONFIG,"api_key":"test-secret"})
+    assert response.status_code==503
+    assert "test-secret" not in response.text and "private-response" not in response.text
 
 
 @pytest.mark.parametrize("status",[200,302,401,404,429,503])

@@ -1,6 +1,8 @@
 """Project connections. API keys stay in memory and never enter project files."""
 import json
 import re
+import ssl
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from threading import RLock
 from urllib.parse import urlsplit
@@ -13,13 +15,14 @@ from .schema import Strict
 
 
 class APIEndpoint(Strict):
-    base_url: str = Field(min_length=8, max_length=500)
+    base_url: str = Field(min_length=8, max_length=1024)
     api_key: SecretStr | None = Field(default=None, max_length=4096)
     clear_key: bool = False
 
     @field_validator("base_url")
     @classmethod
     def normalize_url(cls, value):
+        value = value.strip()
         parts = urlsplit(value)
         if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
                 or parts.port == 0 or any(c in value for c in "\\?#") or any(c.isspace() for c in value)):
@@ -38,8 +41,20 @@ class APIEndpoint(Strict):
         return self
 
 
+def valid_model_id(value):
+    return (isinstance(value, str) and bool(value.strip()) and len(value) <= 200
+            and value.isprintable() and len(value.encode("utf-16-le")) <= 400)
+
+
 class APISettings(APIEndpoint):
-    model: str = Field(min_length=1, max_length=180, pattern=r"^\S+$")
+    model: str = Field(min_length=1, max_length=200)
+
+    @field_validator("model")
+    @classmethod
+    def check_model(cls, value):
+        if not valid_model_id(value):
+            raise ValueError("Некорректное имя модели.")
+        return value
 
 
 @dataclass(frozen=True)
@@ -95,29 +110,57 @@ class ProjectConnections:
             self.keys.pop(store, None)
 
 
-def discover_models(connection):
-    """Read the provider catalogue without changing the project's active connection."""
+@contextmanager
+def provider_client(connection, timeout=30):
     if connection.needs_key:
         raise RuntimeError("Введи ключ API заново или выбери «Удалить ключ».")
     headers = {"Authorization":"Bearer " + connection.api_key} if connection.api_key else {}
     try:
-        with httpx.Client(headers=headers, timeout=8, follow_redirects=False, trust_env=False) as http:
-            response = http.get(connection.base_url + "/models")
-            if response.status_code in (401, 403):
-                raise RuntimeError("Провайдер отклонил запрос списка моделей. Проверь ключ и права доступа.")
-            if response.status_code == 429:
-                raise RuntimeError("Достигнут лимит запросов. Обнови список позже.")
-            response.raise_for_status()
-            items = response.json()["data"]
+        url = httpx.URL(connection.base_url)
+        if url.scheme == "http" and url.host == "localhost":
+            url = url.copy_with(host="127.0.0.1")
+        # Retain public roots and include corporate CAs trusted by Windows.
+        tls = httpx.create_ssl_context(trust_env=False)
+        tls.load_default_certs()
+        with httpx.Client(base_url=url, headers=headers, timeout=timeout, verify=tls,
+                          follow_redirects=False, trust_env=False) as http:
+            yield http
+    except httpx.TimeoutException:
+        raise RuntimeError(f"Сервер модели не ответил за {timeout} с. Повтори запрос позже.") from None
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401,403):
+            raise RuntimeError("Сервер отклонил запрос. Проверь ключ API и права доступа.") from None
+        if status == 429:
+            raise RuntimeError("Достигнут лимит запросов к модели. Повтори позже.") from None
+        if status in (404,405) and exc.request.method=="GET":
+            raise RuntimeError("По этому адресу список моделей недоступен. Проверь базовый URL.") from None
+        raise RuntimeError(f"Сервер модели вернул HTTP {status}. Проверь адрес API и модель.") from None
+    except httpx.ConnectError as exc:
+        if isinstance(exc.__cause__, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            raise RuntimeError("Не удалось проверить сертификат сервера. Проверь доверенные сертификаты на этом ПК.") from None
+        raise RuntimeError("Не удалось подключиться к серверу модели. Проверь адрес, порт и подключение к сети.") from None
+    except (httpx.HTTPError, httpx.InvalidURL, ssl.SSLError):
+        raise RuntimeError("Не удалось выполнить запрос. Проверь адрес API и доступность сервера.") from None
+
+
+def discover_models(connection):
+    """Read the provider catalogue without changing the project's active connection."""
+    try:
+        with provider_client(connection) as http:
+            items = http.get("models").raise_for_status().json()["data"]
             if not isinstance(items, list):
                 raise ValueError
-    except httpx.HTTPError:
-        raise RuntimeError("Не удалось получить список моделей. Проверь адрес API и доступность сервера.") from None
     except (ValueError, KeyError, TypeError):
         raise RuntimeError("Провайдер вернул список моделей в неизвестном формате.") from None
-    models = list(dict.fromkeys(item["id"] for item in items if isinstance(item, dict)
-                  and isinstance(item.get("id"), str) and re.fullmatch(r"\S{1,180}", item["id"])
-                  and item["id"].isprintable() and item["id"] != connection.api_key))
+    models = []
+    for item in items:
+        name = item.get("id") if isinstance(item, dict) else None
+        if not valid_model_id(name) or name in models or name == connection.api_key:
+            continue
+        models.append(name)
+        if len(models) == 128:
+            break
     # The standard catalogue does not guarantee a chat capability flag.
     selected = connection.model if connection.model in models else next(
         (name for name in models if not re.search(
@@ -126,14 +169,32 @@ def discover_models(connection):
     return {"models": models, "selected": selected}
 
 
+def probe_model(connection, model):
+    """Test Chat Completions without sending any project or page content."""
+    with provider_client(connection) as http:
+        for limit in (256, 1024):
+            body = {"model":model, "stream":False, "max_tokens":limit,
+                    "messages":[{"role":"user","content":"Ответь одним словом: готово."}]}
+            try:
+                response = http.post("chat/completions", json=body).raise_for_status()
+                choice = response.json()["choices"][0]
+                content = choice["message"].get("content")
+                if isinstance(content, str) and content.strip():
+                    return
+                if choice.get("finish_reason") != "length":
+                    break
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                break
+    raise RuntimeError("Модель не вернула текстовый ответ. Проверь имя модели и поддержку Chat Completions.")
+
+
 def complete(connection, messages, schema):
     """Use Chat Completions with structured output or plain JSON for simpler servers."""
-    headers = {"Authorization":"Bearer " + connection.api_key} if connection.api_key else {}
     body = {"model":connection.model, "stream":False, "messages":messages,
             "response_format":{"type":"json_schema","json_schema":{"name":"LocatorResult","schema":schema}}}
     try:
-        with httpx.Client(headers=headers, timeout=90, follow_redirects=False, trust_env=False) as http:
-            url = connection.base_url + "/chat/completions"
+        with provider_client(connection, timeout=90) as http:
+            url = "chat/completions"
             response = http.post(url, json=body)
             if response.status_code in (400, 422) and any(
                 word in response.text.lower() for word in ("response_format", "json_schema", "structured output")
@@ -142,16 +203,8 @@ def complete(connection, messages, schema):
                 body["messages"] = [{**messages[0], "content":messages[0]["content"] +
                                     "\nВерни только JSON по схеме " + json.dumps(schema)}, *messages[1:]]
                 response = http.post(url, json=body)
-            if response.status_code in (401,403):
-                raise RuntimeError("API отклонил запрос. Проверь ключ и доступ к модели.")
-            if response.status_code == 429:
-                raise RuntimeError("Достигнут лимит запросов к модели. Повтори позже.")
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
             return json.loads(content)
-    except httpx.HTTPStatusError as exc:
-        raise RuntimeError(f"API модели вернул HTTP {exc.response.status_code}. Проверь адрес и модель.") from None
-    except httpx.HTTPError:
-        raise RuntimeError("Не удалось подключиться к API модели. Проверь адрес и доступность сервера.") from None
     except (ValueError, KeyError, IndexError, TypeError):
         raise RuntimeError("Модель не вернула ожидаемый JSON. Проверь поддержку Chat Completions.") from None
