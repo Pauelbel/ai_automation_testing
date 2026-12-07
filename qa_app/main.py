@@ -14,6 +14,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import ollama
+from .passwords import PasswordError
+from .recording import parse_recording
+from .schema import CodeEdit
 from .ai_provider import APISettings, ProjectConnections
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, ProjectConfig, PromptEdit
@@ -148,6 +151,19 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(422, "Выберите установленный браузер для записи и прогона.")
         store.set_setting("browsers", payload.model_dump_json())
         return payload
+
+    @app.post("/api/code/steps")
+    def preview_steps(payload:CodeEdit, recorder=Depends(get_recorder), store=Depends(get_store)):
+        try:
+            if payload.live:
+                return recorder.edit_code(payload.source)
+            parsed = parse_recording(payload.source, payload.url, "Редактор", project_dir=store.path.parent,
+                                     originals=payload.originals)
+            return {"steps":parsed.steps}
+        except (ValueError, PasswordError) as exc:
+            raise HTTPException(422, str(exc)) from None
+        except (RuntimeError, OSError):
+            raise HTTPException(503, "Не удалось применить изменения в браузере записи.") from None
 
     @app.get("/api/cases")
     def list_cases(store=Depends(get_store)):

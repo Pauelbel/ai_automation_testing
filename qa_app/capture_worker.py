@@ -53,7 +53,9 @@ def service_browser_command(folder, page, select_tool, options):
         return
     try:
         origin(page.url)
-        if "options" in job:
+        if "replace_steps" in job:
+            result = select_tool("pause", replacement=job["replace_steps"])
+        elif "options" in job:
             result = options.collect(page, Locator.model_validate(job["options"]))
         elif "inspect" in job:
             result = options.inspect(job["inspect"])
@@ -109,7 +111,16 @@ def capture(folder, url, channel, precondition=None):
         else:
             dirty = False
 
-    def select_tool(mode):
+    def select_tool(mode, *, replacement=None):
+        nonlocal can_merge_fill
+        if replacement is not None:
+            if not inspector["paused"]:
+                raise ValueError("Запись уже возобновлена. Откройте редактор заново.")
+            updated = Scenario(name="Запись", url=start_url, steps=replacement)
+            steps[:] = updated.steps
+            can_merge_fill = False
+            snapshot()
+            return {"updated":True}
         tool = None if mode in {"pause","record"} else mode
         page.hide_highlight()
         page.evaluate("mode => window.__qaSetTool(mode)", tool)

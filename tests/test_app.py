@@ -73,6 +73,35 @@ def test_recorded_field_assertions():
         ("has_value","Казань"), ("is_checked",None), ("is_unchecked",None)]
 
 
+def test_edit_preview_steps_without_executing_source(client, tmp_path):
+    source = f'''import os
+from playwright.sync_api import expect
+
+def test_recorded_scenario(page):
+    # Открыть стенд
+    page.goto("{DEMO}", wait_until="domcontentloaded")
+    # Проверить карточку
+    expect(page.locator("main").get_by_text("Тест", exact=True)).to_be_visible()
+    page.locator("#login").fill(stored_value(1))
+'''
+    original = {"action":"fill","title":"Логин","value":"demo","input_origin":"https://login.example",
+                "locator":{"by":"css","value":"#login"}}
+    def parse(text):
+        return client.post("/api/code/steps",json={"url":DEMO,"source":text,"originals":[original]})
+    result = parse(source)
+    assert result.status_code == 200, result.text
+    steps = result.json()["steps"]
+    assert [s["action"] for s in steps]==["goto","visible","fill"]
+    assert steps[1]["title"]=="Проверить карточку" and steps[1]["locator"]["within"]["value"]=="main"
+    assert steps[2]["input_origin"]==original["input_origin"] and steps[2]["value"]=="demo"
+    for bad in [source+"    page.wait_for_timeout(1)\n", source.replace("stored_value(1)","stored_value(0)"),
+                source+"    expect(\n", source+"    page.locator('#a').click(force=True)\n",
+                "import pathlib\n"+source, source+f"\nopen({str(tmp_path/'marker')!r},'w')\n"]:
+        rejected=parse(bad)
+        assert rejected.status_code==422 and "Строка" in rejected.json()["detail"]
+    assert not (tmp_path/"marker").exists() and not client.get("/api/cases").json()
+
+
 def test_persists_test_and_keeps_preconditions_separate(client):
     test = parse_recording(SOURCE, DEMO, "Тест").model_dump()
     before = {**test, "name":"Вход", "role":"precondition"}

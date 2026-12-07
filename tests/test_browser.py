@@ -700,6 +700,15 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
                 expect(table.get_by_role("button",name="Авторизация",exact=True)).to_be_visible()
                 before=client.get("/api/cases").json()[0]
                 assert before["role"]=="precondition"
+                page.get_by_role("button",name="Посмотреть код Авторизация").click()
+                page.locator("#edit-code").click()
+                source=page.locator("#code-source")
+                text=source.input_value()
+                assert "stored_value(3)" in text and "sample-pass" not in text and "tester" not in text
+                source.fill(text.replace("Открыть страницу","Открыть страницу входа"))
+                page.locator("#apply-code").click()
+                expect(page.locator("#code-hint")).to_contain_text("Изменения сохранены")
+                page.locator("#close-code").click()
                 page.get_by_role("button",name="Записать с предусловием").click()
                 expect(page.locator("#before-choice")).to_have_value(before["id"])
                 page.get_by_role("button",name="Начать запись",exact=True).click()
@@ -926,6 +935,58 @@ def test_live_locator_options_are_unique_and_bound_to_the_original_node():
             for selector in ["a",".missing"]:
                 with pytest.raises(ValueError):
                     options.collect(page,Locator(by="css",value=selector))
+
+
+def test_edit_python_in_live_recording_draft_and_saved_case(server):
+    base, _ = server
+    with httpx.Client(base_url=base,trust_env=False,timeout=60) as client, sync_playwright() as pw, \
+            pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        client.put("/api/project/config",json={"url":base+"/demo"}).raise_for_status()
+        page=browser.new_page(viewport={"width":1050,"height":800})
+        page.set_default_timeout(8000)
+        errors=[]
+        page.on("pageerror",lambda e:errors.append(str(e)))
+        page.goto(base+"/#tests")
+        page.locator("#open-recorder").click()
+        expect(page.locator("#live-steps tbody tr")).to_have_count(2,timeout=15000)
+        page.locator("#edit-live-code").click()
+        source=page.locator("#code-source")
+        expect(source).to_be_visible()
+        assert client.get("/api/recording").json()["inspector"]["paused"]
+        initial=source.input_value()
+        expect(page.locator("#code-colors .py-keyword").first).to_be_visible()
+        source.press("Control+End")
+        source.press("ArrowLeft")
+        source.press("Enter")
+        assert source.input_value().endswith("\n    \n")
+        source.fill(initial+'    print("unsupported")\n')
+        page.locator("#apply-code").click()
+        expect(page.locator("#code-error")).to_contain_text("Строка")
+        assert "unsupported" in source.input_value()
+        source.fill(initial+'    # Проверить статус\n    expect(page.locator("#state")).to_have_text("Проверка включена")\n')
+        page.locator("#apply-code").click()
+        expect(page.locator("#live-steps tbody tr")).to_have_count(3)
+        expect(page.locator("#record-state")).to_contain_text("Идёт запись")
+        page.locator("#stop-record").click()
+        expect(page.locator("#step-list summary")).to_have_count(3)
+        page.locator("#edit-live-code").click()
+        source.fill(source.input_value().replace("Проверить статус","Сверить результат"))
+        page.locator("#apply-code").click()
+        expect(page.locator("#step-list summary").last).to_contain_text("Сверить результат")
+        page.locator("#save-edit").click()
+        page.get_by_role("button",name="Посмотреть код Новый UI-тест").click()
+        page.locator("#edit-code").click()
+        source.fill("oops")
+        source.press("Escape")
+        expect(page.locator("#code-output")).to_contain_text("Сверить результат")
+        page.locator("#edit-code").click()
+        source.fill(source.input_value().replace('page.locator("#state")','page.get_by_role("status")'))
+        page.locator("#apply-code").click()
+        expect(page.locator("#code-hint")).to_contain_text("Изменения сохранены")
+        case=client.get("/api/cases").json()[0]
+        assert case["steps"][-1]["locator"]["by"]=="role"
+        result=client.post("/api/runs",json={"tests":[case["id"]]}).json()
+        assert result["tests"][0]["status"]=="passed" and not errors
 
 
 def test_recording_uses_one_browser_then_edits_before_saving(server):

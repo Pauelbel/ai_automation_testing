@@ -8,6 +8,7 @@ import time
 from uuid import uuid4
 from pathlib import Path
 from threading import Lock, RLock
+from pydantic import ValidationError
 
 from .schema import Locator, Scenario, Step, origin
 from .passwords import seal
@@ -51,53 +52,113 @@ def simple_loc(node, depth=1):
     return Locator(by=BY[call.attr], value=literal(node.args[0]), within=parent, **kwargs)
 
 
-def parse_recording(source, url, name, *, project_dir=None):
+def editable_body(module):
+    """Only accept the preview's wrapper. Never evaluate user-supplied Python."""
+    function = None
+    for item in module.body:
+        if isinstance(item, (ast.Import, ast.ImportFrom)) and ast.unparse(item) in {
+            "import os", "from playwright.sync_api import expect"
+        }:
+            continue
+        if (isinstance(item, ast.FunctionDef) and function is None and not item.decorator_list
+                and not item.returns and not getattr(item, "type_params", None)
+                and ast.unparse(item.args) == "page" and item.name == "test_recorded_scenario"):
+            function = item
+            continue
+        raise ValueError(f"Строка {item.lineno}. Меняйте только шаги внутри функции теста.")
+    if not function:
+        raise ValueError("Строка 1. Нужна функция test_recorded_scenario(page).")
+    return function
+
+
+def parse_recording(source, url, name, *, project_dir=None, originals=None):
     if len(source) > 160_000:
         raise ValueError("Запись слишком большая. Разбейте действия на несколько тестов.")
     try:
         module = ast.parse(source)
-    except SyntaxError:
+    except SyntaxError as exc:
+        if originals is not None:
+            raise ValueError(f"Строка {exc.lineno or 1}. Проверьте синтаксис Python и отступы.") from None
         raise ValueError("Playwright не закончил записывать сценарий.") from None
-    functions = [node for node in module.body if isinstance(node, ast.FunctionDef)]
-    if len(functions) != 1:
-        raise ValueError("Ожидается один сценарий Playwright.")
+    except RecursionError:
+        raise ValueError("Слишком сложное выражение Python.") from None
+    if originals is not None:
+        function = editable_body(module)
+    else:
+        functions = [node for node in module.body if isinstance(node, ast.FunctionDef)]
+        if len(functions) != 1:
+            raise ValueError("Ожидается один сценарий Playwright.")
+        function = functions[0]
+    lines = source.split("\n")
     steps = []
-    for line in functions[0].body:
+    for line in function.body:
         try:
             if not isinstance(line, ast.Expr) or not isinstance(line.value, ast.Call):
                 raise ValueError("Поддерживаются только действия и проверки на одной вкладке.")
             node = line.value
-            if not isinstance(node.func, ast.Attribute) or node.keywords:
+            if not isinstance(node.func, ast.Attribute):
                 raise ValueError("Действие содержит неподдерживаемые параметры.")
             target, action = node.func.value, node.func.attr
             locator = None
+            title = lines[line.lineno-2].strip() if line.lineno>1 else ""
+            title = title[1:].strip() if title.startswith("#") else ""
             if isinstance(target, ast.Name) and target.id == "page" and action == "goto":
-                if len(node.args) != 1:
+                if len(node.args) != 1 or (node.keywords and not (
+                    len(node.keywords)==1 and node.keywords[0].arg=="wait_until"
+                    and literal(node.keywords[0].value)=="domcontentloaded"
+                )):
                     raise ValueError("Нужен адрес страницы.")
                 value = literal(node.args[0])
+                if not isinstance(value,str) or origin(value)!=origin(url):
+                    raise ValueError("Проверьте адрес начального перехода.")
             else:
+                if node.keywords:
+                    raise ValueError("Параметры действия не поддерживаются.")
                 if isinstance(target, ast.Call) and isinstance(target.func, ast.Name) and target.func.id == "expect":
                     if len(target.args) != 1 or target.keywords:
                         raise ValueError("Не удалось разобрать проверку.")
                     action = {"to_be_visible":"visible", "to_have_text":"has_text", "to_have_value":"has_value",
                               "to_be_checked":"is_checked", "not_to_be_checked":"is_unchecked"}.get(action)
                     target = target.args[0]
+                elif action in {"visible","has_text","has_value","is_checked","is_unchecked"}:
+                    raise ValueError("Для проверки используйте expect.")
                 if action not in set(ACTIONS) - {"goto"}:
                     raise ValueError("Действие пока не поддерживается.")
                 locator = simple_loc(target)
                 n = 1 if action in {"fill", "press", "select_option", "has_text", "has_value"} else 0
                 if len(node.args) != n:
                     raise ValueError("Действие содержит лишние или отсутствующие параметры.")
+                if action == "fill" and originals is not None and isinstance(node.args[0], ast.Call):
+                    ref = node.args[0]
+                    if not (isinstance(ref.func, ast.Name) and ref.func.id=="stored_value"
+                            and not ref.keywords and len(ref.args)==1 and isinstance(ref.args[0], ast.Constant)
+                            and type(ref.args[0].value) is int and 1<=ref.args[0].value<=len(originals)):
+                        raise ValueError("Проверьте ссылку на сохранённое значение.")
+                    old = originals[ref.args[0].value-1]
+                    if old.action!="fill" or old.locator!=locator:
+                        raise ValueError("Сохранённое значение относится к другому полю.")
+                    steps.append(Step.model_validate({**old.model_dump(), "title":title or old.title}))
+                    continue
                 value = literal(node.args[0]) if n else None
+                if n and not isinstance(value, str):
+                    raise ValueError("Значение должно быть строкой.")
+                if action=="fill" and originals and any(
+                    s.locator==locator and (s.secret or s.password_token or s.input_origin) for s in originals
+                ):
+                    raise ValueError("Для данных входа оставьте stored_value с номером исходного шага.")
             token = None
             if action == "fill" and locator and any(w in (locator.value + " " + (locator.name or "")).casefold()
                                                     for w in ("password", "passwd", "парол", "pwd", "secret", "token")):
                 folder = project_dir or os.environ.get("QA_DATA_DIR", ".qa-data")
                 token = seal(value, folder, url, url)
                 value = None
-            steps.append(Step(action=action, title=ACTIONS[action], locator=locator, value=value, password_token=token))
+            steps.append(Step(action=action, title=title or ACTIONS[action], locator=locator, value=value, password_token=token))
         except ValueError as exc:
-            raise ValueError(f"Строка {line.lineno}: {exc}") from None
+            message = "Проверьте значение, название и локатор шага." if isinstance(exc,ValidationError) else str(exc)
+            raise ValueError(f"Строка {line.lineno}. {message}") from None
+    if len(steps)>150:
+        raise ValueError("В тесте может быть не более 150 шагов.")
+    origin(url)
     return Scenario(name=name, url=url, steps=steps)
 
 
@@ -242,6 +303,20 @@ class BrowserRecorder:
                      'input_origin': item.input_origin} for item in items]
             return {"steps":steps, "inspector":raw.get("inspector"),
                     "url":raw.get("url"), "precondition":raw.get("precondition")}
+
+    def edit_code(self, source):
+        with self._lock:
+            if self.status() != "recording":
+                raise ValueError("Запись закончилась. Откройте черновик.")
+            try:
+                raw = json.loads((self.path / "draft.json").read_text(encoding="utf-8"))
+                originals = [Step.model_validate(item) for item in raw["steps"]]
+            except (OSError, ValueError, KeyError):
+                raise ValueError("Не удалось прочитать текущие шаги записи.") from None
+            if not raw["inspector"]["paused"]:
+                raise ValueError("Для редактирования приостановите запись.")
+            case = parse_recording(source, raw["url"], raw["name"], project_dir=self.path.parent, originals=originals)
+            return self.browser_command(replace_steps=[step.model_dump() for step in case.steps])
 
     def draft(self):
         with self._lock:

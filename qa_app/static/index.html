@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=50">
-<script defer src="/static/app.js?v=55"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=51">
+<script defer src="/static/app.js?v=56"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -228,9 +228,19 @@
 </dialog>
 <dialog id="code-dialog" aria-labelledby="code-heading">
   <h2 id="code-heading">Код теста</h2>
-  <p>Python + Playwright. Показывается код текущего сценария и выбранных условий.</p>
+  <p id="code-hint">Python + Playwright. Показывается код текущего сценария и выбранных условий.</p>
   <pre class="python-preview" id="case-code-preview" tabindex="0" role="region" aria-label="Код Python"><code id="code-output"></code></pre>
-  <div class="row dialog-actions"><button id="close-code" class="subtle" type="button">Закрыть</button></div>
+  <div id="code-edit-area" hidden>
+    <pre id="code-colors" class="python-preview" aria-hidden="true"><code></code></pre>
+    <textarea id="code-source" aria-label="Редактировать Python" aria-describedby="code-hint code-error"
+              spellcheck="false" autocorrect="off" autocapitalize="off" wrap="off" maxlength="160000"></textarea>
+  </div>
+  <p id="code-error" role="alert" class="bad" hidden></p>
+  <div class="row dialog-actions">
+    <button id="close-code" class="subtle" type="button">Закрыть</button>
+    <button id="edit-code" type="button">Редактировать</button>
+    <button id="apply-code" type="button" hidden>Применить</button>
+  </div>
 </dialog>
     <dialog id="editor" aria-labelledby="edit-title">
       <div class="topline editor-heading">
@@ -275,7 +285,9 @@
         <div id="step-list"></div>
         </div>
         <section id="live-code" class="live-code" aria-labelledby="live-code-heading" hidden>
-          <h3 id="live-code-heading">Предпросмотр кода · Python</h3>
+          <div class="topline"><h3 id="live-code-heading">Предпросмотр кода · Python</h3>
+            <button type="button" class="subtle" id="edit-live-code">Редактировать код</button>
+          </div>
           <pre class="python-preview" tabindex="0" role="region" aria-label="Код записи"><code id="live-code-output"></code></pre>
         </section>
         </div>

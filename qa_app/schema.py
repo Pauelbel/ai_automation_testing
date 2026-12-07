@@ -92,6 +92,13 @@ class Step(Strict):
         return self
 
 
+class CodeEdit(Strict):
+    source: Annotated[str, Field(max_length=160_000)]
+    url: Annotated[str, Field(min_length=8, max_length=2048)]
+    originals: list[Step] = Field(default_factory=list, max_length=150)
+    live: bool = False
+
+
 class NamedItem(Strict):
     name: Annotated[str, Field(min_length=1, max_length=80)]
 

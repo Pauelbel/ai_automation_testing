@@ -1201,6 +1201,7 @@ function updateEditorControls(){
   q('start-record').hidden=mode!=='setup';
   q('stop-record').hidden=!capture;
   q('stop-record').disabled=!capture||recordingState!=='recording'||legacy||busy;
+  q('edit-live-code').disabled=busy||toolBusy||(capture&&(!inspector||recordingState!=='recording'));
   const save=q('save-edit');
   save.hidden=mode==='setup';
   save.disabled=busy||mode==='unavailable'||(mode==='draft'&&!steps.length)||
@@ -1605,8 +1606,7 @@ q('suggest').addEventListener('submit',async e=>{
 const codeDialog=q('code-dialog');
 const pyString=x=>JSON.stringify(String(x??''));
 
-// scenarioCode emits double-quoted strings and single-line comments.
-const pythonTokens=/(?<string>"(?:\\.|[^"\\])*")|(?<comment>#[^\n]*)|\b(?<keyword>from|import|def|try|finally)\b|\b(?<literal>True|False|None)\b|\b(?<call>[A-Za-z_]\w*)(?=\()/g;
+const pythonTokens=/(?<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?<comment>#[^\n]*)|\b(?<keyword>from|import|def|try|finally|if|raise)\b|\b(?<literal>True|False|None)\b|\b(?<call>[A-Za-z_]\w*)(?=\()/g;
 function renderPython(output,source){
   if(output.textContent===source)return;
   const fragment=document.createDocumentFragment();
@@ -1678,11 +1678,136 @@ function scenarioCode(entry,{includeConditions=false}={}){
   if(after){lines.push('    finally:','        # Постусловие');emit(after,'        ',false);}
   return lines.join('\n')+'\n';
 }
-function showCode(entry){
-  renderPython(q('code-output'),scenarioCode(entry,{includeConditions:true}));
-  codeDialog.showModal();q('case-code-preview').focus();
+const codeSource=q('code-source'), colors=q('code-colors');
+let codeSession=null;
+function syncColors(){
+  colors.scrollLeft=codeSource.scrollLeft;
+  colors.scrollTop=codeSource.scrollTop;
 }
-q('close-code').addEventListener('click',()=>codeDialog.close());
+function colorSource(){
+  renderPython(colors.firstElementChild,codeSource.value+'\n');
+  syncColors();
+}
+codeSource.addEventListener('input',()=>{colorSource();q('code-error').hidden=true;});
+codeSource.addEventListener('keydown',event=>{
+  if(event.key!=='Enter'||event.isComposing||codeSource.readOnly)return;
+  const line=codeSource.value.slice(0,codeSource.selectionStart).split('\n').pop();
+  const indent=line.match(/^[ \t]*/)[0]+(line.trimEnd().endsWith(':')?'    ':'');
+  if(!indent)return;
+  event.preventDefault();
+  codeSource.setRangeText('\n'+indent,codeSource.selectionStart,codeSource.selectionEnd,'end');
+  codeSource.dispatchEvent(new Event('input'));
+});
+codeSource.addEventListener('scroll',syncColors);
+function codeMode(editing){
+  q('case-code-preview').hidden=editing;
+  q('code-edit-area').hidden=!editing;
+  q('edit-code').hidden=editing;
+  q('apply-code').hidden=!editing;
+  q('close-code').textContent=editing?'Отмена':'Закрыть';
+  q('code-heading').textContent=editing?'Редактор Python':'Код теста';
+  q('code-error').hidden=true;
+}
+function showCode(entry){
+  codeSession={entry,mode:'saved'};
+  codeMode(false);
+  q('code-hint').textContent='Python + Playwright. Код сценария и выбранных условий.';
+  renderPython(q('code-output'),scenarioCode(entry,{includeConditions:true}));
+  if(!codeDialog.open)codeDialog.showModal();
+  q('case-code-preview').focus();
+}
+function editPython(){
+  const {entry,mode}=codeSession;
+  const lines=['from playwright.sync_api import expect','','def test_recorded_scenario(page):'];
+  let protectedValue=false;
+  entry.steps.forEach((step,i)=>{
+    lines.push('    # '+step.title.replace(/[\r\n]+/g,' '));
+    if(step.action==='fill'&&(mode==='live'||step.password_token||step.secret||step.input_origin)){
+      protectedValue=true;
+      lines.push('    '+pyLocator(step.locator)+'.fill(stored_value('+(step.ref??i+1)+'))');
+    }else lines.push('    '+pyStep(step));
+  });
+  codeMode(true);
+  q('apply-code').textContent=mode==='saved'?'Сохранить изменения':'Применить к шагам';
+  q('code-hint').textContent=(mode==='live'?'Запись на паузе. ':'')+
+    'Правь действия и проверки Playwright. Комментарий над командой задаёт название шага.'+
+    (entry.precondition||entry.postcondition?' Условия редактируются отдельно.':'')+
+    (protectedValue?' stored_value сохраняет исходное значение поля.':'');
+  codeSource.value=lines.join('\n')+'\n';
+  if(!codeDialog.open)codeDialog.showModal();
+  codeSource.focus();codeSource.setSelectionRange(0,0);
+  codeSource.scrollTop=codeSource.scrollLeft=0;
+  colorSource();
+}
+q('edit-code').addEventListener('click',editPython);
+q('edit-live-code').addEventListener('click',work(async()=>{
+  if(editor.dataset.mode==='draft'){
+    codeSession={entry:{...recordingDraft,url:q('case-url').value,steps},mode:'draft'};
+    editPython();
+    return;
+  }
+  if(recordingState!=='recording'||toolBusy||stopping)return;
+  const resume=!inspector.paused;
+  toolBusy=true;updateEditorControls();
+  try{
+    const result=await api('/api/recording/tool','POST',{mode:'pause'});
+    paintInspector(result.inspector);
+    await recording();
+    if(recordingState!=='recording'||!editor.open)return;
+    const items=retainedLive(liveSteps.map((s,i)=>({...s,ref:i+1})));
+    codeSession={entry:{url:recordingUrl,steps:items,precondition:recordBefore},mode:'live',resume};
+    editPython();
+  }finally{toolBusy=false;updateEditorControls();}
+}));
+async function exitCode(){
+  const session=codeSession;
+  codeSession=null;
+  codeDialog.close();codeSource.value='';colors.firstElementChild.replaceChildren();
+  if(session?.mode==='live'&&recordingState==='recording'){
+    if(session.resume)await api('/api/recording/tool','POST',{mode:'record'});
+    await recording();
+  }
+}
+function cancelCode(){
+  if(q('apply-code').disabled)return;
+  if(codeSession?.mode==='saved'&&!q('code-edit-area').hidden)showCode(codeSession.entry);
+  else return exitCode();
+}
+q('close-code').addEventListener('click',work(cancelCode));
+codeDialog.addEventListener('cancel',work(cancelCode));
+q('apply-code').addEventListener('click',async()=>{
+  const {entry,mode}=codeSession;
+  const apply=q('apply-code'),error=q('code-error');
+  apply.disabled=q('close-code').disabled=codeSource.readOnly=true;error.hidden=true;
+  try{
+    const result=await api('/api/code/steps','POST',{source:codeSource.value,url:entry.url,
+      live:mode==='live',originals:mode==='live'?[]:entry.steps});
+    if(mode==='saved'){
+      const {id,...data}=entry;
+      const latest=(await api('/api/cases')).find(item=>item.id===id);
+      if(JSON.stringify(latest)!==JSON.stringify(entry))throw Error('Тест изменился. Скопируй правки и открой тест заново.');
+      const saved=await api('/api/cases/'+id,'PUT',{...data,steps:result.steps});
+      await loadCases();
+      showCode(saved);
+      q('code-hint').textContent='Изменения сохранены. Шаги теста обновлены.';
+    }else{
+      if(mode==='draft'){steps=result.steps;paintSteps(-1);}
+      else{liveEdits.clear();liveDeleted.clear();liveSignature='';}
+      await exitCode();
+      notice('Шаги обновлены. Для сохранения нажми «Сохранить тест».');
+    }
+  }catch(e){
+    if(!codeDialog.open){notice(e.message,true);return;}
+    error.textContent=e.message;error.hidden=false;
+    const line=/Строка (\d+)/.exec(e.message);
+    if(line){
+      const lines=codeSource.value.split('\n'), index=Number(line[1])-1;
+      const offset=lines.slice(0,index).reduce((n,s)=>n+s.length+1,0);
+      codeSource.focus();codeSource.setSelectionRange(offset,offset+(lines[index]?.length||0));
+      codeSource.scrollTop=Math.max(0,(index-3)*parseFloat(getComputedStyle(codeSource).lineHeight));
+    }
+  }finally{apply.disabled=q('close-code').disabled=codeSource.readOnly=false;}
+});
 async function loadBrowserSettings(){
   const prefs=await api('/api/settings/browsers');
   const browser=q('qa-browser');
