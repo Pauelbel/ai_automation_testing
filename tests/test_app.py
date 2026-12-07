@@ -74,6 +74,24 @@ def test_local_api_blocks_cross_site_writes(client):
     assert client.post("/api/demo-case", json={}).status_code == 201
 
 
+def test_project_trusts_only_explicit_login_origin(client):
+    config = "/api/project/config"
+    other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
+    login = "https://accounts.example.test:8443"
+    for bad in ("*", "https://*.example.test", "https://user@example.test",
+                "https://example.test/login?session=abc", "https://example.test#token", "file:///tmp"):
+        assert client.put(config,json={"url":DEMO,"login_origin":bad}).status_code == 422
+    saved = client.put(config,json={"url":DEMO,"login_origin":login+"/"}).json()
+    assert saved["login_origin"] == login
+    assert not client.get(config,headers=other).json().get("login_origin")
+    with patch("qa_app.recording.BrowserRecorder.start") as start:
+        client.post("/api/recording/start",json={"url":DEMO}).raise_for_status()
+        assert start.call_args.kwargs["login_origin"] == login
+        client.post("/api/recording/start",json={"url":"https://other.test"}).raise_for_status()
+        assert not start.call_args.kwargs["login_origin"]
+    assert not client.put(config,json={"login_origin":""}).json().get("login_origin")
+
+
 def test_report_template_is_scoped_and_saved_with_the_run(client):
     config = "/api/project/config"
     other = {"X-QA-Project":client.post("/api/projects",json={"name":"Второй"}).json()["id"]}

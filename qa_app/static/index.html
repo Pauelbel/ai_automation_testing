@@ -1,8 +1,8 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=49">
-<script defer src="/static/app.js?v=52"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=50">
+<script defer src="/static/app.js?v=53"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -60,7 +60,12 @@
           <strong>Есть несохранённый черновик</strong>
           <p>Чтобы начать новую запись, сохрани тест или удали черновик.</p>
         </div>
-        <button id="open-recorder" type="button" aria-haspopup="dialog" aria-controls="editor" disabled>Записать тест</button>
+        <div class="record-start">
+          <button id="open-recorder" type="button" aria-haspopup="dialog" aria-controls="editor" disabled>Записать тест</button>
+          <button id="choose-before" type="button" aria-haspopup="dialog" aria-controls="record-before" aria-label="Записать с предусловием" title="Записать с предусловием" hidden>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
         <button id="discard-project-draft" type="button" class="danger" aria-haspopup="dialog" hidden>Удалить черновик</button>
       </div>
     </div>
@@ -70,6 +75,10 @@
     <form id="project-config" class="panel model">
       <label>URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
       <small>С этого адреса начинается запись нового автотеста.</small>
+      <label>Доверенный адрес входа (необязательно)
+        <input id="login-origin" type="url" placeholder="https://login.example.com" autocomplete="off" aria-describedby="login-hint" disabled>
+      </label>
+      <small id="login-hint">Укажите только свой сервис авторизации. Запись и тесты смогут вводить там данные. Путь и параметры ссылки будут удалены.</small>
       <label>Шаблон Allure
         <select id="allure-template" aria-describedby="allure-hint" disabled>
           <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>
@@ -201,7 +210,18 @@
     </div>
   </form>
 </dialog>
-<dialog id="move-case" aria-labelledby="move-heading">
+  <dialog id="record-before" aria-labelledby="before-heading">
+    <form id="record-before-form">
+      <h2 id="before-heading">Записать с предусловием</h2>
+      <p>Браузер выполнит предусловие, затем начнёт запись. Предусловие автоматически привяжется к тесту.</p>
+      <label>Предусловие <select id="before-choice" required></select></label>
+      <div class="row dialog-actions">
+        <button type="button" class="subtle" id="cancel-before">Отмена</button>
+        <button type="submit">Начать запись</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="move-case" aria-labelledby="move-heading">
   <h2 id="move-heading">Переместить сценарий</h2>
   <p id="move-name"></p>
   <p id="move-warning" hidden>Связи этого теста с условиями будут сняты. Сами условия и шаги сохранятся.</p>

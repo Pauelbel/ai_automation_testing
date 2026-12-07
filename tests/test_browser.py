@@ -575,6 +575,118 @@ def test_recording_uses_native_window_size(server, monkeypatch, tmp_path):
     assert observed == [None]
 
 
+def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from qa_app import capture_worker
+    from qa_app.recording import BrowserRecorder
+
+    sessions, submitted = [], []
+    class Site(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/start":
+                sessions.append(f"session-{len(sessions)}")
+                self.send_response(302)
+                self.send_header("Location", login + "/signin?state=" + sessions[-1])
+                self.end_headers()
+                return
+            if self.path.startswith("/signin?state="):
+                state = self.path.split("=")[1]
+                html = f'<form method="post" action="/login/{state}"><input type="password" name="password"><button>Sign in</button></form>'
+            elif self.path.startswith("/callback"):
+                html = "<h1>Welcome</h1><button>Включить проверку</button>"
+            elif self.path == "/private" and "logged=yes" in self.headers.get("Cookie",""):
+                html = "<h1>Account</h1>"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            if self.path.startswith("/callback"):
+                self.send_header("Set-Cookie","logged=yes; Path=/; HttpOnly")
+            self.send_header("Content-Type","text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path != "/login/"+sessions[-1] or body != b"password=sample-pass":
+                self.send_error(403)
+                return
+            submitted.append(sessions[-1])
+            self.send_response(303)
+            self.send_header("Location", stand + "/callback?code=" + sessions[-1])
+            self.end_headers()
+
+    with ThreadingHTTPServer(("127.0.0.1",0),Site) as app, ThreadingHTTPServer(("127.0.0.1",0),Site) as auth:
+        stand, login = [f"http://127.0.0.1:{s.server_port}" for s in (app,auth)]
+        for site in (app,auth):
+            Thread(target=site.serve_forever,daemon=True).start()
+        try:
+            def sign_in(folder, page, allowed, select_tool, options):
+                page.locator("input").fill("sample-pass")
+                page.get_by_role("button").click()
+                expect(page.get_by_text("Welcome")).to_be_visible()
+                (folder/"stop").touch()
+
+            monkeypatch.setenv("QA_CAPTURE_TEST_HEADLESS","1")
+            monkeypatch.setenv("QA_PASSWORD","sample-pass")
+            monkeypatch.setattr(capture_worker,"service_browser_command",sign_in)
+            channel = "msedge" if os.name=="nt" else "chromium"
+            url = stand+"/start"
+            capture_worker.capture(tmp_path,url,channel,login)
+            case, skipped = BrowserRecorder(tmp_path).draft()
+            assert skipped==0 and [s.action for s in case.steps]==["goto","fill","click"]
+            assert case.url==case.steps[0].value==url and case.steps[1].secret=="QA_PASSWORD"
+            assert case.steps[1].input_origin == login
+            raw=(tmp_path/"draft.json").read_text(encoding="utf-8")
+            assert all(x not in raw for x in ("sample-pass","session-","/callback","/signin"))
+            from qa_app.execution import execute
+            from qa_app.schema import Scenario
+            test=Scenario(name="Account",url=stand,steps=[
+                {"action":"goto","title":"Open","value":stand+"/private"},
+                {"action":"visible","title":"Check","locator":{"by":"role","value":"heading","name":"Account"}}])
+            selection=[("a"*32,test,case,None)]
+            for i in range(2):
+                result=execute(tmp_path/str(i),selection,channel,False,login_origin=login,stand_url=url)
+                assert result[0]["status"]=="passed", result
+            assert submitted==["session-0","session-1","session-2"]
+            blocked=execute(tmp_path/"blocked",selection,channel,False)
+            assert blocked[0]["status"]=="failed" and len(submitted)==3
+
+            base, _ = request.getfixturevalue("server")
+            with httpx.Client(base_url=base,trust_env=False,timeout=60) as client, \
+                 sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as b:
+                before=client.post("/api/cases",json={**case.model_dump(),"name":"Авторизация","role":"precondition"}).json()
+                page=b.new_page(viewport={"width":1050,"height":800})
+                page.goto(base+"/#project-main")
+                page.locator("#stand-url").fill(url)
+                page.locator("#login-origin").fill(login+"/signin?state=temporary")
+                page.locator("#save-project-config").click()
+                expect(page.get_by_text("Параметры проекта сохранены.")).to_be_visible()
+                page.reload()
+                expect(page.locator("#login-origin")).to_have_value(login)
+                page.get_by_role("link",name="Автотесты",exact=True).click()
+                page.get_by_role("button",name="Записать с предусловием").click()
+                expect(page.locator("#before-choice")).to_have_value(before["id"])
+                page.get_by_role("button",name="Начать запись",exact=True).click()
+                expect(page.locator("#live-steps")).to_contain_text("Включить проверку",timeout=15000)
+                expect(page.locator("#live-steps tbody tr")).to_have_count(1)
+                page.get_by_role("button",name="Сохранить тест",exact=True).click()
+                expect(page.get_by_text("Тест сохранён.",exact=True)).to_be_visible(timeout=10000)
+                saved=next(item for item in client.get("/api/cases").json() if item["role"]=="test")
+                assert saved["precondition"]==before["id"]
+                assert [s["action"] for s in saved["steps"]]==["click"]
+                result=client.post("/api/runs",json={"tests":[saved["id"]]}).json()
+                assert result["tests"][0]["status"]=="passed", result
+                assert len(submitted)==5 and len(set(submitted))==5
+        finally:
+            app.shutdown()
+            auth.shutdown()
+
+
 def test_picker_outline_tracks_layout_after_window_resize():
     from qa_app.capture_worker import SCRIPT
     with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:

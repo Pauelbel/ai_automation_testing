@@ -160,7 +160,7 @@ class BrowserRecorder:
         self._lock = RLock()
         self._check_lock = Lock()
 
-    def start(self, url, channel):
+    def start(self, url, channel, *, login_origin=None, precondition=None):
         origin(url)
         with self._lock:
             if self.status() != "idle":
@@ -172,7 +172,8 @@ class BrowserRecorder:
                 (self.path / name).unlink(missing_ok=True)
             try:
                 self.process = subprocess.Popen(
-                    [sys.executable, "-m", "qa_app.capture_worker", str(self.path), url] + ([channel] if channel else []),
+                    [sys.executable, "-m", "qa_app.capture_worker", str(self.path), url,
+                     channel or "", login_origin or "", precondition or ""],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             except OSError:
@@ -233,8 +234,9 @@ class BrowserRecorder:
             steps = [{'title': item.title, 'action': item.action,
                      'locator': item.locator.model_dump() if item.locator else None,
                      'value': item.value if item.action != 'fill' else None,
-                     'secret': item.secret} for item in items]
-            return {"steps":steps, "inspector":raw.get("inspector")}
+                     'secret': item.secret, 'input_origin': item.input_origin} for item in items]
+            return {"steps":steps, "inspector":raw.get("inspector"),
+                    "url":raw.get("url"), "precondition":raw.get("precondition")}
 
     def draft(self):
         with self._lock:

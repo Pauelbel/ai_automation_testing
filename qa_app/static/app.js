@@ -18,6 +18,7 @@ const currentProject = () => projects.find(item=>item.id===project);
 const artifact = path => path+"?project="+encodeURIComponent(project);
 let standUrl='', recorderStarting=false, liveSteps=[], liveSignature='';
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
+let recordBefore=null;
 const liveEdits=new Map(), liveDeleted=new Map();
 
 function setupSidebarResize(){
@@ -185,7 +186,8 @@ async function activateProject(id){
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
   resetLive();standUrl='';recorderStarting=false;q('stand-url').value='';
   q('open-recorder').disabled=true;editor.dataset.mode='case';
-  q('stand-url').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
+  q('login-origin').value='';
+  q('stand-url').disabled=q('login-origin').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
   editor.close();
   q('run-list').replaceChildren();
   q('run-filter').value='all';paintCases();paintProjects();
@@ -193,7 +195,7 @@ async function activateProject(id){
   paintTabs();
   if(id){
     await Promise.all([loadCases(),loadProjectConfig(),recording()]);
-    if(project===id)q('open-recorder').disabled=false;
+    if(project===id){q('open-recorder').disabled=false;updateRecorderEntry();}
   }
 }
 async function loadProjects(preferred=project){
@@ -429,39 +431,74 @@ async function loadCases(){
 }
 q('clear-selection').addEventListener('click',()=>{selected.clear();paintCases();q('select-visible')?.focus();});
 const templateSelect=q('allure-template');
+const loginInput=q('login-origin');
+function cleanLoginOrigin(){
+  loginInput.setCustomValidity('');
+  if(!loginInput.value)return;
+  try{
+    const url=new URL(loginInput.value);
+    if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.hostname.includes('*'))throw Error();
+    loginInput.value=url.origin;
+  }catch{
+    loginInput.setCustomValidity('Укажите точный HTTP(S)-адрес сервиса входа без логина и пароля.');
+  }
+}
+loginInput.addEventListener('change',cleanLoginOrigin);
+loginInput.addEventListener('input',()=>loginInput.setCustomValidity(''));
 function showTemplateHint(){
   q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint+' Выбор действует для новых прогонов.';
 }
 templateSelect.addEventListener('change',showTemplateHint);
 function paintProjectConfig(data){
   standUrl=data.url;q('stand-url').value=standUrl;
+  loginInput.value=data.login_origin||'';
+  loginInput.setCustomValidity('');
   q('stand-url').required=Boolean(standUrl);
   templateSelect.value=data.allure_template || 'awesome';
   showTemplateHint();
-  q('stand-url').disabled=templateSelect.disabled=q('save-project-config').disabled=false;
+  q('stand-url').disabled=loginInput.disabled=templateSelect.disabled=q('save-project-config').disabled=false;
+  updateRecorderEntry();
 }
 async function loadProjectConfig(){
   paintProjectConfig(await api('/api/project/config'));
 }
 q('project-config').addEventListener('submit',work(async()=>{
   const url=q('stand-url').value.trim() || undefined;
-  const data=await api('/api/project/config','PUT',{url,allure_template:templateSelect.value});
+  cleanLoginOrigin();
+  if(!loginInput.reportValidity())return;
+  const data=await api('/api/project/config','PUT',{url,login_origin:loginInput.value,allure_template:templateSelect.value});
   paintProjectConfig(data);
   notice('Параметры проекта сохранены.');
 }));
-q('open-recorder').addEventListener('click',work(async()=>{
+function availableBefore(){
+  return cases.filter(item=>item.role==='precondition'&&(!standUrl||new URL(item.url).origin===new URL(standUrl).origin));
+}
+q('choose-before').addEventListener('click',()=>{
+  q('before-choice').replaceChildren(...availableBefore().map(item=>new Option(item.name,item.id)));
+  q('record-before').showModal();
+});
+q('cancel-before').addEventListener('click',()=>q('record-before').close());
+q('record-before-form').addEventListener('submit',work(async()=>{
+  const before=availableBefore().find(item=>item.id===q('before-choice').value);
+  q('record-before').close();
+  if(!before||recordingState!=='idle')return;
+  await openRecording(before);
+}));
+q('open-recorder').addEventListener('click',work(()=>openRecording()));
+async function openRecording(before=null){
   if(recordingDraft){
     edit(recordingDraft,{draft:true});
     return;
   }
+  if(recordingState==='idle')recordBefore=before?.id||null;
   active=null;steps=[];q('step-list').replaceChildren();
   q('case-name').value=recordingName||'Новый UI-тест';
-  q('case-url').value=recordingUrl||standUrl;
+  q('case-url').value=recordingUrl||standUrl||before?.url||'';
   q('editor-notice').hidden=true;
   setEditorMode(recordingState==='idle'?'setup':'capture');
   editor.showModal();
   if(recordingState==='idle'){
-    if(standUrl)await startRecording();
+    if(standUrl||before)await startRecording();
     else q('case-url').focus();
   }else if(recordingState==='finished'&&recordingWorkflow==='draft'){
     await reviewRecording();
@@ -469,13 +506,13 @@ q('open-recorder').addEventListener('click',work(async()=>{
     paintLive(liveSteps,true);
     q('case-name').focus();
   }
-}));
+}
 async function startRecording(){
   if(recorderStarting||recordingState!=='idle'||!q('case-url').reportValidity())return;
   recordingUrl=q('case-url').value.trim();recordingName=q('case-name').value;
   recorderStarting=true;setEditorMode('capture');
   try{
-    await api('/api/recording/start','POST',{url:recordingUrl});
+    await api('/api/recording/start','POST',{url:recordingUrl,precondition:recordBefore});
     await recording();
   }catch(error){
     if(error.name!=='AbortError'&&recordingState==='idle')setEditorMode('setup');
@@ -697,7 +734,7 @@ q('edit-case').addEventListener('submit',work(async()=>{
   if(mode==='capture'&&recordingState==='recording'){await stopRecording(true);return;}
   editorBusy=true;updateEditorControls();
   try {
-    const saved=cases.find(x=>x.id===active);
+    const saved=mode==='draft'?recordingDraft:cases.find(x=>x.id===active);
     const data={name:q('case-name').value.trim(),url:q('case-url').value.trim(),role:saved?.role||'test',
       precondition:saved?.precondition??null,postcondition:saved?.postcondition??null,tags:saved?.tags||[],group:saved?.group??null,steps};
     if(mode==='draft'){
@@ -726,7 +763,7 @@ q('delete-case').addEventListener('click',()=>{
 function resetLive(){
   paintInspector(null);
   liveEdits.clear();liveDeleted.clear();liveSteps=[];liveSignature='';liveStepDialog.close();
-  recordingDraft=null;recordingName=recordingUrl='';
+  recordingDraft=null;recordBefore=null;recordingName=recordingUrl='';
   q('live-code').hidden=true;q('live-code-output').textContent='';
   q('live-steps').replaceChildren();
 }
@@ -770,7 +807,8 @@ function paintRecordingCode(items,url){
     return s;
   });
   try{
-    renderPython(output,items.length?scenarioCode({url,steps:previewSteps}):'');
+    const precondition=recordingDraft?.precondition||recordBefore;
+    renderPython(output,items.length?scenarioCode({url,steps:previewSteps,precondition},{includeConditions:true}):'');
   }catch{
     output.textContent='Проверь действие и локатор в редакторе шагов.';
   }
@@ -1145,6 +1183,7 @@ q('check-picked').addEventListener('click',work(async()=>{
 function updateRecorderEntry(){
   const draft=recordingState==='finished', recording=recordingState==='recording';
   const trigger=q('open-recorder');
+  q('choose-before').hidden=trigger.disabled||draft||recording||recorderStarting||!availableBefore().length;
   const label=draft?'Открыть черновик':recording?'Вернуться к записи':'Записать тест';
   if(trigger.textContent!==label)trigger.textContent=label;
   q('recorder-entry').classList.toggle('has-draft',draft);
@@ -1169,7 +1208,7 @@ function updateEditorControls(){
   updateRecorderEntry();
   const mode=editor.dataset.mode, capture=mode==='capture', legacy=recordingWorkflow!=='draft';
   const busy=editorBusy||recorderStarting||stopping||mode==='loading';
-  q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy;
+  q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy||Boolean(recordBefore&&!inspector);
   for(const control of toolButtons)control.disabled=busy||toolBusy;
   q('close-edit').disabled=busy;
   q('delete-case').hidden=mode!=='case'||!active;
@@ -1190,7 +1229,8 @@ function updateEditorControls(){
   else if(mode==='draft')message='Запись завершена. Чтобы начать новую запись, сохрани тест или удали черновик.';
   else if(mode==='unavailable')message='Не удалось открыть черновик.';
   else if(capture){
-    if(recorderStarting&&recordingState==='idle')message='Открываю браузер стенда…';
+    if(recordBefore&&!inspector&&!stopping)message='Выполняется предусловие «'+(cases.find(x=>x.id===recordBefore)?.name||'Вход')+'». Дождись начала записи.';
+    else if(recorderStarting&&recordingState==='idle')message='Открываю браузер стенда…';
     else if(stopping)message=saveAfterStop?'Завершаю запись и сохраняю тест…':'Останавливаю запись…';
     else if(recordingState==='finished')message='Запись остановлена.';
     else if(inspector?.paused)message='Запись на паузе';
@@ -1238,7 +1278,8 @@ async function recording(){
     if(!toolBusy&&state.inspector)paintInspector(state.inspector);
     if(Array.isArray(captured)){
       liveSteps=captured.map(describeRecordedClick);
-      if(!recordingUrl)recordingUrl=captured.find(step=>step.action==='goto')?.value||'';
+      recordBefore=state.precondition||null;
+      if(!recordingUrl)recordingUrl=state.url||captured.find(step=>step.action==='goto')?.value||'';
       if(editor.open&&editor.dataset.mode==='capture'){
         if(recordingUrl)q('case-url').value=recordingUrl;
         paintLive(liveSteps);
@@ -1636,7 +1677,14 @@ function scenarioCode(entry,{includeConditions=false}={}){
   const lines=['import os','from playwright.sync_api import expect','','','def test_recorded_scenario(page):'];
   const emit=(scenario,indent,initialize)=>{
     if(initialize&&scenario.steps[0]?.action!=='goto')lines.push(indent+'page.goto('+pyString(scenario.url)+', wait_until="domcontentloaded")');
-    scenario.steps.forEach(step=>{lines.push(indent+'# '+step.title.replace(/[\r\n]+/g,' '));lines.push(indent+pyStep(step));});
+    scenario.steps.forEach(step=>{
+      lines.push(indent+'# '+step.title.replace(/[\r\n]+/g,' '));
+      if(step.input_origin && step.action==='fill'){
+        lines.push(indent+'if page.evaluate("location.origin") != '+pyString(step.input_origin)+':');
+        lines.push(indent+'    raise RuntimeError("Проверьте адрес страницы входа")');
+      }
+      lines.push(indent+pyStep(step));
+    });
   };
   if(after)lines.push('    try:');
   const indent=after?'        ':'    ';
