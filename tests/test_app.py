@@ -26,15 +26,33 @@ def client(tmp_path):
         yield http
 
 
-def test_imports_codegen_without_running_python():
+def test_imports_codegen_without_running_python(tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_KEY_DIR", str(tmp_path / "profile"))
     scenario = parse_recording(SOURCE, DEMO, "Проверка")
     assert [s.action for s in scenario.steps] == ["goto", "click", "has_text"]
     assert scenario.steps[1].locator.name == "Включить проверку"
     with pytest.raises(ValueError, match="Строка"):
         parse_recording(SOURCE + "    __import__('os').system('never')\n", DEMO, "Проверка")
-    result = parse_recording(SOURCE + "    page.get_by_label('Пароль').fill('secret')\n", DEMO, "Проверка")
-    assert result.steps[-1].value is None and result.steps[-1].secret == "QA_PASSWORD"
+    result = parse_recording(SOURCE + "    page.get_by_label('Пароль').fill('secret')\n", DEMO, "Проверка", project_dir=tmp_path)
+    assert result.steps[-1].value is None and result.steps[-1].password_token
     assert "secret" not in result.model_dump_json().replace('"secret"', "")
+
+
+def test_password_is_bound_to_project_stand_and_form(tmp_path, monkeypatch):
+    from qa_app.passwords import seal, unseal, PasswordError
+    monkeypatch.setenv("QA_KEY_DIR", str(tmp_path / "profile"))
+    login = "https://login.example.com"
+    token = seal("test only", tmp_path, DEMO, login)
+    assert unseal(token, tmp_path, DEMO, login) == "test only"
+    for args in [(tmp_path / "other", DEMO, login), (tmp_path, login, login),
+                 (tmp_path, DEMO, DEMO), (tmp_path, DEMO, login+":8443")]:
+        with pytest.raises(PasswordError):
+            unseal(token, *args)
+    with pytest.raises(PasswordError):
+        unseal(token[:-5], tmp_path, DEMO, login)
+    monkeypatch.setenv("QA_KEY_DIR", str(tmp_path / "another-profile"))
+    with pytest.raises(PasswordError):
+        unseal(token, tmp_path, DEMO, login)
 
 
 def test_refuses_cross_origin_jump_and_invalid_step():

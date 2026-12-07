@@ -12,7 +12,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends libatomic1 xvfb xauth openbox x11vnc novnc websockify \
     && python -m playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 qa && install -d -o qa -g qa /data
+    && useradd --create-home --uid 10001 qa && install -d -o qa -g qa /data \
+    && install -d -m 700 -o qa -g qa /home/qa/.ai-automation-testing
 RUN python -m playwright install chromium
 COPY --from=reports /usr/local/bin/node /usr/local/bin/node
 COPY --from=reports /opt/reports /opt/reports

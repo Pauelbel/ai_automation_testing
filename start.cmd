@@ -15,7 +15,7 @@ if errorlevel 1 (
   echo Cannot use .venv. Create a new environment on this PC. See README.md.
   exit /b 1
 )
-"%PY%" -c "import uvicorn, fastapi, pydantic, playwright.sync_api, httpx" >nul 2>&1
+"%PY%" -c "import uvicorn, fastapi, pydantic, playwright.sync_api, httpx; from cryptography.hazmat.primitives.ciphers.aead import AESGCM" >nul 2>&1
 if errorlevel 1 (
   echo Installing project dependencies into .venv...
   "%PY%" -m pip install -r requirements.txt

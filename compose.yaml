@@ -13,6 +13,8 @@ services:
       QA_OLLAMA_URL: http://host.docker.internal:11434
     volumes:
       - qa-data:/data
+      - qa-keys:/home/qa/.ai-automation-testing
 
 volumes:
   qa-data:
+  qa-keys:

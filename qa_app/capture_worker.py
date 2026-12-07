@@ -11,6 +11,7 @@ from playwright.sync_api import Error as BrowserError, sync_playwright
 from .schema import Locator, RecorderTool, Scenario, Step, origin
 from .execution import allowed_origins, locate, select_page, sequence
 from .store import Store
+from .passwords import PasswordError, seal
 from .locator_options import LiveOptions
 from .browsers import BROWSERS, launch_browser
 
@@ -141,7 +142,7 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
             skipped += 1
 
     def event(source, data):
-        nonlocal skipped, dirty
+        nonlocal skipped, dirty, error
         frame = source["frame"]
         if not isinstance(data, dict) or not isinstance(data.get("action"),str):
             return
@@ -187,10 +188,21 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
             if action == "fill" and origin(frame.url) != stand:
                 parsed = urlsplit(frame.url)
                 input_origin = f"{parsed.scheme}://{parsed.netloc}"
+            value = "Enter" if action == "press" else data.get("value")
+            token = None
+            if action == "fill" and data.get("secret") is True:
+                if not isinstance(value, str) or len(value) > 2048:
+                    skipped += 1
+                    dirty = True
+                    return
+                token = seal(value, folder.parent, start_url, frame.url)
+                value = None
             add({"action":action,"title":title,"locator":locator, "input_origin":input_origin,
-                 "value":"Enter" if action=="press" else data.get("value"),
-                 "secret":"QA_PASSWORD" if action=="fill" and data.get("secret") is True else None},
+                 "value":value, "password_token":token},
                 coalesce=action=="fill")
+        except PasswordError as exc:
+            error = str(exc)
+            dirty = True
         except ValueError:
             skipped += 1
 
@@ -237,6 +249,7 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
                 context, page = select_page(browser, url, login_origin=login_origin, recording=True)
                 rows = []
                 failed = sequence(page, before, rows, initialize=True, as_precondition=True,
+                                  project_dir=folder.parent,
                                   cancelled=(folder / "stop").exists)
                 if failed or page.is_closed() or (folder / "stop").exists():
                     error = (f"Предусловие «{before.name}», шаг {len(rows)} «{rows[-1]['name']}». {failed[1]}"

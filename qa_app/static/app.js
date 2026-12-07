@@ -685,8 +685,10 @@ function paintSteps(expand=null){
     grid.append(label('Действие',selectField(actions,s.action,(v)=>{steps[i]=newStep(v);paintSteps();})),
       label('Описание в отчёте',field(s.title,v=>s.title=v,{required:true,maxLength:180},wrappingField())));
     if(s.locator)addLocatorField(grid,s,i);
-    if(needsValue.has(s.action)&&!s.secret)grid.append(label(s.action==='goto'?'Адрес страницы':'Значение',field(s.value,v=>s.value=v,{required:!['fill','has_value'].includes(s.action),maxLength:2048})));
-    if(s.action==='fill')grid.append(label('Переменная окружения вместо текста',field(s.secret,v=>{s.secret=v||null;if(v)s.value=null;else if(s.value==null)s.value='';},{placeholder:'Например QA_PASSWORD'})));
+    if(s.password_token)grid.append(el('small','Пароль сохранён локально и подставится при запуске.'));
+    else if(s.secret==='QA_PASSWORD')grid.append(el('small','В старой записи нет пароля. Для входа без переменной окружения запишите авторизацию заново.'));
+    else if(s.secret)grid.append(label('Переменная окружения',field(s.secret,v=>s.secret=v,{required:true})));
+    else if(needsValue.has(s.action))grid.append(label(s.action==='goto'?'Адрес страницы':'Значение',field(s.value,v=>s.value=v,{required:!['fill','has_value'].includes(s.action),maxLength:2048})));
     const summary=el('summary');
     function updateSummary(){
       summary.textContent=(i+1)+'. '+s.title;
@@ -1668,13 +1670,15 @@ function pyStep(s){
   if(s.action==='is_checked')return 'expect('+selector+').to_be_checked()';
   if(s.action==='is_unchecked')return 'expect('+selector+').not_to_be_checked()';
   const withValue=['fill','press','select_option'].includes(s.action);
-  const arg=s.secret?'os.environ['+pyString(s.secret)+']':withValue?pyString(s.value):'';
+  const arg=s.password_token||s.has_password?'getpass("Пароль тестового аккаунта: ")':
+    s.secret?'os.environ['+pyString(s.secret)+']':withValue?pyString(s.value):'';
   return selector+'.'+s.action+'('+arg+')';
 }
 function scenarioCode(entry,{includeConditions=false}={}){
   const before=includeConditions?cases.find(x=>x.id===entry.precondition):null;
   const after=includeConditions?cases.find(x=>x.id===entry.postcondition):null;
   const lines=['import os','from playwright.sync_api import expect','','','def test_recorded_scenario(page):'];
+  if([before,entry,after].some(item=>item?.steps.some(s=>s.password_token||s.has_password)))lines.unshift('from getpass import getpass');
   const emit=(scenario,indent,initialize)=>{
     if(initialize&&scenario.steps[0]?.action!=='goto')lines.push(indent+'page.goto('+pyString(scenario.url)+', wait_until="domcontentloaded")');
     scenario.steps.forEach(step=>{

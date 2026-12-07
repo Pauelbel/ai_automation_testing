@@ -389,6 +389,7 @@ def create_app(data_dir=None, channel=None):
         try:
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, headed,
+                    project_dir=store.path.parent,
                     stand_url=store.setting("stand_url"), login_origin=store.setting("login_origin"),
                     screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
             except (BrowserError, OSError):

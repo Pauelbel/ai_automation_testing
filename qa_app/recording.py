@@ -1,5 +1,6 @@
 import ast
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -9,6 +10,7 @@ from pathlib import Path
 from threading import Lock, RLock
 
 from .schema import Locator, Scenario, Step, origin
+from .passwords import seal
 
 BY = {"get_by_role":"role", "get_by_text":"text", "get_by_label":"label",
       "get_by_placeholder":"placeholder", "get_by_test_id":"test_id",
@@ -49,7 +51,7 @@ def simple_loc(node, depth=1):
     return Locator(by=BY[call.attr], value=literal(node.args[0]), within=parent, **kwargs)
 
 
-def parse_recording(source, url, name):
+def parse_recording(source, url, name, *, project_dir=None):
     if len(source) > 160_000:
         raise ValueError("Запись слишком большая. Разбейте действия на несколько тестов.")
     try:
@@ -87,11 +89,13 @@ def parse_recording(source, url, name):
                 if len(node.args) != n:
                     raise ValueError("Действие содержит лишние или отсутствующие параметры.")
                 value = literal(node.args[0]) if n else None
-            secret = None
+            token = None
             if action == "fill" and locator and any(w in (locator.value + " " + (locator.name or "")).casefold()
                                                     for w in ("password", "passwd", "парол", "pwd", "secret", "token")):
-                value, secret = None, "QA_PASSWORD"
-            steps.append(Step(action=action, title=ACTIONS[action], locator=locator, value=value, secret=secret))
+                folder = project_dir or os.environ.get("QA_DATA_DIR", ".qa-data")
+                token = seal(value, folder, url, url)
+                value = None
+            steps.append(Step(action=action, title=ACTIONS[action], locator=locator, value=value, password_token=token))
         except ValueError as exc:
             raise ValueError(f"Строка {line.lineno}: {exc}") from None
     return Scenario(name=name, url=url, steps=steps)
@@ -234,7 +238,8 @@ class BrowserRecorder:
             steps = [{'title': item.title, 'action': item.action,
                      'locator': item.locator.model_dump() if item.locator else None,
                      'value': item.value if item.action != 'fill' else None,
-                     'secret': item.secret, 'input_origin': item.input_origin} for item in items]
+                     'secret': item.secret, 'has_password': bool(item.password_token),
+                     'input_origin': item.input_origin} for item in items]
             return {"steps":steps, "inspector":raw.get("inspector"),
                     "url":raw.get("url"), "precondition":raw.get("precondition")}
 

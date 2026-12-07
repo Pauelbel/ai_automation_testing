@@ -48,8 +48,10 @@
     return {by:'css',value:parts.join(' > ')||'body'};
   }
   function sensitive(node) {
-    return node.type==='password' || /pass(word|wd)?|парол|pwd|token|secret|api.?key|otp|credit.?card|cc-number|cc-csc/i
-      .test([node.name,node.id,node.autocomplete,node.getAttribute('aria-label'),node.labels?.[0]?.textContent].join(' '));
+    const hints=[node.name,node.id,node.autocomplete,node.placeholder,node.getAttribute('aria-label'),node.labels?.[0]?.textContent].join(' ');
+    if(/one-time-code|otp|token|secret|api.?key|credit.?card|cc-number|cc-csc/i.test(hints))return 'omit';
+    if(node.type==='password'||/pass(word|wd)?|парол|pwd/i.test(hints))return 'password';
+    return null;
   }
   function publish(action,node,value,secret) {
     try {
@@ -173,7 +175,8 @@
     if(tool||!e.isTrusted||!(e.target instanceof Element))return;
     const node=e.target;
     if(node.matches('textarea, input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number]')) {
-      const secret=sensitive(node);publish('fill',node,secret?null:node.value,secret);
+      const kind=sensitive(node);
+      publish('fill',node,kind==='omit'?null:node.value,Boolean(kind));
     }
   }
   document.addEventListener('input',input,true);

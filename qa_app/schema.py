@@ -69,6 +69,7 @@ class Step(Strict):
     locator: Locator | None = None
     value: Annotated[str, Field(max_length=2048)] | None = None
     secret: Annotated[str, Field(pattern=r"^[A-Z_][A-Z0-9_]{0,80}$")] | None = None
+    password_token: Annotated[str, Field(min_length=40, max_length=12000, pattern=r"^[A-Za-z0-9_=-]+$")] | None = None
     input_origin: Annotated[str, Field(max_length=512)] | None = None
 
     @model_validator(mode="after")
@@ -79,10 +80,12 @@ class Step(Strict):
             origin(self.value)
         elif not self.locator:
             raise ValueError("Добавьте локатор для действия.")
+        if self.password_token and (self.action != "fill" or self.value is not None or self.secret):
+            raise ValueError("Пароль можно использовать только для заполнения поля.")
         if self.secret and (self.action != "fill" or self.value is not None):
             raise ValueError("Секрет выбирается вместо текста и только для заполнения.")
         valued = {"fill", "press", "select_option", "has_text", "has_value"}
-        if self.action in valued and self.value is None and not self.secret:
+        if self.action in valued and self.value is None and not (self.secret or self.password_token):
             raise ValueError("Укажите значение для действия.")
         if self.action != "goto" and self.action not in valued and self.value is not None:
             raise ValueError("У этого действия нет значения.")

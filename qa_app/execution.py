@@ -13,6 +13,7 @@ from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTi
 
 from .schema import AllureTemplate, Step, origin
 from .browsers import launch_browser
+from .passwords import PasswordError, unseal
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
        "test_id":"get_by_test_id", "title":"get_by_title", "alt":"get_by_alt_text"}
@@ -99,7 +100,7 @@ class LoginError(RuntimeError):
     pass
 
 
-def apply_step(page, step):
+def apply_step(page, step, *, project_dir=None, stand=None):
     if step.action == "goto":
         page.goto(step.value, wait_until="domcontentloaded")
         return
@@ -113,6 +114,16 @@ def apply_step(page, step):
     elif step.action in {"is_checked", "is_unchecked"}:
         expect(locator).to_be_checked(checked=step.action=="is_checked", timeout=5000)
     elif step.action == "fill":
+        if step.password_token:
+            if project_dir is None or not stand:
+                raise LoginError("Откройте сценарий в проекте, где записан вход.")
+            field = locator.element_handle()
+            if not field:
+                raise LoginError("Не найдено поле пароля.")
+            # Bind decryption to the actual element's document, even after redirects.
+            form = field.evaluate("node => node.ownerDocument.location.origin")
+            field.fill(unseal(step.password_token, project_dir, stand, form))
+            return
         value = os.getenv(step.secret) if step.secret else step.value
         if value is None:
             raise RuntimeError(f"Переменная {step.secret} не задана.")
@@ -137,11 +148,13 @@ def apply_step(page, step):
 
 
 def step_error(exc, step):
-    if isinstance(exc, LoginError):
+    if isinstance(exc, (LoginError, PasswordError)):
         return str(exc)
     if isinstance(exc, AssertionError):
         return "Проверка не прошла: условие не выполнено или локатор не определяет один элемент."
     if step and step.secret and not os.getenv(step.secret):
+        if step.secret == "QA_PASSWORD":
+            return "Старая запись не содержит пароль. Запишите авторизацию заново и выберите её в предусловиях."
         return f"Переменная {step.secret} не задана."
     if isinstance(exc, BrowserError):
         message = str(exc)
@@ -174,7 +187,7 @@ def locator_description(locator):
 
 
 def failure_parameters(page, step):
-    if not step.locator or step.secret:
+    if not step.locator or step.secret or step.password_token:
         return []
     params = [{"name":"Локатор", "value":locator_description(step.locator)}]
     if step.action == "has_text":
@@ -201,7 +214,7 @@ def failure_parameters(page, step):
     return params
 
 
-def sequence(page, case, records, initialize=False, *, as_precondition=False, cancelled=None):
+def sequence(page, case, records, initialize=False, *, as_precondition=False, cancelled=None, project_dir=None):
     if initialize and case.steps[0].action != "goto":
         navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
         try:
@@ -221,7 +234,7 @@ def sequence(page, case, records, initialize=False, *, as_precondition=False, ca
         row = {"name": step.title, "start": now(), "stage": "finished"}
         records.append(row)
         try:
-            apply_step(page, step)
+            apply_step(page, step, project_dir=project_dir, stand=case.url)
             if as_precondition and index == len(case.steps)-1:
                 stand = origin(case.url)
                 try:
@@ -247,7 +260,7 @@ def write_json(path, data):
 
 
 def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, video_on_failure=False,
-            stand_url=None, login_origin=None):
+            stand_url=None, login_origin=None, project_dir=None):
     results = run_dir / "allure-results"
     results.mkdir(parents=True)
     records = []
@@ -277,11 +290,13 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                         fixture = {"name": f"Предусловие: {before.name}", "stage": "finished",
                                    "start": now(), "steps": []}
                         before_rows.append(fixture)
-                        failure = sequence(page, before, fixture["steps"], initialize=True, as_precondition=True)
+                        failure = sequence(page, before, fixture["steps"], initialize=True, as_precondition=True,
+                                           project_dir=project_dir)
                         fixture.update(stop=now(), status="failed" if failure else "passed")
                     if not failure:
                         failed_phase = "test"
-                        failure = sequence(page, case, steps, initialize=not before or page.url == "about:blank")
+                        failure = sequence(page, case, steps, initialize=not before or page.url == "about:blank",
+                                           project_dir=project_dir)
                 except (BrowserError, AssertionError, RuntimeError) as exc:
                     failure = (None, step_error(exc, None))
                 finally:
@@ -303,7 +318,8 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                             fixture = {"name":f"Постусловие: {after.name}", "stage":"finished",
                                        "start":now(), "steps":[]}
                             after_rows.append(fixture)
-                            failed_after = sequence(page, after, fixture["steps"], initialize=page.url == "about:blank")
+                            failed_after = sequence(page, after, fixture["steps"], initialize=page.url == "about:blank",
+                                                    project_dir=project_dir)
                             fixture.update(stop=now(), status="failed" if failed_after else "passed")
                             if failed_after:
                                 failure_screenshot(fixture["steps"])
