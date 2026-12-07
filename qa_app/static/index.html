@@ -2,7 +2,7 @@
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=55">
-<script defer src="/static/app.js?v=60"></script></head>
+<script defer src="/static/app.js?v=61"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -164,9 +164,11 @@
           <button id="ai-refresh" type="button" class="subtle">Найти модели</button>
         </div>
         <small id="ai-url-help">Можно вставить полный адрес с окончанием /v1/chat/completions.</small>
+        <label class="inline" id="ai-tls-row" hidden><input type="checkbox" id="ai-verify-tls" aria-describedby="ai-tls-warning">Проверять сертификат сервера</label>
+        <small id="ai-tls-warning" role="status" hidden></small>
         <label>Ключ API (необязательно)<input id="ai-key" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="ai-key-help"></label>
         <label class="inline" id="ai-clear-row" hidden><input type="checkbox" id="ai-clear">Удалить ключ</label>
-        <small id="ai-key-help">Введи ключ без Bearer. При смене адреса или перезапуске сервера введи его заново.</small>
+        <small id="ai-key-help">Введи ключ без Bearer. Он сохранится в зашифрованном виде для этого проекта и адреса.</small>
         <label for="ai-model">Имя модели</label>
         <div class="api-model-row">
           <input id="ai-model" list="ai-models" maxlength="200" placeholder="Выбери из списка или введи вручную" spellcheck="false" aria-describedby="ai-model-state">

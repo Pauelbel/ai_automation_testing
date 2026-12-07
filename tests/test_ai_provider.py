@@ -1,4 +1,5 @@
 import json
+import ssl
 from unittest.mock import patch
 
 import httpx
@@ -14,12 +15,13 @@ ACTION = {"url":"http://localhost/demo", "locator":{"by":"css","value":"#go"}, "
 
 
 @pytest.fixture
-def client(tmp_path):
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_KEY_DIR",str(tmp_path/"profile"))
     with TestClient(create_app(tmp_path), base_url="http://localhost") as session:
         yield session
 
 
-def test_key_is_write_only_bound_to_project_and_endpoint(client, tmp_path):
+def test_key_is_write_only_bound_to_project_and_endpoint(client, tmp_path, monkeypatch):
     secret = "local-placeholder-key"
     other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
     saved = client.put(SETTINGS, json={**CONFIG, "api_key":secret})
@@ -29,18 +31,58 @@ def test_key_is_write_only_bound_to_project_and_endpoint(client, tmp_path):
     assert client.put(SETTINGS,json={**CONFIG,"model":"next"}).json()["has_key"]
     assert all(secret.encode() not in path.read_bytes() for path in tmp_path.rglob("*.sqlite3"))
     with TestClient(create_app(tmp_path), base_url="http://localhost") as fresh:
-        assert fresh.get(SETTINGS).json()["needs_key"]
-        assert fresh.post("/api/ollama/suggest",json=ACTION).status_code==409
+        assert fresh.get(SETTINGS).json()["has_key"]
+        assert not fresh.get(SETTINGS).json()["needs_key"]
+        with monkeypatch.context() as other_profile:
+            other_profile.setenv("QA_KEY_DIR",str(tmp_path/"missing"))
+            assert fresh.get(SETTINGS).json()["needs_key"]
+            assert fresh.post("/api/ollama/suggest",json=ACTION).status_code==409
+            assert fresh.put(SETTINGS,json=CONFIG).json()["needs_key"]
+        assert fresh.get(SETTINGS).json()["has_key"]
     assert not client.put(SETTINGS,json={**CONFIG,"base_url":"https://other.example/v1"}).json()["has_key"]
     client.put(SETTINGS,json={**CONFIG,"api_key":secret}).raise_for_status()
     assert not client.put(SETTINGS,json={**CONFIG,"clear_key":True}).json()["has_key"]
+    with TestClient(create_app(tmp_path), base_url="http://localhost") as fresh:
+        assert not fresh.get(SETTINGS).json()["has_key"]
     with patch("qa_app.ollama.models",return_value=["local"]):
         client.put("/api/ollama/model",json={"model":"local"}).raise_for_status()
     assert client.get(SETTINGS).json()["provider"]=="ollama"
 
 
+def test_certificate_choice_and_key_survive_restart_only_for_saved_connection(client, tmp_path):
+    assert client.get(SETTINGS).json()["verify_tls"] is False
+    settings=CONFIG
+    saved=client.put(SETTINGS,json={**settings,"api_key":"test-key"}).json()
+    assert saved["verify_tls"] is False
+    calls=[]
+    real=httpx.Client
+    def provider(**kw):
+        verify=kw["verify"]
+        assert verify is False or (verify.check_hostname and verify.verify_mode==ssl.CERT_REQUIRED)
+        calls.append((verify is not False,kw["headers"].get("Authorization")))
+        def serve(request):
+            if request.method=="GET":
+                return httpx.Response(200,json={"data":[{"id":"test/chat"}]})
+            return httpx.Response(200,json={"choices":[{"message":{"content":'{"by":"text","value":"Go"}'}}]})
+        return real(transport=httpx.MockTransport(serve),**kw)
+    with TestClient(create_app(tmp_path),base_url="http://localhost") as fresh, \
+         patch("qa_app.ai_provider.httpx.Client",side_effect=provider), \
+         patch("qa_app.main.verify_locator",return_value={"matches":1,"visible":True}):
+        assert fresh.get(SETTINGS).json()==saved
+        fresh.post(SETTINGS+"/models",json={"base_url":CONFIG["base_url"]}).raise_for_status()
+        fresh.post(SETTINGS+"/probe",json=settings).raise_for_status()
+        fresh.post("/api/ollama/suggest",json=ACTION).raise_for_status()
+        fresh.post(SETTINGS+"/probe",json={**CONFIG,"verify_tls":True}).raise_for_status()
+        fresh.post(SETTINGS+"/probe",json={**CONFIG,"base_url":"https://models.example/other"}).raise_for_status()
+        fresh.put(SETTINGS,json={**CONFIG,"verify_tls":True}).raise_for_status()
+        assert fresh.put(SETTINGS,json=CONFIG).json()["verify_tls"]
+        fresh.post(SETTINGS+"/probe",json=CONFIG).raise_for_status()
+        fresh.post("/api/ollama/suggest",json=ACTION).raise_for_status()
+    assert calls==[(False,"Bearer test-key")]*3+[(True,"Bearer test-key"),(False,None)]+[(True,"Bearer test-key")]*2
+
+
 @pytest.mark.parametrize("url",["file:///tmp/no","https://usr:pw@example.org/v1","https://example.org?key=value",
-                               "http://public.example/v1","https://example.org/#url","http://169.254.169.254"])
+                               "ftp://public.example/v1","https://example.org/#url","http://169.254.169.254"])
 def test_invalid_endpoint(client,url):
     assert client.put(SETTINGS,json={**CONFIG,"base_url":url,"api_key":"example"}).status_code==422
 
@@ -65,9 +107,11 @@ def test_discovery_is_read_only_and_keeps_keys_on_their_endpoint(client):
         client.post(path,json={**params,"clear_key":True}).raise_for_status()
         client.post(path,json={"base_url":"https://another.example"}).raise_for_status()
         client.post(path,json={**params,"api_key":"temporary-key"}).raise_for_status()
-        assert client.post(path,json={"base_url":"http://untrusted.example"}).status_code==422
+        client.post(path,json={"base_url":"http://models.example"}).raise_for_status()
+        client.post(path,json={"base_url":"http://192.168.1.23:8000/v1/chat/completions"}).raise_for_status()
     assert calls == [("models.example","Bearer saved-key"),("models.example",None),("models.example",None),
-                     ("another.example",None),("models.example","Bearer temporary-key")]
+                     ("another.example",None),("models.example","Bearer temporary-key"),
+                     ("models.example",None),("192.168.1.23",None)]
     assert client.get(SETTINGS).json()==original
 
 

@@ -1516,10 +1516,22 @@ function endpointFields(){
   try{url=new URL(base_url);}catch{throw Error('Укажи полный адрес API с http:// или https://.');}
   if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)
     throw Error('Укажи адрес API без логина, пароля и параметров.');
-  if(url.protocol==='http:'&&!['localhost','127.0.0.1','[::1]','host.docker.internal'].includes(url.hostname))
-    throw Error('Для удалённого API нужен HTTPS.');
-  return {base_url,api_key:q('ai-key').value.trim()||null,clear_key:q('ai-clear').checked};
+  return {base_url,api_key:q('ai-key').value.trim()||null,clear_key:q('ai-clear').checked,
+    verify_tls:url.protocol==='https:'&&q('ai-verify-tls').checked};
 }
+function showTlsOption(){
+  const address=q('ai-url').value.trim(), warning=q('ai-tls-warning');
+  const https=/^https:\/\//i.test(address);
+  q('ai-tls-row').hidden=!https;
+  warning.textContent=/^http:\/\//i.test(address)?'HTTP передаёт ключ и данные теста без шифрования. Используй только в доверенной сети.':
+    https&&!q('ai-verify-tls').checked?'Без проверки сертификата при подмене сервера могут перехватить ключ и данные теста.':'';
+  warning.hidden=!warning.textContent;
+}
+q('ai-verify-tls').addEventListener('change',()=>{
+  cancelDiscovery();
+  showTlsOption();
+  modelState.textContent='Нажми «Найти модели» или проверь модель с новыми настройками.';
+});
 function discoverModels(delay=0){
   cancelDiscovery();
   modelList.replaceChildren();
@@ -1570,6 +1582,7 @@ q('ai-probe').addEventListener('click',async()=>{
 q('ai-url').addEventListener('input',()=>{
   // A key typed for one endpoint must never follow an edited address.
   q('ai-key').value='';modelInput.value='';
+  showTlsOption();
   q('ai-clear').checked=false;q('ai-key').disabled=false;
   q('ai-clear-row').hidden=true;
   q('ai-key').placeholder='Если требуется провайдером';
@@ -1588,6 +1601,8 @@ function paintConnection(data){
     (data.model?'Активная модель — '+data.model+'.':'Модель не выбрана.')+
     (data.needs_key?' Введи ключ повторно или выбери «Удалить ключ».':'');
   q('ai-url').value=data.base_url;
+  q('ai-verify-tls').checked=data.verify_tls===true;
+  showTlsOption();
   modelInput.value=data.base_url?data.model:'';
   q('ai-key').value='';q('ai-key').disabled=false;
   q('ai-key').placeholder=data.has_key?'Ключ задан. Оставь пустым, чтобы сохранить его.':'Если требуется провайдером';

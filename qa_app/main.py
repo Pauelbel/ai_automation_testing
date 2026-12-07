@@ -480,7 +480,10 @@ def create_app(data_dir=None, channel=None):
 
     @app.put("/api/settings/ai")
     def set_ai_settings(payload:APISettings, store=Depends(get_store)):
-        return connections.save(store, payload)
+        try:
+            return connections.save(store, payload)
+        except PasswordError as exc:
+            raise HTTPException(503, str(exc)) from None
 
     @app.get("/api/ollama/models")
     def model_list(store=Depends(get_store)):

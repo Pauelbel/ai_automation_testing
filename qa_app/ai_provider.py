@@ -1,16 +1,17 @@
-"""Project connections. API keys stay in memory and never enter project files."""
+"""Project connections with encrypted, endpoint-specific API keys."""
 import json
 import re
 import ssl
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 from threading import RLock
 from urllib.parse import urlsplit
-from weakref import WeakKeyDictionary
 
 import httpx
 from pydantic import Field, SecretStr, field_validator, model_validator
 
+from .passwords import PasswordError, seal_api_key, unseal_api_key
 from .schema import Strict
 
 
@@ -18,6 +19,12 @@ class APIEndpoint(Strict):
     base_url: str = Field(min_length=8, max_length=1024)
     api_key: SecretStr | None = Field(default=None, max_length=4096)
     clear_key: bool = False
+    verify_tls: bool = Field(default=False, strict=True)
+
+    def tls_for(self, previous_url, previous_choice):
+        if self.base_url == previous_url and "verify_tls" not in self.model_fields_set:
+            return previous_choice
+        return self.verify_tls
 
     @field_validator("base_url")
     @classmethod
@@ -27,8 +34,12 @@ class APIEndpoint(Strict):
         if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None
                 or parts.port == 0 or any(c in value for c in "\\?#") or any(c.isspace() for c in value)):
             raise ValueError("Некорректный адрес API")
-        if parts.scheme == "http" and parts.hostname not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
-            raise ValueError("Для удалённого API нужен HTTPS")
+        try:
+            address = ip_address(parts.hostname)
+        except ValueError:
+            address = None
+        if address and address.is_link_local:
+            raise ValueError("Служебный адрес недоступен для подключения модели")
         root = value.rstrip("/").removesuffix("/chat/completions")
         return root if urlsplit(root).path else root + "/v1"
 
@@ -63,15 +74,16 @@ class Connection:
     base_url: str = ""
     api_key: str = field(default="", repr=False)
     needs_key: bool = False
+    verify_tls: bool = False
 
     def public(self):
         return {"provider":"openai" if self.base_url else "ollama", "model":self.model,
-                "base_url":self.base_url, "has_key":bool(self.api_key), "needs_key":self.needs_key}
+                "base_url":self.base_url, "has_key":bool(self.api_key), "needs_key":self.needs_key,
+                "verify_tls":self.verify_tls}
 
 
 class ProjectConnections:
     def __init__(self):
-        self.keys = WeakKeyDictionary()
         self.lock = RLock()
 
     def get(self, store):
@@ -80,10 +92,16 @@ class ProjectConnections:
             if not config:
                 return Connection(store.setting("model"))
             data = json.loads(config)
-            url, key = self.keys.get(store, ("", ""))
-            if url != data["base_url"]:
-                key = ""
-            return Connection(data["model"], data["base_url"], key, data["requires_key"] and not key)
+            key = ""
+            if data.get("key_token"):
+                try:
+                    key = unseal_api_key(data["key_token"], store.path.parent, data["base_url"])
+                except PasswordError:
+                    # Keep the ciphertext if the profile is temporarily unavailable.
+                    return Connection(data["model"], data["base_url"], needs_key=True,
+                                      verify_tls=data.get("verify_tls", False))
+            return Connection(data["model"], data["base_url"], key, data["requires_key"] and not key,
+                              data.get("verify_tls", False))
 
     def preview(self, store, settings):
         old = self.get(store)
@@ -92,22 +110,29 @@ class ProjectConnections:
         if settings.api_key:
             key = settings.api_key.get_secret_value()
         needs_key = same and old.needs_key and not key and not settings.clear_key
-        return Connection(old.model if same else None, settings.base_url, key, needs_key)
+        return Connection(old.model if same else None, settings.base_url, key, needs_key,
+                          settings.tls_for(old.base_url, old.verify_tls))
 
     def save(self, store, settings):
         with self.lock:
-            pending = self.preview(store, settings)
-            required = bool(pending.api_key) or pending.needs_key
-            store.set_setting("openai", json.dumps({"base_url":settings.base_url,
-                              "model":settings.model, "requires_key":required}))
-            self.keys[store] = (settings.base_url, pending.api_key)
+            previous = json.loads(store.setting("openai") or "{}")
+            verify_tls = settings.tls_for(previous.get("base_url"), previous.get("verify_tls", False))
+            config = {"base_url":settings.base_url, "model":settings.model,
+                      "requires_key":False, "verify_tls":verify_tls}
+            if settings.api_key:
+                config["key_token"] = seal_api_key(settings.api_key.get_secret_value(), store.path.parent,
+                                                   settings.base_url)
+                config["requires_key"] = True
+            elif not settings.clear_key and previous.get("base_url") == settings.base_url:
+                config["key_token"] = previous.get("key_token")
+                config["requires_key"] = previous.get("requires_key", False)
+            store.set_setting("openai", json.dumps(config))
             return self.get(store).public()
 
     def use_ollama(self, store, model):
         with self.lock:
             store.set_setting("model", model)
             store.set_setting("openai", "")
-            self.keys.pop(store, None)
 
 
 @contextmanager
@@ -120,8 +145,10 @@ def provider_client(connection, timeout=30):
         if url.scheme == "http" and url.host == "localhost":
             url = url.copy_with(host="127.0.0.1")
         # Retain public roots and include corporate CAs trusted by Windows.
-        tls = httpx.create_ssl_context(trust_env=False)
-        tls.load_default_certs()
+        tls = False
+        if connection.verify_tls:
+            tls = httpx.create_ssl_context(trust_env=False)
+            tls.load_default_certs()
         with httpx.Client(base_url=url, headers=headers, timeout=timeout, verify=tls,
                           follow_redirects=False, trust_env=False) as http:
             yield http

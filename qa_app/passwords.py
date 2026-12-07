@@ -1,4 +1,4 @@
-"""Local test credentials. Only authenticated ciphertext travels with a step."""
+"""Local credentials encrypted with a profile key and bound to their purpose."""
 import base64
 import json
 import os
@@ -37,18 +37,45 @@ def _scope(project_dir, stand, form):
     return json.dumps([project, origin(stand), origin(form)]).encode()
 
 
+def _encrypt(value, scope):
+    nonce = os.urandom(12)
+    data = _key(True).encrypt(nonce, value.encode(), scope)
+    return base64.urlsafe_b64encode(nonce + data).decode("ascii")
+
+
+def _decrypt(token, scope):
+    raw = base64.b64decode(token, altchars=b"-_", validate=True)
+    return _key(False).decrypt(raw[:12], raw[12:], scope).decode()
+
+
+def _api_scope(project_dir, base_url):
+    project = os.path.normcase(str(Path(project_dir).resolve()))
+    return json.dumps(["api-key-v1", project, base_url]).encode()
+
+
+def seal_api_key(value, project_dir, base_url):
+    try:
+        return _encrypt(value, _api_scope(project_dir, base_url))
+    except (OSError, ValueError):
+        raise PasswordError("Не удалось сохранить ключ API. Проверьте доступ к папке профиля.") from None
+
+
+def unseal_api_key(token, project_dir, base_url):
+    try:
+        return _decrypt(token, _api_scope(project_dir, base_url))
+    except (OSError, ValueError, InvalidTag, TypeError):
+        raise PasswordError("Ключ API недоступен для этого проекта или адреса.") from None
+
+
 def seal(value, project_dir, stand, form):
     try:
-        nonce = os.urandom(12)
-        data = _key(True).encrypt(nonce, value.encode(), _scope(project_dir, stand, form))
-        return base64.urlsafe_b64encode(nonce + data).decode("ascii")
+        return _encrypt(value, _scope(project_dir, stand, form))
     except (OSError, ValueError):
         raise PasswordError("Не удалось защитить пароль. Проверьте доступ к папке профиля и повторите запись.") from None
 
 
 def unseal(token, project_dir, stand, form):
     try:
-        raw = base64.b64decode(token, altchars=b"-_", validate=True)
-        return _key(False).decrypt(raw[:12], raw[12:], _scope(project_dir, stand, form)).decode()
+        return _decrypt(token, _scope(project_dir, stand, form))
     except (OSError, ValueError, InvalidTag):
         raise PasswordError("Пароль недоступен для этого проекта или адреса. Запишите вход заново.") from None

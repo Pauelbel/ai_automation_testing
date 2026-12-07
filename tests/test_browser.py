@@ -21,7 +21,8 @@ def server(tmp_path):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
-    env = {**os.environ,"QA_DATA_DIR":str(tmp_path),"PYTHONUTF8":"1", "QA_CAPTURE_TEST_HEADLESS":"1", "QA_CAPTURE_TEST_ACTIONS":"1"}
+    env = {**os.environ,"QA_DATA_DIR":str(tmp_path),"QA_KEY_DIR":str(tmp_path/"profile"),
+           "PYTHONUTF8":"1", "QA_CAPTURE_TEST_HEADLESS":"1", "QA_CAPTURE_TEST_ACTIONS":"1"}
     with open(tmp_path / "server.log","wb") as log:
         proc = subprocess.Popen([sys.executable,"-m","uvicorn","qa_app.main:app","--host","127.0.0.1","--port",str(port)],
                                 env=env,stdout=log,stderr=log)
@@ -1535,7 +1536,10 @@ def test_compatible_model_settings_are_project_specific(server):
             page.goto(base+"/#ollama")
             provider=page.get_by_label("Провайдер")
             provider.select_option("openai")
-            page.get_by_label("Базовый URL").fill("http://localhost:1234/v1")
+            page.get_by_label("Базовый URL").fill("http://192.168.1.23:1234/v1")
+            tls=page.get_by_label("Проверять сертификат сервера")
+            expect(tls).to_be_hidden()
+            expect(page.locator("#ai-tls-warning")).to_contain_text("HTTP")
             def discover(route):
                 data=route.request.post_data_json
                 if "other" in data["base_url"]:
@@ -1574,9 +1578,20 @@ def test_compatible_model_settings_are_project_specific(server):
             expect(key).to_have_value("")
             expect(choices).to_be_visible()
             expect(page.locator("#ai-model-state")).to_contain_text("Список недоступен")
+            expect(tls).not_to_be_checked()
+            expect(page.locator("#ai-tls-warning")).to_be_visible()
+            tls.check()
+            expect(page.locator("#ai-tls-warning")).to_be_hidden()
             choices.fill("Manual Chat 7B")
             page.get_by_role("button",name="Сохранить подключение").click()
             expect(page.locator("#ai-state")).to_contain_text("Manual Chat 7B")
+            page.reload()
+            expect(provider).to_have_value("openai")
+            expect(tls).to_be_checked()
+            expect(page.locator("#ai-tls-warning")).to_be_hidden()
+            page.get_by_label("Базовый URL").fill("https://other.example/second/v1")
+            expect(tls).to_be_checked()
+            expect(page.locator("#ai-tls-warning")).to_be_hidden()
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             page.get_by_role("button",name="Другой стенд",exact=True).click()
             page.goto(base+"/#ollama")
