@@ -1148,7 +1148,9 @@ def test_recording_uses_one_browser_then_edits_before_saving(server):
             basic.press("ArrowRight")
             expect(manual).to_have_value("#missing")
             quick.get_by_role("button",name="Проверить локатор",exact=True).click()
-            expect(quick.get_by_text("Элемент не найден на открытой странице.")).to_be_visible()
+            expect(quick.get_by_text("Проверяю…",exact=True)).to_be_visible()
+            # The browser now searches for five seconds before reporting zero matches.
+            expect(quick.get_by_text("Элемент не найден на открытой странице.")).to_be_visible(timeout=8500)
             expect(quick.get_by_text("Совпадений: 0",exact=True)).to_be_visible()
             manual.fill("main > *")
             quick.get_by_role("button",name="Проверить локатор",exact=True).click()
