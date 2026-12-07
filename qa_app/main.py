@@ -18,7 +18,7 @@ from .ai_provider import APISettings, ProjectConnections
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, ProjectConfig, PromptEdit
 from .browsers import BROWSERS, inventory
-from .execution import assert_host, execute, render_report, verify_locator
+from .execution import execute, render_report, verify_locator
 from .workspace import DEFAULT_PROJECT, Workspace
 from .schema import BrowserSettings, Key, Locator, LocatorBatch, LocatorChoice, ModelSettings, NamedItem, RecorderTool, RecordingRequest, RecordingSave, RunRequest, Scenario, Suggestion, origin
 
@@ -198,16 +198,7 @@ def create_app(data_dir=None, channel=None):
 
     @app.get("/api/project/config")
     def project_config(store=Depends(get_store)):
-        config = {"url":store.setting("stand_url") or "", "allure_template":report_template(store)}
-        if login := store.setting("login_origin"):
-            config["login_origin"] = login
-        return config
-
-    def trusted_login(store, url):
-        stand = store.setting("stand_url")
-        if stand and origin(stand) == origin(url):
-            return store.setting("login_origin") or None
-        return None
+        return {"url":store.setting("stand_url") or "", "allure_template":report_template(store)}
 
     @app.put("/api/project/config")
     def set_project_config(payload:ProjectConfig, store=Depends(get_store)):
@@ -220,12 +211,6 @@ def create_app(data_dir=None, channel=None):
             values["stand_url"] = payload.url
         if payload.allure_template is not None:
             values["allure_template"] = payload.allure_template
-        if payload.login_origin is not None:
-            if payload.login_origin and not (payload.url or store.setting("stand_url")):
-                raise HTTPException(422, "Сначала укажите URL стенда.")
-            values["login_origin"] = payload.login_origin
-        elif payload.url and store.setting("stand_url") and origin(payload.url) != origin(store.setting("stand_url")):
-            values["login_origin"] = ""
         if not values:
             raise HTTPException(422, "Укажите URL стенда или шаблон Allure.")
         store.set_settings(values)
@@ -287,13 +272,13 @@ def create_app(data_dir=None, channel=None):
     @app.post("/api/recording/start")
     def begin_recording(payload:RecordingRequest, recorder=Depends(get_recorder), store=Depends(get_store)):
         try:
+            url = payload.url
             if payload.precondition:
                 before = store.case(payload.precondition)
                 if not before or before.role != "precondition":
                     raise ValueError("Предусловие не найдено в проекте.")
-                assert_host(payload, before)
-            recorder.start(payload.url, browser_settings(store).browser,
-                           login_origin=trusted_login(store, payload.url), precondition=payload.precondition)
+                url = before.url
+            recorder.start(url, browser_settings(store).browser, precondition=payload.precondition)
             return {"status":"recording"}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -368,11 +353,6 @@ def create_app(data_dir=None, channel=None):
                 raise HTTPException(422, "Выберите тесты, а не предусловия.")
             before = store.case(case.precondition) if case.precondition else None
             after = store.case(case.postcondition) if case.postcondition else None
-            try:
-                assert_host(case, before)
-                assert_host(case, after, phase="Постусловие")
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from None
             selection.append((key, case, before, after))
         if sum(len(scenario.steps) for _, case, before, after in selection for scenario in (case, before, after) if scenario) > 160:
             raise HTTPException(422, "Не больше 160 шагов в одном запуске. Разбейте прогон на части.")
@@ -390,7 +370,6 @@ def create_app(data_dir=None, channel=None):
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, headed,
                     project_dir=store.path.parent,
-                    stand_url=store.setting("stand_url"), login_origin=store.setting("login_origin"),
                     screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
             except (BrowserError, OSError):
                 result["error"] = f"Прогон прерван. Проверьте запуск {BROWSERS[prefs.browser]} и доступ к каталогу результатов."
@@ -499,8 +478,7 @@ def create_app(data_dir=None, channel=None):
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
         try:
-            check = verify_locator(payload.url, candidate, browser_settings(store).browser,
-                                   login_origin=trusted_login(store, payload.url))
+            check = verify_locator(payload.url, candidate, browser_settings(store).browser)
         except BrowserError:
             check = {"matches":None, "visible":False}
         return {"candidate":candidate.model_dump(), "verification":check}

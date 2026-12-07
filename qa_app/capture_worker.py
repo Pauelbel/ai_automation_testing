@@ -4,23 +4,18 @@ import os
 from pathlib import Path
 import sys
 import time
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as BrowserError, sync_playwright
 
 from .schema import Locator, RecorderTool, Scenario, Step, origin
-from .execution import allowed_origins, locate, select_page, sequence
+from .execution import locate, select_page, sequence
 from .store import Store
 from .passwords import PasswordError, seal
 from .locator_options import LiveOptions
 from .browsers import BROWSERS, launch_browser
 
 SCRIPT = Path(__file__).with_name("capture.js").read_text(encoding="utf-8")
-
-
-def public_url(url):
-    parsed = urlsplit(url)
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
 
 
 def write_snapshot(path, payload):
@@ -47,7 +42,7 @@ def highlight_locator(page, locator):
     return {"matches": matches, "visible": visible, "highlighted": visible}
 
 
-def service_browser_command(folder, page, expected, select_tool, options):
+def service_browser_command(folder, page, select_tool, options):
     request = folder / "locator-request.json"
     try:
         job = json.loads(request.read_text(encoding="utf-8"))
@@ -57,8 +52,7 @@ def service_browser_command(folder, page, expected, select_tool, options):
     if time.time() > job["deadline"]:
         return
     try:
-        if origin(page.url) not in expected:
-            raise ValueError("Вернитесь на страницу исходного стенда в браузере записи.")
+        origin(page.url)
         if "options" in job:
             result = options.collect(page, Locator.model_validate(job["options"]))
         elif "inspect" in job:
@@ -83,18 +77,17 @@ def service_browser_command(folder, page, expected, select_tool, options):
     except ValueError as exc:
         result = {"error":str(exc)}
     except BrowserError:
-        result = {"error":"Не удалось выполнить команду. Проверьте, что открыт исходный стенд."}
+        result = {"error":"Не удалось выполнить команду. Дождитесь загрузки страницы и повторите действие."}
     try:
         write_snapshot(folder / "locator-result.json", {"id":job["id"], **result})
     except PermissionError:
         pass
 
 
-def capture(folder, url, channel, login_origin=None, precondition=None):
-    # Only the user-supplied entry URL may contain fixed SSO routing parameters.
-    start_url = url if login_origin else public_url(url)
-    expected = allowed_origins(start_url, login_origin)
-    stand = origin(start_url)
+def capture(folder, url, channel, precondition=None):
+    # Only the original user-supplied URL is replayable. Redirects belong to the browser.
+    start_url = url
+    origin(start_url)
     steps = []
     skipped = 0
     connected = True
@@ -103,6 +96,7 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
     status = folder / "draft.json"
     inspector = {"tool":None, "paused":False, "locator":None}
     options = LiveOptions()
+    can_merge_fill = False
 
     def snapshot():
         nonlocal dirty
@@ -128,18 +122,19 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
         return {"inspector":inspector}
 
     def add(data, coalesce=False):
-        nonlocal skipped, dirty
+        nonlocal skipped, dirty, can_merge_fill
         step = Step.model_validate(data)
         dirty = True
-        if step.action == "goto" and origin(step.value) != stand:
-            return
-        if (coalesce and steps and steps[-1].action == "fill" and steps[-1].locator == step.locator
+        if (coalesce and can_merge_fill and steps[-1].locator == step.locator
                 and steps[-1].input_origin == step.input_origin):
             steps[-1] = step
         elif len(steps) < 150:
             steps.append(step)
         else:
             skipped += 1
+            can_merge_fill = False
+            return
+        can_merge_fill = coalesce
 
     def event(source, data):
         nonlocal skipped, dirty, error
@@ -149,8 +144,7 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
         if source["page"] != page or frame != page.main_frame:
             return
         try:
-            if origin(frame.url) not in expected:
-                return
+            origin(frame.url)
             action = data["action"]
             tool = inspector["tool"]
             if tool:
@@ -185,7 +179,7 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
             if isinstance(name, str) and name.strip():
                 title = title + " «" + " ".join(name.split())[:100] + "»"
             input_origin = None
-            if action == "fill" and origin(frame.url) != stand:
+            if action == "fill" and (data.get("credential") or data.get("secret")):
                 parsed = urlsplit(frame.url)
                 input_origin = f"{parsed.scheme}://{parsed.netloc}"
             value = "Enter" if action == "press" else data.get("value")
@@ -211,44 +205,31 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
         connected = False
 
     def navigate(frame):
-        nonlocal skipped, dirty
-        if frame != page.main_frame or frame.url == "about:blank":
+        nonlocal dirty, can_merge_fill
+        if frame != page.main_frame:
             return
-        page.hide_highlight()
+        can_merge_fill = False
         if inspector["tool"] or inspector["locator"]:
             inspector.update(tool=None, locator=None)
             dirty = True
-        if inspector["paused"]:
-            return
-        try:
-            current = origin(frame.url)
-            if current not in expected:
-                skipped += 1
-                return
-            # The site generates login and callback URLs again on every visit.
-            if current != stand or not steps or (login_origin and steps[-1].action == "goto"):
-                return
-            target = public_url(frame.url)
-            if (steps[-1].action not in {"click","press","select_option"}
-                    and (steps[-1].action != "goto" or steps[-1].value != target)):
-                add({"action":"goto","title":"Открыть страницу","value":target})
-        except ValueError:
-            skipped += 1
 
     try:
         with sync_playwright() as pw:
             headless = os.environ.get("QA_CAPTURE_TEST_HEADLESS") == "1"
             browser = launch_browser(pw, channel, headless=headless)
             browser.on("disconnected", disconnected)
+            context, page = select_page(browser, recording=True)
+            # Attach on every new document, including a redirect still in flight
+            # when the precondition ends. Only expose the binding after setup.
+            page.add_init_script(SCRIPT)
             if precondition:
                 before = Store(folder.parent / "index.sqlite3").case(precondition)
-                if not before or before.role != "precondition" or origin(before.url) != stand:
-                    error = "Предусловие недоступно для этого стенда."
+                if not before or before.role != "precondition":
+                    error = "Предусловие недоступно в проекте."
                     snapshot()
                     return
-                context, page = select_page(browser, url, login_origin=login_origin, recording=True)
                 rows = []
-                failed = sequence(page, before, rows, initialize=True, as_precondition=True,
+                failed = sequence(page, before, rows, initialize=True,
                                   project_dir=folder.parent,
                                   cancelled=(folder / "stop").exists)
                 if failed or page.is_closed() or (folder / "stop").exists():
@@ -256,23 +237,11 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
                              if failed else "Запись остановлена до завершения предусловия.")
                     snapshot()
                     return
-            else:
-                context = browser.new_context(accept_downloads=False, no_viewport=True)
-                page = context.new_page()
             page.expose_binding("__qaCapture", event)
-            page.add_init_script(SCRIPT)
             page.on("framenavigated", navigate)
             try:
-                if precondition:
-                    page.evaluate(SCRIPT)
-                else:
+                if not precondition:
                     page.goto(url, wait_until="domcontentloaded", timeout=20000)
-                if origin(page.url) not in expected:
-                    redirected = urlsplit(page.url)
-                    error = (f"Переход на {redirected.scheme}://{redirected.hostname}"
-                             f"{':'+str(redirected.port) if redirected.port else ''}. "
-                             "Если это ваш сервис входа, укажите его адрес на вкладке «Основной».")
-                elif not precondition:
                     add({"action":"goto", "title":"Открыть страницу", "value":start_url})
             except (BrowserError, ValueError):
                 if not page.is_closed():
@@ -287,7 +256,7 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
                     page.wait_for_timeout(120)
                     if dirty:
                         snapshot()
-                    service_browser_command(folder, page, expected, select_tool, options)
+                    service_browser_command(folder, page, select_tool, options)
                 except BrowserError:
                     break
             if connected:
@@ -303,5 +272,5 @@ def capture(folder, url, channel, login_origin=None, precondition=None):
 
 
 if __name__ == "__main__":
-    channel, login, before = (sys.argv[3:] + ["", "", ""])[:3]
-    capture(Path(sys.argv[1]), sys.argv[2], channel, login or None, before or None)
+    channel, before = (sys.argv[3:] + ["", ""])[:2]
+    capture(Path(sys.argv[1]), sys.argv[2], channel, before or None)

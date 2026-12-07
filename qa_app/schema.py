@@ -2,7 +2,7 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Short = Annotated[str, Field(min_length=1, max_length=180)]
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
@@ -160,19 +160,6 @@ class AllureTemplate(StrEnum):
 class ProjectConfig(Strict):
     url: Annotated[str, Field(min_length=8, max_length=2048)] | None = None
     allure_template: AllureTemplate | None = None
-    login_origin: Annotated[str, Field(max_length=512)] | None = None
-
-    @field_validator("login_origin")
-    @classmethod
-    def validate_login_origin(cls, value):
-        if not value:
-            return value
-        origin(value)
-        parts = urlsplit(value)
-        if (parts.path not in ("", "/") or any(c in value for c in "*?#\\%")
-                or any(c.isspace() for c in value) or parts.port == 0):
-            raise ValueError("Нужен адрес сервиса входа без пути и параметров.")
-        return value.rstrip("/")
 
 
 class RecordingSave(Strict):

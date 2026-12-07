@@ -186,8 +186,7 @@ async function activateProject(id){
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
   resetLive();standUrl='';recorderStarting=false;q('stand-url').value='';
   q('open-recorder').disabled=true;editor.dataset.mode='case';
-  q('login-origin').value='';
-  q('stand-url').disabled=q('login-origin').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
+  q('stand-url').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
   editor.close();
   q('run-list').replaceChildren();
   q('run-filter').value='all';paintCases();paintProjects();
@@ -431,32 +430,16 @@ async function loadCases(){
 }
 q('clear-selection').addEventListener('click',()=>{selected.clear();paintCases();q('select-visible')?.focus();});
 const templateSelect=q('allure-template');
-const loginInput=q('login-origin');
-function cleanLoginOrigin(){
-  loginInput.setCustomValidity('');
-  if(!loginInput.value)return;
-  try{
-    const url=new URL(loginInput.value);
-    if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.hostname.includes('*'))throw Error();
-    loginInput.value=url.origin;
-  }catch{
-    loginInput.setCustomValidity('Укажите точный HTTP(S)-адрес сервиса входа без логина и пароля.');
-  }
-}
-loginInput.addEventListener('change',cleanLoginOrigin);
-loginInput.addEventListener('input',()=>loginInput.setCustomValidity(''));
 function showTemplateHint(){
   q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint+' Выбор действует для новых прогонов.';
 }
 templateSelect.addEventListener('change',showTemplateHint);
 function paintProjectConfig(data){
   standUrl=data.url;q('stand-url').value=standUrl;
-  loginInput.value=data.login_origin||'';
-  loginInput.setCustomValidity('');
   q('stand-url').required=Boolean(standUrl);
   templateSelect.value=data.allure_template || 'awesome';
   showTemplateHint();
-  q('stand-url').disabled=loginInput.disabled=templateSelect.disabled=q('save-project-config').disabled=false;
+  q('stand-url').disabled=templateSelect.disabled=q('save-project-config').disabled=false;
   updateRecorderEntry();
 }
 async function loadProjectConfig(){
@@ -464,14 +447,12 @@ async function loadProjectConfig(){
 }
 q('project-config').addEventListener('submit',work(async()=>{
   const url=q('stand-url').value.trim() || undefined;
-  cleanLoginOrigin();
-  if(!loginInput.reportValidity())return;
-  const data=await api('/api/project/config','PUT',{url,login_origin:loginInput.value,allure_template:templateSelect.value});
+  const data=await api('/api/project/config','PUT',{url,allure_template:templateSelect.value});
   paintProjectConfig(data);
   notice('Параметры проекта сохранены.');
 }));
 function availableBefore(){
-  return cases.filter(item=>item.role==='precondition'&&(!standUrl||new URL(item.url).origin===new URL(standUrl).origin));
+  return cases.filter(item=>item.role==='precondition');
 }
 q('choose-before').addEventListener('click',()=>{
   q('before-choice').replaceChildren(...availableBefore().map(item=>new Option(item.name,item.id)));
@@ -493,7 +474,7 @@ async function openRecording(before=null){
   if(recordingState==='idle')recordBefore=before?.id||null;
   active=null;steps=[];q('step-list').replaceChildren();
   q('case-name').value=recordingName||'Новый UI-тест';
-  q('case-url').value=recordingUrl||standUrl||before?.url||'';
+  q('case-url').value=recordingUrl||before?.url||standUrl||'';
   q('editor-notice').hidden=true;
   setEditorMode(recordingState==='idle'?'setup':'capture');
   editor.showModal();

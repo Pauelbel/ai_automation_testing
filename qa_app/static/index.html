@@ -2,7 +2,7 @@
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=50">
-<script defer src="/static/app.js?v=54"></script></head>
+<script defer src="/static/app.js?v=55"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -74,11 +74,7 @@
     <div class="heading"><h1>Параметры проекта</h1><p>Значения используются только в этом проекте.</p></div>
     <form id="project-config" class="panel model">
       <label>URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
-      <small>С этого адреса начинается запись нового автотеста.</small>
-      <label>Доверенный адрес входа (необязательно)
-        <input id="login-origin" type="url" placeholder="https://login.example.com" autocomplete="off" aria-describedby="login-hint" disabled>
-      </label>
-      <small id="login-hint">Укажите только свой сервис авторизации. Запись и тесты смогут вводить там данные. Путь и параметры ссылки будут удалены.</small>
+      <small>Укажи стартовый адрес один раз. После входа запись продолжится на открытой странице.</small>
       <label>Шаблон Allure
         <select id="allure-template" aria-describedby="allure-hint" disabled>
           <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>

@@ -1,6 +1,6 @@
 (() => {
-  if (window !== window.top) return;
-  const emit = data => window.__qaCapture(data).catch(() => {});
+  if (window !== window.top || window.__qaSetTool) return;
+  const emit = data => window.__qaCapture?.(data)?.catch(() => {});
   const quoted = text => JSON.stringify(String(text));
   function clickRole(node) {
     if (node.hasAttribute('role')) return node.getAttribute('role');
@@ -62,7 +62,9 @@
         node.getAttribute('name'),node.id]
         .find(v=>v?.trim());
       const targetName=name?.trim().replace(/\s+/g,' ').slice(0,100);
-      emit({action,locator:locator(node),value,secret,targetName,targetRole:clickRole(node)});
+      const credential=action==='fill'&&(node.type==='email'||node.form?.querySelector('input[type=password]')!=null||
+        /username|login|логин|email|e-mail/i.test([node.name,node.id,node.autocomplete,targetName].join(' ')));
+      emit({action,locator:locator(node),value,secret,credential,targetName,targetRole:clickRole(node)});
     }catch { /* non-HTML or disappearing elements */ }
   }
   const controls='button,a[href],input,textarea,select,label,[role="button"],[role="link"]';

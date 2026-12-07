@@ -92,22 +92,20 @@ def test_local_api_blocks_cross_site_writes(client):
     assert client.post("/api/demo-case", json={}).status_code == 201
 
 
-def test_project_trusts_only_explicit_login_origin(client):
+def test_recording_uses_only_the_entry_url_and_selected_precondition(client):
     config = "/api/project/config"
-    other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
-    login = "https://accounts.example.test:8443"
-    for bad in ("*", "https://*.example.test", "https://user@example.test",
-                "https://example.test/login?session=abc", "https://example.test#token", "file:///tmp"):
-        assert client.put(config,json={"url":DEMO,"login_origin":bad}).status_code == 422
-    saved = client.put(config,json={"url":DEMO,"login_origin":login+"/"}).json()
-    assert saved["login_origin"] == login
-    assert not client.get(config,headers=other).json().get("login_origin")
+    saved = client.put(config,json={"url":DEMO}).json()
+    assert saved["url"] == DEMO and "login_origin" not in saved
+    for bad in ("*", "https://user@example.test", "file:///tmp"):
+        assert client.put(config,json={"url":bad}).status_code == 422
+    login = "https://accounts.example.test/start"
+    before = client.post("/api/cases",json={"name":"Вход","url":login,"role":"precondition",
+        "steps":[{"action":"goto","value":login,"title":"Войти"}]}).json()
     with patch("qa_app.recording.BrowserRecorder.start") as start:
         client.post("/api/recording/start",json={"url":DEMO}).raise_for_status()
-        assert start.call_args.kwargs["login_origin"] == login
-        client.post("/api/recording/start",json={"url":"https://other.test"}).raise_for_status()
-        assert not start.call_args.kwargs["login_origin"]
-    assert not client.put(config,json={"login_origin":""}).json().get("login_origin")
+        assert start.call_args.args[0]==DEMO and start.call_args.kwargs=={"precondition":None}
+        client.post("/api/recording/start",json={"url":DEMO,"precondition":before["id"]}).raise_for_status()
+        assert start.call_args.args[0]==login and start.call_args.kwargs=={"precondition":before["id"]}
 
 
 def test_report_template_is_scoped_and_saved_with_the_run(client):

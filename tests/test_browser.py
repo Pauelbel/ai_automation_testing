@@ -566,7 +566,7 @@ def test_recording_uses_native_window_size(server, monkeypatch, tmp_path):
     monkeypatch.delenv("QA_CAPTURE_TEST_ACTIONS", raising=False)
     observed = []
 
-    def inspect_window(folder, page, expected, select_tool, options):
+    def inspect_window(folder, page, select_tool, options):
         observed.append(page.viewport_size)
         (folder / "stop").touch()
 
@@ -575,7 +575,8 @@ def test_recording_uses_native_window_size(server, monkeypatch, tmp_path):
     assert observed == [None]
 
 
-def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch, tmp_path):
+@pytest.mark.parametrize("start_at_login", [True, False])
+def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch, tmp_path, start_at_login):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
     from qa_app import capture_worker
@@ -587,7 +588,7 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
             pass
 
         def do_GET(self):
-            if self.path == "/start":
+            if self.path == "/start?app=qa":
                 sessions.append(f"session-{len(sessions)}")
                 self.send_response(302)
                 self.send_header("Location", login + "/signin?state=" + sessions[-1])
@@ -597,8 +598,11 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
                 state = self.path.split("=")[1]
                 html = (f'<form method="post" action="/login/{state}"><input name="username">'
                         '<input type="password" name="password"><button>Sign in</button></form>')
+            elif self.path.startswith("/relay"):
+                html = f'<script>setTimeout(()=>location.replace("{stand}/callback?code={sessions[-1]}"),150)</script>'
             elif self.path.startswith("/callback"):
-                html = "<h1>Welcome</h1><button>Включить проверку</button>"
+                html = ('<h1>Welcome</h1><button>Готово</button><button>Включить проверку</button>'
+                        '<a href="/private">Account details</a>')
             elif self.path == "/private" and "logged=yes" in self.headers.get("Cookie",""):
                 html = "<h1>Account</h1>"
             else:
@@ -618,19 +622,22 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
                 return
             submitted.append(sessions[-1])
             self.send_response(303)
-            self.send_header("Location", stand + "/callback?code=" + sessions[-1])
+            self.send_header("Location", (relay if len(submitted)%2 else login) + "/relay?code=" + sessions[-1])
             self.end_headers()
 
-    with ThreadingHTTPServer(("127.0.0.1",0),Site) as app, ThreadingHTTPServer(("127.0.0.1",0),Site) as auth:
-        stand, login = [f"http://127.0.0.1:{s.server_port}" for s in (app,auth)]
-        for site in (app,auth):
+    with (ThreadingHTTPServer(("127.0.0.1",0),Site) as app,
+          ThreadingHTTPServer(("127.0.0.1",0),Site) as auth,
+          ThreadingHTTPServer(("127.0.0.1",0),Site) as gateway):
+        stand, login, relay = [f"http://127.0.0.1:{s.server_port}" for s in (app,auth,gateway)]
+        for site in (app,auth,gateway):
             Thread(target=site.serve_forever,daemon=True).start()
         try:
-            def sign_in(folder, page, allowed, select_tool, options):
+            def sign_in(folder, page, select_tool, options):
                 page.locator("[name=username]").fill("tester")
                 page.locator("[name=password]").press_sequentially("sample-pass")
                 page.get_by_role("button").click()
                 expect(page.get_by_text("Welcome")).to_be_visible()
+                page.get_by_role("button",name="Готово").click()
                 (folder/"stop").touch()
 
             monkeypatch.setenv("QA_CAPTURE_TEST_HEADLESS","1")
@@ -638,29 +645,33 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
             monkeypatch.setenv("QA_KEY_DIR", str(tmp_path / "profile"))
             monkeypatch.setattr(capture_worker,"service_browser_command",sign_in)
             channel = "msedge" if os.name=="nt" else "chromium"
-            url = stand+"/start"
+            url = (login if start_at_login else stand)+"/start?app=qa"
             draft = tmp_path / "recording-draft"
             draft.mkdir()
-            capture_worker.capture(draft,url,channel,login)
+            capture_worker.capture(draft,url,channel)
             case, skipped = BrowserRecorder(draft).draft()
-            assert skipped==0 and [s.action for s in case.steps]==["goto","fill","fill","click"]
+            assert skipped==0 and [s.action for s in case.steps]==["goto","fill","fill","click","click"]
+            assert case.steps[-1].locator.name=="Готово"
             assert case.url==case.steps[0].value==url and case.steps[1].value=="tester"
             assert case.steps[2].secret is None and case.steps[2].password_token and case.steps[2].value is None
             assert case.steps[1].input_origin == case.steps[2].input_origin == login
             raw=(draft/"draft.json").read_text(encoding="utf-8")
-            assert all(x not in raw for x in ("sample-pass","session-","/callback","/signin"))
+            assert all(x not in raw for x in ("sample-pass","session-","/callback","/signin","/relay"))
             from qa_app.execution import execute
             from qa_app.schema import Scenario
-            test=Scenario(name="Account",url=stand,steps=[
-                {"action":"goto","title":"Open","value":stand+"/private"},
+            test=Scenario(name="Account",url=url,steps=[
+                {"action":"click","title":"Open","locator":{"by":"role","value":"link","name":"Account details"}},
                 {"action":"visible","title":"Check","locator":{"by":"role","value":"heading","name":"Account"}}])
             selection=[("a"*32,test,case,None)]
             for i in range(2):
-                result=execute(tmp_path/str(i),selection,channel,False,login_origin=login,stand_url=url,project_dir=tmp_path)
+                result=execute(tmp_path/str(i),selection,channel,False,project_dir=tmp_path)
                 assert result[0]["status"]=="passed", result
                 assert all(b"sample-pass" not in p.read_bytes() for p in (tmp_path/str(i)).rglob("*.json"))
             assert submitted==["session-0","session-1","session-2"]
-            blocked=execute(tmp_path/"blocked",selection,channel,False)
+            original_login=login
+            login=relay
+            blocked=execute(tmp_path/"blocked",selection,channel,False,project_dir=tmp_path)
+            login=original_login
             assert blocked[0]["status"]=="failed" and len(submitted)==3
 
             base, _ = request.getfixturevalue("server")
@@ -669,17 +680,20 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
                 page=b.new_page(viewport={"width":1050,"height":800})
                 page.goto(base+"/#project-main")
                 page.locator("#stand-url").fill(url)
-                page.locator("#login-origin").fill(login+"/signin?state=temporary")
+                expect(page.locator("#login-origin")).to_have_count(0)
                 page.locator("#save-project-config").click()
                 expect(page.get_by_text("Параметры проекта сохранены.")).to_be_visible()
                 page.reload()
-                expect(page.locator("#login-origin")).to_have_value(login)
+                expect(page.locator("#stand-url")).to_have_value(url)
                 page.get_by_role("link",name="Автотесты",exact=True).click()
                 page.get_by_role("button",name="Открыть черновик",exact=True).click()
                 page.locator("#case-name").fill("Авторизация")
                 page.locator("#step-list summary").nth(2).click()
                 expect(page.get_by_text("Пароль сохранён локально",exact=False)).to_be_visible()
                 assert "sample-pass" not in page.content()
+                if start_at_login:
+                    # End on submit itself, while the async redirect is still pending.
+                    page.get_by_role("button",name="Удалить шаг 5",exact=True).click()
                 page.get_by_role("button",name="Сохранить тест",exact=True).click()
                 table=page.get_by_role("table",name="Предусловия",exact=True)
                 page.get_by_role("button",name="Авторизация",exact=True).drag_to(table)
@@ -697,6 +711,7 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
                 expect(page.get_by_text("Тест сохранён.",exact=True)).to_be_visible(timeout=10000)
                 saved=next(item for item in client.get("/api/cases").json() if item["role"]=="test")
                 assert saved["precondition"]==before["id"]
+                assert saved["url"]==url
                 assert [s["action"] for s in saved["steps"]]==["click"]
                 result=client.post("/api/runs",json={"tests":[saved["id"]]}).json()
                 assert result["tests"][0]["status"]=="passed", result
@@ -706,6 +721,7 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
         finally:
             app.shutdown()
             auth.shutdown()
+            gateway.shutdown()
 
 
 def test_picker_outline_tracks_layout_after_window_resize():

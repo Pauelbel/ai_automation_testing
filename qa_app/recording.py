@@ -164,7 +164,7 @@ class BrowserRecorder:
         self._lock = RLock()
         self._check_lock = Lock()
 
-    def start(self, url, channel, *, login_origin=None, precondition=None):
+    def start(self, url, channel, *, precondition=None):
         origin(url)
         with self._lock:
             if self.status() != "idle":
@@ -177,7 +177,7 @@ class BrowserRecorder:
             try:
                 self.process = subprocess.Popen(
                     [sys.executable, "-m", "qa_app.capture_worker", str(self.path), url,
-                     channel or "", login_origin or "", precondition or ""],
+                     channel or "", precondition or ""],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             except OSError:
