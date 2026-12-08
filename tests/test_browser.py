@@ -806,6 +806,26 @@ def test_capture_disambiguates_links_in_named_navigation():
             assert not options.verify_proposals(page,batch["token"],proposals)["options"]
 
 
+def test_recorder_ignores_hidden_menu_caption_but_keeps_real_repeated_names():
+    from qa_app.capture_worker import SCRIPT
+    from qa_app.execution import locate
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        events = []
+        page.expose_binding("__qaCapture", lambda source,data: events.append(data))
+        page.set_content("""<nav><a href="#orders"><span>Заказы</span><div style="visibility:hidden;position:absolute">Заказы</div></a></nav>
+          <button><span>Отчёты</span><span aria-hidden="true">Отчёты</span></button>
+          <button>ДаДа</button><button aria-label="Сохранить">Иконка</button>""")
+        page.evaluate(SCRIPT)
+        for i, name in enumerate(["Заказы","Отчёты","ДаДа","Сохранить"]):
+            page.locator("a, button").nth(i).click()
+            assert events[-1]["targetName"] == name
+            loc = Locator.model_validate(events[-1]["locator"])
+            assert loc.by == "role" and loc.name == name
+            assert locate(page,loc).count() == 1
+
+
 def test_picker_suppresses_site_actions_and_protects_values():
     from qa_app.capture_worker import SCRIPT
     from qa_app.execution import apply_step

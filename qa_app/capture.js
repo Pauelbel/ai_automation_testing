@@ -9,6 +9,25 @@
     if (node.matches('footer')) return 'contentinfo';
     return null;
   }
+  const clickable='button,a[href],[role="button"],[role="link"]';
+  const clean=text=>(text||'').trim().replace(/\s+/g,' ');
+  function clickName(node) {
+    const ids=clean(node.getAttribute('aria-labelledby'));
+    const referenced=ids && ids.split(' ').map(id=>document.getElementById(id)?.textContent).join(' ');
+    const label=clean(referenced)||clean(node.getAttribute('aria-label'));
+    if(label)return label;
+    // innerText skips CSS-hidden tooltips. ARIA-hidden icons can still be rendered.
+    function content(child) {
+      if(child.nodeType===Node.TEXT_NODE)return child.data;
+      if(child.nodeType!==Node.ELEMENT_NODE||child.matches('[hidden],[aria-hidden="true"],script,style'))return '';
+      const style=getComputedStyle(child);
+      if(style.display==='none'||style.visibility!=='visible')return '';
+      if(child.matches('img'))return child.alt;
+      return [...child.childNodes].map(content).join(' ');
+    }
+    const text=node.querySelector('[aria-hidden="true"],img[alt]')?content(node):node.innerText;
+    return clean(text)||clean(node.getAttribute('title'));
+  }
   function locator(node) {
     const testId = node.getAttribute('data-testid');
     if (testId) return {by:'test_id',value:testId};
@@ -16,13 +35,13 @@
     const names = [node.getAttribute('aria-label'), node.labels?.[0]?.textContent];
     const label = names.find(v=>v?.trim())?.trim();
     if (label && node.matches('input, textarea, select')) return {by:'label',value:label};
-    if (node.matches('button, a[href], [role="button"], [role="link"]')) {
+    if (node.matches(clickable)) {
       const role=clickRole(node);
-      const name=(label||node.textContent||'').trim().replace(/\s+/g,' ');
+      const name=clickName(node);
       if (name.length && name.length<=120) {
-        const matches=[...document.querySelectorAll('a[href],button,[role="link"],[role="button"]')]
+        const matches=[...document.querySelectorAll(clickable)]
           .filter(x=>clickRole(x)===role)
-          .filter(x=>(x.getAttribute('aria-label')||x.textContent||'').trim().replace(/\s+/g,' ')===name);
+          .filter(x=>clickName(x)===name);
         const byRole={by:'role',value:role,name};
         if(matches.length===1)return byRole;
         const nav=node.closest('nav:not([role]),[role="navigation"]');
@@ -56,7 +75,7 @@
   function publish(action,node,value,secret) {
     try {
       const field=node.matches('input,textarea,select');
-      const name=[node.getAttribute('aria-label'),node.labels?.[0]?.textContent,
+      const name=node.matches(clickable)?clickName(node):[node.getAttribute('aria-label'),node.labels?.[0]?.textContent,
         node.getAttribute('alt'),node.getAttribute('title'),
         field?node.getAttribute('placeholder'):node.textContent,
         node.getAttribute('name'),node.id]
