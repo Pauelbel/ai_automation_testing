@@ -14,6 +14,7 @@ editor.dataset.mode='case';
 let project=null, projects=[], lastProjectTab='tests';
 const settingsTabs=new Set(['browsers','ollama','prompts']);
 const projectSettingsKey="qa-active-project";
+const manuals=setupManual();
 const currentProject = () => projects.find(item=>item.id===project);
 const artifact = path => path+"?project="+encodeURIComponent(project);
 let standUrl='', recorderStarting=false, liveSteps=[], liveSignature='';
@@ -181,6 +182,7 @@ function paintProjects(){
 async function activateProject(id){
   cancelDiscovery();q('ai-connection').reset();q('ai-provider').disabled=true;
   project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
+  manuals.reset();
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
@@ -223,7 +225,7 @@ function confirmDeleteProject(item){
 }
 function paintTabs(){
   let target=location.hash.slice(1);
-  if(!settingsTabs.has(target)&&!['project-main','tests','runs'].includes(target))target='tests';
+  if(!settingsTabs.has(target)&&!['project-main','tests','manual','runs'].includes(target))target='tests';
   if(target!=='tests'&&editor.open){liveStepDialog.close();editor.close();}
   const item=currentProject();
   const settings=settingsTabs.has(target);
@@ -240,6 +242,7 @@ function paintTabs(){
   q('crumb').textContent=settings?'Настройки':(item?.name??'Проекты');
   if(!item)return;
   if(target==='runs') work(loadRuns)();
+  if(target==='manual') work(manuals.load)();
   if(target==='ollama') work(loadConnection)();
   else {cancelDiscovery();q('ai-key').value='';}
   if(target==='prompts') work(loadPrompts)();
@@ -425,6 +428,7 @@ function paintCases(){
 }
 async function loadCases(){
   cases=await api('/api/cases');
+  await manuals.load();
   selected=new Set([...selected].filter(id=>cases.some(x=>x.id===id&&x.role==='test')));
   paintCases();
 }
@@ -735,7 +739,7 @@ q('edit-case').addEventListener('submit',work(async()=>{
   }
 }));
 function confirmDeleteCase({id,name}){
-  openAction({heading:'Удалить сценарий?',description:'«'+name+'». Старые прогоны сохранятся.',danger:true,
+  openAction({heading:'Удалить сценарий?',description:'«'+name+'». Старые прогоны и ручные тесты сохранятся.',danger:true,
     run:async()=>{await api('/api/cases/'+id,'DELETE');editor.close();await loadCases();notice('Сценарий удалён.');}
   });
 }
@@ -1203,6 +1207,7 @@ function updateEditorControls(){
   q('close-edit').disabled=busy;
   q('delete-case').hidden=mode!=='case'||!active;
   q('delete-case').disabled=editorBusy;
+  manuals.editorButton(mode,busy);
   q('discard-record').hidden=mode==='case'||recordingState!=='finished';
   q('discard-record').disabled=busy;
   q('start-record').hidden=mode!=='setup';

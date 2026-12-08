@@ -350,7 +350,38 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); p
 #draft-notice { flex: 1 1 300px }
 #draft-notice p { margin: 2px 0 0; font-size: 13px }
 #editor[data-mode=draft] .editor-heading { background: var(--soft) }
-.project-tabs { display: flex; gap: 5px }
+.project-tabs { display: flex; gap: 5px; flex-wrap: wrap }
+.manual-tools { align-items: flex-end; margin-bottom: 16px }
+.manual-tools label:not(.inline) { flex: 1 1 280px; min-width: 0; margin: 0 }
+#manual-source { width: 100%; min-width: 0; text-overflow: ellipsis }
+#manual-list td { overflow-wrap: anywhere }
+.manual-stale { display: block; color: #885009; font-weight: 600 }
+#manual-dialog { width: min(940px,calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0;
+  background: white; color: inherit; border: 1px solid var(--line); border-radius: 10px; overflow: hidden }
+#manual-dialog::backdrop { background: #18181859 }
+#manual-form { display: flex; flex-direction: column; max-height: calc(100dvh - 28px) }
+#manual-dialog h2,#manual-dialog h3 { margin: 0 }
+#manual-dialog textarea,#manual-dialog input { font: 14px/1.45 "Segoe UI",system-ui,sans-serif; min-width: 0 }
+#manual-origin { margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere }
+#manual-status:not(:empty) { background: var(--soft); border-radius: 7px; padding: 10px 12px; margin: 8px 0 }
+#manual-status:empty { display: none }
+#manual-steps { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 12px }
+.manual-row { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)) 32px; gap: 8px;
+  align-items: start; padding: 9px; border-top: 1px solid var(--line) }
+.manual-head { background: var(--soft); border: none; font-size: 13px }
+.manual-row label:not(.inline) { font-size: 0; margin: 0; gap: 0; min-width: 0 }
+.manual-row button { padding: 0; font-size: 18px }
+#manual-again { margin-right: auto }
+@media(max-width:660px) {
+  .manual-row { grid-template-columns: minmax(0,1fr) 32px }
+  .manual-row label:not(.inline) { grid-column: 1; font-size: 13px; gap: 3px }
+  .manual-row button { grid-column: 2; grid-row: 1 }
+  .manual-head { display: none }
+  .manual-head + .manual-row { border: 0 }
+  #manual-list :is(td,th) { padding: 7px 5px }
+  #manual-list th { white-space: normal }
+  #manual-dialog .editor-footer button { flex-grow: 1 }
+}
 .project-tabs a[aria-current] { background: var(--selected); border-color: var(--line) }
 #case-search { width: min(100%,245px) }
 @media(max-width:660px) {

@@ -1744,6 +1744,82 @@ def test_test_properties_code_and_browser_settings(server):
             browser.close()
 
 
+def test_manual_case_preview_save_and_detach(server):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    base,_=server
+    calls=[]
+    class Model(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload=json.loads(self.rfile.read(int(self.headers["content-length"])))
+            calls.append(payload["messages"])
+            draft={"name":"Проверка режима","before":"Открыта страница","after":"","steps":[
+                {"action":"Включить проверку","data":"Пример","expected":"Проверка включена","checks":[3]}]}
+            reply={"choices":[{"message":{"content":json.dumps(draft)}}]}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(reply).encode())
+    with ThreadingHTTPServer(("127.0.0.1",0), Model) as model, httpx.Client(base_url=base,trust_env=False) as client, \
+            sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        Thread(target=model.serve_forever,daemon=True).start()
+        try:
+            case=client.post("/api/demo-case").json()
+            client.put("/api/settings/ai",json={"base_url":f"http://127.0.0.1:{model.server_port}","model":"test"}).raise_for_status()
+            client.put("/api/settings/prompts/manual",json={"text":"Наш стиль"}).raise_for_status()
+            page=browser.new_page()
+            page.goto(base)
+            page.get_by_role("button",name="Править "+case["name"]).click()
+            page.get_by_role("button",name="Создать ручной тест",exact=True).click(timeout=3000)
+            dialog=page.locator("#manual-dialog")
+            expect(dialog.get_by_label("Название",exact=True)).to_have_value("Проверка режима")
+            assert len(calls)==1 and "Наш стиль" in calls[0][0]["content"]
+            assert client.get("/api/manual").json()==[]
+            dialog.get_by_label("Тестовые данные 1").fill("Изменено")
+            dialog.get_by_role("button",name="Добавить шаг").click()
+            dialog.get_by_label("Действие 2").fill("Проверить список")
+            dialog.get_by_role("button",name="Сохранить",exact=True).click()
+            expect(dialog).to_be_hidden()
+            expect(page.locator("#case-manual")).to_have_text("Открыть ручной тест")
+            page.locator("#case-manual").click()
+            expect(dialog.get_by_label("Тестовые данные 1")).to_have_value("Изменено")
+            assert len(calls)==1
+            dialog.get_by_role("button",name="Сгенерировать заново").click()
+            expect(dialog.get_by_label("Тестовые данные 1")).to_have_value("Пример")
+            assert len(calls)==2
+            page.keyboard.press("Escape")
+            page.locator("#close-edit").click()
+            page.get_by_role("link",name="Ручные тесты").click()
+            page.get_by_text("Проверка режима",exact=True).click()
+            expect(dialog.get_by_label("Тестовые данные 1")).to_have_value("Изменено")
+            expect(dialog.get_by_label("Действие 2")).to_have_value("Проверить список")
+            page.keyboard.press("Escape")
+            key=case.pop("id")
+            case["name"]="Обновлённый"
+            client.put("/api/cases/"+key,json=case).raise_for_status()
+            page.reload()
+            expect(page.get_by_text("Автотест изменён",exact=True)).to_be_visible()
+            client.delete("/api/cases/"+key).raise_for_status()
+            page.set_viewport_size({"width":390,"height":850})
+            page.reload()
+            expect(page.get_by_text("Без связи",exact=True)).to_be_visible()
+            page.get_by_text("Проверка режима",exact=True).click()
+            expect(dialog.get_by_label("Тестовые данные 1")).to_have_value("Изменено")
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+            assert dialog.evaluate("d=>d.scrollWidth<=d.clientWidth")
+            page.keyboard.press("Escape")
+            page.get_by_role("button",name="Удалить Проверка режима").click()
+            page.locator("#dialog-submit").click()
+            expect(page.get_by_text("Ручных тестов пока нет.",exact=True)).to_be_visible()
+            page.get_by_role("button",name="Пустой тест").click()
+            dialog.get_by_label("Название",exact=True).fill("Отдельный кейс")
+            dialog.get_by_label("Действие 1").fill("Открыть список")
+            dialog.get_by_role("button",name="Сохранить",exact=True).click()
+            expect(page.get_by_text("Отдельный кейс",exact=True)).to_be_visible()
+            assert len(calls)==2
+        finally:
+            model.shutdown()
+
+
 def test_system_prompt_edit_save_cancel_and_restore(server):
     base, _ = server
     with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
@@ -1752,10 +1828,10 @@ def test_system_prompt_edit_save_cancel_and_restore(server):
         page.get_by_role("link",name="Настройки",exact=True).click()
         page.get_by_role("link",name="Системные промпты").click()
         forms=page.locator(".prompt-editor")
-        expect(forms).to_have_count(2)
+        expect(forms).to_have_count(3)
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         original=forms.first.get_by_role("textbox").input_value()
-        for i in range(2):
+        for i in range(3):
             form=forms.nth(i)
             field=form.get_by_role("textbox")
             field.fill("   ")
@@ -1773,7 +1849,8 @@ def test_system_prompt_edit_save_cancel_and_restore(server):
         expect(forms.first.get_by_role("status")).to_contain_text("Сохранено")
         page.reload()
         expect(forms.first.get_by_role("textbox")).to_have_value(original)
-        expect(forms.last.get_by_role("textbox")).to_have_value("Промпт 1")
+        expect(forms.nth(1).get_by_role("textbox")).to_have_value("Промпт 1")
+        expect(forms.last.get_by_role("textbox")).to_have_value("Промпт 2")
 
 
 def test_compatible_model_settings_are_project_specific(server):

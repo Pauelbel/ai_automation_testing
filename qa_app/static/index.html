@@ -1,8 +1,9 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=55">
-<script defer src="/static/app.js?v=63"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=56">
+<script defer src="/static/manual.js?v=1"></script>
+<script defer src="/static/app.js?v=64"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -53,6 +54,7 @@
       <nav class="project-tabs" aria-label="Вкладки проекта">
         <a href="#project-main" data-tab="project-main">Основной</a>
         <a href="#tests" data-tab="tests">Автотесты</a>
+        <a href="#manual" data-tab="manual">Ручные тесты</a>
         <a href="#runs" data-tab="runs">Результаты</a>
       </nav>
       <div id="recorder-entry" class="row">
@@ -98,6 +100,15 @@
     <h2 class="case-section-heading">Тесты</h2>
     <p class="case-section-note">Перетащи строку в нужную таблицу, чтобы создать условие. Выбери условия в строке теста.</p>
     <div id="cases"></div>
+  </section>
+  <section id="manual" class="view" hidden>
+    <div class="heading"><h1>Ручные тесты</h1><p>Кейсы сохраняются в проекте и остаются после удаления автотеста.</p></div>
+    <div class="row manual-tools">
+      <label>Автотест <select id="manual-source"></select></label>
+      <button type="button" id="manual-generate" disabled>Создать ручной тест</button>
+      <button type="button" class="subtle" id="manual-new">Пустой тест</button>
+    </div>
+    <div id="manual-list"></div>
   </section>
   <section id="runs" class="view" hidden>
     <div class="heading"><h1>Результаты</h1><p>Прогоны, шаги тестов и HTML-отчёты</p></div>
@@ -177,7 +188,7 @@
           <button id="ai-probe" type="button" class="subtle" disabled>Проверить модель</button>
         </div>
         <small id="ai-model-state" role="status"></small>
-        <p>Проверка отправит короткую тестовую фразу. При подборе локатора модель получит данные шага или фрагмент страницы.</p>
+        <p>Проверка отправит короткую тестовую фразу. При подборе локатора модель получит данные шага или фрагмент страницы. Для ручного теста используются названия, действия, условия и тексты проверок.</p>
         <button type="submit">Сохранить подключение</button>
       </form>
     </section>
@@ -316,6 +327,7 @@
             <button type="button" class="danger" id="delete-case" hidden>Удалить тест</button>
             <button type="button" id="start-record" hidden>Начать запись</button>
             <button type="button" id="stop-record" hidden>Остановить</button>
+            <button id="case-manual" type="button" class="subtle" hidden>Создать ручной тест</button>
             <button id="save-edit" type="submit">Сохранить тест</button>
           </div>
         </div>
@@ -331,5 +343,29 @@
       <button type="button" id="apply-live-step">Применить</button>
     </div>
   </div>
+</dialog>
+<dialog id="manual-dialog" aria-labelledby="manual-heading">
+  <form id="manual-form">
+    <header class="topline editor-heading">
+      <h2 id="manual-heading">Ручной тест</h2>
+      <button id="manual-close" class="subtle" type="button">Закрыть</button>
+    </header>
+    <div class="editor-body">
+      <p id="manual-origin"></p>
+      <p id="manual-status" role="status"></p>
+      <div id="manual-fields">
+        <label>Название <input id="manual-name" required maxlength="180"></label>
+        <label>Предусловия <textarea rows="2" id="manual-before" maxlength="2048"></textarea></label>
+        <div class="topline editor-step-toolbar"><h3>Шаги</h3><button type="button" class="subtle" id="manual-add">Добавить шаг</button></div>
+        <div id="manual-steps"></div>
+        <label>Постусловия <textarea rows="2" id="manual-after" maxlength="2048"></textarea></label>
+      </div>
+    </div>
+    <footer class="editor-footer"><div class="row">
+      <button id="manual-again" class="subtle" type="button">Сгенерировать заново</button>
+      <button id="manual-copy" class="subtle" type="button">Скопировать таблицу</button>
+      <button id="manual-save" type="submit">Сохранить</button>
+    </div></footer>
+  </form>
 </dialog>
 </body></html>
