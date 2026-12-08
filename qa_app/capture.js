@@ -11,11 +11,12 @@
   }
   const clickable='button,a[href],[role="button"],[role="link"]';
   const clean=text=>(text||'').trim().replace(/\s+/g,' ');
-  function clickName(node) {
+  function clickCaption(node) {
+    if(!node.matches(clickable))return null;
     const ids=clean(node.getAttribute('aria-labelledby'));
     const referenced=ids && ids.split(' ').map(id=>document.getElementById(id)?.textContent).join(' ');
     const label=clean(referenced)||clean(node.getAttribute('aria-label'));
-    if(label)return label;
+    if(label)return {name:label};
     // innerText skips CSS-hidden tooltips. ARIA-hidden icons can still be rendered.
     function content(child) {
       if(child.nodeType===Node.TEXT_NODE)return child.data;
@@ -26,23 +27,39 @@
       return [...child.childNodes].map(content).join(' ');
     }
     const text=node.querySelector('[aria-hidden="true"],img[alt]')?content(node):node.innerText;
-    return clean(text)||clean(node.getAttribute('title'));
+    const name=clean(text)||clean(node.getAttribute('title'));
+    // Hover may reveal an extra copy just for the duration of the click.
+    // Keep normal repeated words unless a floating child supplies the second copy.
+    const repeated=name.length<=240 && name.match(/^(.+?)\s*\1$/);
+    if(repeated && [...node.querySelectorAll('*')].some(child=>
+      (child.getAttribute('role')==='tooltip'||['absolute','fixed'].includes(getComputedStyle(child).position))
+      && clean(child.innerText)===repeated[1]))return {name:repeated[1],floating:true};
+    return {name};
   }
-  function locator(node) {
+  function locator(node,caption=clickCaption(node)) {
     const testId = node.getAttribute('data-testid');
     if (testId) return {by:'test_id',value:testId};
     if (node.id) return {by:'css',value:'#'+CSS.escape(node.id)};
     const names = [node.getAttribute('aria-label'), node.labels?.[0]?.textContent];
     const label = names.find(v=>v?.trim())?.trim();
     if (label && node.matches('input, textarea, select')) return {by:'label',value:label};
-    if (node.matches(clickable)) {
+    if (caption) {
       const role=clickRole(node);
-      const name=clickName(node);
+      const {name,floating}=caption;
       if (name.length && name.length<=120) {
+        const href=node.getAttribute('href');
+        if(floating && node.matches('a[href]') && href.length<=180 && /^(?:#[\w-]+|\/(?!\/)[\w/-]*(?:#[\w-]+)?)$/.test(href)){
+          const value=(node.closest('nav')?'nav ':'')+'a[href='+quoted(href)+']';
+          if(document.querySelectorAll(value).length===1)return {by:'css',value};
+        }
         const matches=[...document.querySelectorAll(clickable)]
           .filter(x=>clickRole(x)===role)
-          .filter(x=>clickName(x)===name);
+          .filter(x=>{
+            const other=x===node?name:clickCaption(x).name;
+            return floating?other.toLowerCase().includes(name.toLowerCase()):other===name;
+          });
         const byRole={by:'role',value:role,name};
+        if(floating)byRole.exact=false;
         if(matches.length===1)return byRole;
         const nav=node.closest('nav:not([role]),[role="navigation"]');
         const navName=nav?.getAttribute('aria-label')?.trim();
@@ -75,7 +92,8 @@
   function publish(action,node,value,secret) {
     try {
       const field=node.matches('input,textarea,select');
-      const name=node.matches(clickable)?clickName(node):[node.getAttribute('aria-label'),node.labels?.[0]?.textContent,
+      const caption=clickCaption(node);
+      const name=caption?caption.name:[node.getAttribute('aria-label'),node.labels?.[0]?.textContent,
         node.getAttribute('alt'),node.getAttribute('title'),
         field?node.getAttribute('placeholder'):node.textContent,
         node.getAttribute('name'),node.id]
@@ -83,7 +101,7 @@
       const targetName=name?.trim().replace(/\s+/g,' ').slice(0,100);
       const credential=action==='fill'&&(node.type==='email'||node.form?.querySelector('input[type=password]')!=null||
         /username|login|логин|email|e-mail/i.test([node.name,node.id,node.autocomplete,targetName].join(' ')));
-      emit({action,locator:locator(node),value,secret,credential,targetName,targetRole:clickRole(node)});
+      emit({action,locator:locator(node,caption),value,secret,credential,targetName,targetRole:clickRole(node)});
     }catch { /* non-HTML or disappearing elements */ }
   }
   const controls='button,a[href],input,textarea,select,label,[role="button"],[role="link"]';

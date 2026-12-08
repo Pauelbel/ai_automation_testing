@@ -826,6 +826,32 @@ def test_recorder_ignores_hidden_menu_caption_but_keeps_real_repeated_names():
             assert locate(page,loc).count() == 1
 
 
+def test_recorder_keeps_the_same_control_when_a_duplicate_tooltip_disappears():
+    from qa_app.capture_worker import SCRIPT
+    from qa_app.execution import locate
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        events = []
+        page.expose_binding("__qaCapture",lambda source,data:events.append(data))
+        page.set_content("""<style>.tip { position:absolute; visibility:hidden; pointer-events:none }
+          :hover > .tip { visibility:visible }</style>
+          <nav><a href="#orders"><span>Заказы</span><div class="tip">Заказы</div></a>
+          <a href="#mine">Мои заказы</a></nav>
+          <button><span>Печать</span><span class="tip">Печать</span></button>
+          <button><span>Да</span><span>Да</span></button>""")
+        page.evaluate(SCRIPT)
+        for selector,name in [('a[href="#orders"]',"Заказы"),("button:first-of-type","Печать"),("button:last-of-type","ДаДа")]:
+            control=page.locator(selector)
+            control.click()
+            assert events[-1]["targetName"]==name
+            recorded=locate(page,Locator.model_validate(events[-1]["locator"]))
+            for hover in (True,False):
+                if not hover:
+                    page.mouse.move(600,400)
+                assert recorded.count()==1 and recorded.evaluate("(node,selector)=>node.matches(selector)", selector)
+
+
 def test_picker_suppresses_site_actions_and_protects_values():
     from qa_app.capture_worker import SCRIPT
     from qa_app.execution import apply_step
