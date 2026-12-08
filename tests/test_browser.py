@@ -1737,7 +1737,7 @@ def test_allure_project_templates_open_in_browser(server):
         page = browser.new_page(viewport={"width":390,"height":800})
         report = browser.new_page()
         page.goto(base+"/#project-main")
-        select = page.get_by_role("combobox", name="Шаблон Allure", exact=True)
+        select = page.get_by_role("combobox", name="Шаблон отчёта", exact=True)
         expect(select).to_have_value("awesome", timeout=2500)
         expect(select).to_be_enabled()
         def verify_report(url, template, marker):
@@ -1750,7 +1750,7 @@ def test_allure_project_templates_open_in_browser(server):
             expect(report.locator("body")).to_contain_text(marker)
 
         for template, marker in [("classic",case["name"]),("dashboard","100%"),("allure2","Категории"),
-                                 ("awesome","UI-автотесты")]:
+                                 ("awesome","UI-автотесты"),("compact","Все тесты пройдены")]:
             select.select_option(template)
             page.get_by_role("button",name="Сохранить",exact=True).click()
             expect(page.get_by_text("Параметры проекта сохранены.")).to_be_visible()
@@ -1765,6 +1765,72 @@ def test_allure_project_templates_open_in_browser(server):
             path = server[1]/"runs"/result["id"]/"report.html"
             assert path.read_bytes() == html
             verify_report(path.as_uri(), template, marker)
+
+
+def test_compact_report_explores_failures_online_and_offline(server):
+    base, folder = server
+    with httpx.Client(base_url=base, trust_env=False, timeout=60) as client, \
+         sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        passed = client.post("/api/demo-case").json()
+        client.put("/api/project/config", json={"allure_template":"compact"}).raise_for_status()
+        client.put("/api/settings/browsers", json={"browser":"msedge" if os.name=="nt" else "chromium",
+            "assertion_timeout_s":1, "screenshot_on_failure":True, "video_on_failure":True}).raise_for_status()
+        expected = "</script><img src=x onerror=alert(1)>"
+        wrong = {"action":"has_text", "title":"Проверить статус", "value":expected,
+                 "locator":{"by":"role","value":"status"}}
+        post = client.post("/api/cases", json={"name":"Очистка", "role":"postcondition",
+            "url":base+"/demo", "steps":[wrong]}).json()
+        broken = client.post("/api/cases", json={"name":"Проверка запуска", "tags":["nightly"],
+            "url":base+"/demo", "steps":[wrong], "postcondition":post["id"]}).json()
+        run = client.post("/api/runs", json={"tests":[passed["id"],broken["id"]]}).json()
+        assert run["report"] and all(t["duration_ms"] > 0 for t in run["tests"])
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(base+"/#runs")
+        expect(page.get_by_role("link", name="Скачать HTML")).to_be_visible()
+        view = page.get_by_role("link", name="Открыть отчёт").get_attribute("href")
+        path = folder / "runs" / run["id"] / "report.html"
+        for url in (base+view, path.as_uri()):
+            page.goto(url)
+            expect(page.get_by_text("50%", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Проверка запуска").first.click()
+            expect(page.get_by_text(expected, exact=True).first).to_be_visible()
+            expect(page.get_by_text("Ожидание запуска", exact=True).first).to_be_visible()
+            expect(page.get_by_text("Постусловие: Очистка", exact=True)).to_be_visible()
+            search = page.get_by_role("searchbox")
+            search.fill("нет такого теста")
+            expect(page.get_by_text("Тесты не найдены")).to_be_visible()
+            search.fill("nightly")
+            cases = page.get_by_role("region", name="Тесты")
+            expect(cases.get_by_text(passed["name"], exact=True)).not_to_be_visible()
+            search.clear()
+            page.get_by_role("button", name="Прошли").click()
+            expect(cases.get_by_text(passed["name"], exact=True)).to_be_visible()
+            expect(cases.get_by_text(broken["name"], exact=True)).not_to_be_visible()
+            page.get_by_role("button", name="Аналитика").click()
+            expect(page.get_by_text("Длительность тестов")).to_be_visible()
+            page.get_by_role("button", name="Вложения").click()
+            shots = page.get_by_role("button", name="Открыть скриншот")
+            expect(shots).to_have_count(2)
+            expect(shots.last).to_have_accessible_name("Открыть скриншот · Постусловие: Очистка · Проверить статус")
+            shots.first.click()
+            expect(page.get_by_role("dialog").locator("img")).to_have_js_property("complete", True)
+            assert page.get_by_role("dialog").locator("img").evaluate("img => img.naturalWidth > 0")
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="Открыть видео").click()
+            video = page.get_by_role("dialog").locator("video")
+            expect(video).to_be_visible()
+            page.wait_for_function("document.querySelector('dialog video').videoWidth > 0", timeout=5000)
+            page.keyboard.press("Escape")
+            page.get_by_role("button", name="Светлая тема").click()
+            expect(page.get_by_role("button", name="Тёмная тема")).to_be_visible()
+            for width in (320, 768, 1024, 1440):
+                page.set_viewport_size({"width":width, "height":800})
+                for name in ("Обзор", "Тесты", "Аналитика", "Вложения"):
+                    page.get_by_role("navigation").get_by_role("button", name=name).click()
+                    assert page.evaluate("document.documentElement.scrollWidth") == width, (name,width)
+        assert not errors
 
 
 def test_failure_media_switches_and_single_run_report(server):

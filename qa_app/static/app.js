@@ -1340,7 +1340,7 @@ const runPassed=run=>run.tests.length>0&&!run.error&&run.tests.every(t=>t.status
 function confirmDeleteRun(run,date){
   openAction({
     heading:'Удалить прогон от '+date+'?',
-    description:'Результаты всех тестов этого прогона, отчёт Allure, скриншоты и видео будут удалены безвозвратно. Сами тесты сохранятся.',
+    description:'Результаты всех тестов этого прогона, HTML-отчёт, скриншоты и видео будут удалены безвозвратно. Сами тесты сохранятся.',
     danger:true,
     run:async()=>{
       await api('/api/runs/'+run.id,'DELETE');
@@ -1379,7 +1379,7 @@ function paintRuns(){
       const path='/api/runs/'+run.id+'/report', links=el('div',null,'row report-links');
       const open=el('a','Открыть отчёт','button subtle');
       open.href=artifact(path+'/view');open.target='_blank';open.rel='noopener noreferrer';
-      const download=el('a','Скачать Allure HTML');download.href=artifact(path);
+      const download=el('a',run.allure_template==='compact'?'Скачать HTML':'Скачать Allure HTML');download.href=artifact(path);
       links.append(open,download);report.append(links);
     }else if(run.report_error){
       const error=el('details',null,'report-error');

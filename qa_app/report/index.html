@@ -7,8 +7,49 @@
   <style>/* report.css */</style>
 </head>
 <body>
-  <header><h1></h1></header>
-  <main></main>
+  <svg class="waves" viewBox="0 0 900 240" preserveAspectRatio="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="tint">
+        <stop stop-color="#368cff" stop-opacity="0"/>
+        <stop offset=".47" stop-color="#438afb"/>
+        <stop offset=".76" stop-color="#38d0ee"/>
+        <stop offset="1" stop-color="#3064e9"/>
+      </linearGradient>
+    </defs>
+    <g fill="none" stroke="url(#tint)" stroke-width=".8"></g>
+  </svg>
+  <header>
+    <div class="headline">
+      <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="11" fill="#2879ef"/>
+        <path d="M10 28V18M17 28V12M24 28v-6" fill="none" stroke="white" stroke-width="3.5" stroke-linecap="round"/>
+        <path d="m22 13 3.5 3.5 6-7" fill="none" stroke="#a5ffdf" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="heading"><h1></h1><span id="run-id"></span></div>
+      <button id="theme"></button>
+    </div>
+    <div id="metadata"></div>
+  </header>
+  <nav aria-label="Разделы отчёта"></nav>
+  <main>
+    <section id="overview" aria-label="Обзор"></section>
+    <section id="tests" hidden aria-label="Тесты">
+      <div class="panel">
+        <div class="toolbar">
+          <div id="filters" role="group" aria-label="Статус теста"></div>
+          <label class="search"><input type="search" aria-label="Поиск по тестам" placeholder="Тест, группа или тег"></label>
+        </div>
+        <div id="cases"></div>
+        <div class="empty" id="nothing" hidden role="status">Тесты не найдены</div>
+      </div>
+    </section>
+    <section id="analytics" hidden aria-label="Аналитика"></section>
+    <section id="attachments" hidden aria-label="Вложения"></section>
+  </main>
+  <dialog aria-labelledby="caption">
+    <div class="bar"><h2 id="caption"></h2><button id="close" aria-label="Закрыть"></button></div>
+    <div id="preview"></div>
+  </dialog>
   <script id="run-data" type="application/json"><!-- run-data --></script>
   <script>/* report.js */</script>
 </body>
