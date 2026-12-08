@@ -19,8 +19,17 @@ ELEMENT_INFO = r"""node => {
   const input = {checkbox:'checkbox',radio:'radio',button:'button',submit:'button',search:'searchbox',
     text:'textbox',email:'textbox',tel:'textbox',url:'textbox',number:'spinbutton'};
   const role = attr('role') || (tag==='input' ? input[node.type] : roles[tag]);
-  const label = attr('aria-label') || clean(node.labels?.[0]?.textContent);
-  const text = node.matches('input,select,textarea,[contenteditable]') || node.isContentEditable
+  const labelText = el => {
+    if (!el || el.isContentEditable || el.matches('input,textarea,select')) return '';
+    const copy = el.cloneNode(true);
+    copy.querySelectorAll('input,textarea,select,[contenteditable],script,style').forEach(child=>child.remove());
+    return clean(copy.textContent);
+  };
+  const referenced = attr('aria-labelledby').split(' ').filter(Boolean)
+    .map(id=>labelText(node.ownerDocument.getElementById(id))).join(' ');
+  const label = clean(referenced) || attr('aria-label') || labelText(node.labels?.[0]);
+  const text = node.matches('input,select,textarea,[contenteditable]') || node.isContentEditable ||
+    node.querySelector('input,textarea,select,[contenteditable]')
     ? '' : clean(node.innerText);
   const nav = node.closest('nav,[role="navigation"]');
   const region = node.parentElement?.closest('header,main,footer,aside,form,dialog');
@@ -115,7 +124,7 @@ def stability(locator):
     return 7
 
 
-def candidates(info, original):
+def candidates(info, original, *, recovering=False):
     tag = info["tag"]
     role = info.get("role")
     name = info["label"] or info["alt"] or info["text"] or info["title"]
@@ -127,6 +136,13 @@ def candidates(info, original):
         path = json.dumps(info["href"], ensure_ascii=False)
         yield Locator(by="css", value=f"nav a[href={path}]"), "Ищет адрес в меню. Не зависит от текста ссылки и её позиции."
     if role and name:
+        # Older recordings could include the tooltip twice. This is only a hypothesis:
+        # Playwright still has to resolve the shorter name to this exact node.
+        if recovering and original.by == "role" and original.name:
+            repeated = re.fullmatch(r"(.+?)\s*\1", original.name.strip())
+            if repeated:
+                yield Locator(by="role", value=role, name=repeated[1], within=original.within), \
+                    "Имя без повторяющейся подсказки. Проверь подсветку элемента."
         by_role = Locator(by="role", value=role, name=name)
         yield by_role, "Роль и доступное имя сохраняются при перестановке элементов."
     if info["label"]:
@@ -140,7 +156,7 @@ def candidates(info, original):
         xpath = f'{prefix}//{tag}[@{attr}="{value}"]'
         if anchored_xpath(xpath):
             yield Locator(by="css",value="xpath="+xpath), f"Короткий XPath по атрибуту {attr}, без привязки к позиции."
-    scopes = []
+    scopes = [original.within] if recovering and original.within else []
     if info["nav"] is not None:
         scopes.append(Locator(by="role", value="navigation", name=info["nav"] or None))
     if info.get("region"):
@@ -163,17 +179,83 @@ def candidates(info, original):
     yield original, "Текущий локатор шага. Совпадение проверено на открытой странице."
 
 
-def match_state(page, locator, element):
+# Rank in the browser so that unrelated page text and form contents stay there.
+# Keep handles to the actual nodes, not positions in a list that may change.
+SEARCH_NODES = r"""([nodes, hint]) => {
+  const describe = (""" + ELEMENT_INFO + r""");
+  const fold = text => (text || '').toLowerCase().replace(/\s+/g,'');
+  const wanted = fold(hint.name);
+  const ranked = [];
+  for (const [index,node] of nodes.entries()) {
+    const rect = node.getBoundingClientRect();
+    if (node.closest('[hidden],[aria-hidden=true],[contenteditable]') ||
+        node.matches('input[type=hidden],input[type=password]') || !rect.width || !rect.height ||
+        getComputedStyle(node).visibility !== 'visible') continue;
+    const info = describe(node);
+    const names = [info.label,info.text,info.alt,info.title,info.placeholder,info.testId,info.id,info.name];
+    let rank = 0;
+    for (const value of names.map(fold).filter(Boolean)) {
+      if (value === wanted) rank = 3;
+      else if (value + value === wanted) rank = Math.max(rank,2);
+      else if (wanted.length >= 3 && value.length >= 3 &&
+               (value.includes(wanted) || wanted.includes(value))) rank = Math.max(rank,1);
+    }
+    // A site may turn a link into a button. Require an exact label in that case.
+    if (['button','link'].includes(hint.role) && info.role !== hint.role && rank < 2) continue;
+    ranked.push({index,rank});
+  }
+  ranked.sort((a,b) => b.rank - a.rank);
+  const best = ranked[0]?.rank || 0;
+  const picks = best ? ranked.filter(item => item.rank === best) : ranked;
+  return {rank:best, indices:picks.slice(0, 16).map(item=>item.index)};
+}"""
+
+
+def search_nodes(page, original, step_title, matches=None):
+    name = original.name if original.by == "role" else original.value
+    quoted = re.search("«([^»]+)»", step_title)
+    if original.by == "css" or not name or (original.by == "test_id" and quoted):
+        name = quoted[1] if quoted else step_title
+    if not name:
+        return {}, [], 0
+    hint = {"name":name[:180]}
+    if original.by == "role":
+        hint["role"] = original.value
+    scope = locate(page, original.within) if original.within else page
+    if matches is not None:
+        pool = matches
+    elif original.by == "role":
+        pool = scope.get_by_role(original.value)
+        if original.value in ("link","button"):
+            other = "button" if original.value == "link" else "link"
+            pool = pool.or_(scope.get_by_role(other))
+    else:
+        pool = scope.locator('a[href],button,input,textarea,select,label,[role],[data-testid],h1,h2,h3')
+    nodes = pool.element_handles()
+    targets = []
+    try:
+        result = page.evaluate(SEARCH_NODES, [nodes, hint])
+        targets = [nodes[i] for i in result["indices"]]
+    finally:
+        for node in nodes:
+            if node not in targets:
+                node.dispose()
+    return hint, targets, result["rank"]
+
+
+def match_state(page, locator, targets):
     return locate(page, locator).evaluate_all(
-        "(nodes, target) => ({count:nodes.length, same:nodes.length===1 && nodes[0]===target && target.isConnected})",
-        element,
+        """(nodes, targets) => ({count:nodes.length,
+          index:nodes.length===1 && nodes[0].isConnected ? targets.indexOf(nodes[0]) : -1})""",
+        targets,
     )
 
 
 class LiveOptions:
     """Keep only the most recent selection, bound to its actual DOM node."""
     def __init__(self):
-        self.element = None
+        self.targets = []
+        self.search = {}
         self.token = None
         self.options = []
         self.generated = []
@@ -183,7 +265,11 @@ class LiveOptions:
     def loses_scope(self, locator):
         # A click can remove other links with the same name from the page.
         original = self.original
-        if not original.within or original.within.value != "navigation" or locator.within:
+        if not original.within or locator.within:
+            return False
+        if self.search and locator.by in ("role", "text"):
+            return True
+        if original.within.value != "navigation":
             return False
         if locator.by == "role":
             return locator.value == original.value and locator.name == original.name
@@ -191,58 +277,85 @@ class LiveOptions:
             return locator.value == original.name
         return locator.by == "css" and bool(re.fullmatch(r'(?:a|xpath=//(?:a|\*))?\[@?href=[^\]]+\]', locator.value))
 
-    def collect(self, page, original, *, timeout_s=0, cancelled=None):
+    def collect(self, page, original, *, timeout_s=0, cancelled=None, step_title=""):
+        for element in self.targets:
+            element.dispose()
+        self.targets = []
+        self.search = {}
+        self.options = []
         self.original = original
         self.token = None
         self.generated = []
         self.generated_token = None
-        if self.element is not None:
-            self.element.dispose()
-            self.element = None
         target = locate(page, original)
         wait_for_target(target, timeout_s, cancelled)
         count = target.count()
-        if not count:
-            raise ValueError("Элемент не найден. Вернись на страницу этого шага и повтори подбор.")
-        if count != 1:
-            raise ValueError("Найдено несколько элементов. Нужен однозначный исходный локатор.")
-        self.element = target.element_handle(timeout=600)
-        if not self.element.is_visible():
-            raise ValueError("Элемент скрыт. Открой его на стенде и повтори подбор.")
-        info = self.element.evaluate(ELEMENT_INFO)
-        self.options = []
+        if count == 1:
+            element = target.element_handle(timeout=600)
+            self.targets = [element]
+            if not element.is_visible():
+                raise ValueError("Элемент скрыт. Открой его на стенде и повтори подбор.")
+            self.options = self._basic_options(page, 0)
+            if not self.options or not element.is_visible():
+                raise ValueError("Элемент изменился. Повтори подбор на открытой странице.")
+        else:
+            self.search, self.targets, rank = search_nodes(page, original, step_title, target if count else None)
+            if not self.targets:
+                raise ValueError(f"Совпадений: {count}. Нет подходящих видимых элементов. Вернись к шагу и обнови поиск.")
+            if rank or count:
+                for index in range(len(self.targets)):
+                    self.options.extend(self._basic_options(page, index))
+                    if len(self.options) == 5:
+                        break
+        self.token = uuid4().hex
+        return {"token":self.token, "options":self._public(self.options), "originalMatches":count}
+
+    @staticmethod
+    def _public(items):
+        return [{k:v for k,v in item.items() if k != "_target"} for item in items]
+
+    def _basic_options(self, page, index):
+        original = self.original
+        info = self.targets[index].evaluate(ELEMENT_INFO)
+        items = []
         seen = set()
-        for locator, reason in sorted(candidates(info, original), key=lambda pair: stability(pair[0])):
-            if len(self.options)==4 and original.model_dump_json() not in seen and locator != original:
+        choices = candidates(info, original, recovering=bool(self.search))
+        for locator, reason in sorted(choices, key=lambda pair: stability(pair[0])):
+            if self.search and locator == original:
+                continue
+            if not self.search and len(items)==4 and original.model_dump_json() not in seen and locator != original:
                 continue
             key = locator.model_dump_json()
             if key in seen or self.loses_scope(locator):
                 continue
             seen.add(key)
             try:
-                state = match_state(page, locator, self.element)
-                if not state["same"]:
+                state = match_state(page, locator, self.targets)
+                if state["index"] != index:
                     continue
             except BrowserError:
                 continue
-            self.options.append({"locator":locator.model_dump(exclude_none=True), "reason":reason, "matches":state["count"]})
-            if len(self.options) == 5:
+            items.append({"locator":locator.model_dump(exclude_none=True), "reason":reason,
+                          "matches":state["count"], "_target":index})
+            if len(items) == 5 or len(self.targets) > 1:
                 break
-        if not self.options or not self.element.is_visible():
-            raise ValueError("Элемент изменился. Повтори подбор на открытой странице.")
-        self.token = uuid4().hex
-        return {"token":self.token, "options":self.options}
+        return items
 
     def inspect(self, token):
-        if not self.token or token != self.token or not self.element.is_visible():
+        if not self.token or token != self.token or not any(t.is_visible() for t in self.targets):
             raise ValueError("Элемент изменился. Обнови варианты.")
-        context = self.element.evaluate(DOM_CONTEXT)
+        if self.search:
+            context = {"search":self.search, "candidates":[t.evaluate(ELEMENT_INFO) for t in self.targets if t.is_visible()]}
+            if self.options and len(self.targets) == 1:
+                context.update(self.targets[0].evaluate(DOM_CONTEXT))
+        else:
+            context = self.targets[0].evaluate(DOM_CONTEXT)
         if self.original.within:
             context["recordedScope"] = self.original.within.model_dump(exclude_none=True)
         return context
 
     def verify_proposals(self, page, token, proposals):
-        if not self.token or token != self.token or not self.element.is_visible():
+        if not self.token or token != self.token or not any(t.is_visible() for t in self.targets):
             raise ValueError("Подбор устарел. Обнови варианты.")
         verified, rejected = [], []
         for proposal in proposals:
@@ -258,8 +371,8 @@ class LiveOptions:
                 if self.loses_scope(locator):
                     rejected.append({"locator":proposal["locator"], "needsRecordedScope":True})
                     continue
-                state = match_state(page, locator, self.element)
-                if not state["same"]:
+                state = match_state(page, locator, self.targets)
+                if state["index"] < 0 or not self.targets[state["index"]].is_visible():
                     rejected.append({"locator":proposal["locator"], "matches":state["count"], "sameTarget":False})
                     continue
             except (BrowserError, ValueError):
@@ -267,12 +380,12 @@ class LiveOptions:
                 continue
             if any(item["locator"] == proposal["locator"] for item in verified):
                 continue
-            verified.append({**proposal, "matches":state["count"]})
+            verified.append({**proposal, "matches":state["count"], "_target":state["index"]})
         verified.sort(key=lambda item: stability(Locator.model_validate(item["locator"])))
         verified = verified[:3]
         self.generated = verified
         self.generated_token = uuid4().hex
-        return {"token":self.generated_token, "options":verified, "rejected":rejected}
+        return {"token":self.generated_token, "options":self._public(verified), "rejected":rejected}
 
     def check_choice(self, page, token, index, *, timeout_s=0, cancelled=None):
         items = self.generated if token == self.generated_token else self.options
@@ -283,8 +396,9 @@ class LiveOptions:
             locator = Locator.model_validate(item)
             if timeout_s:
                 wait_for_target(locate(page, locator), timeout_s, cancelled)
-            state = match_state(page, locator, self.element)
-            valid = state["same"] and self.element.is_visible()
+            state = match_state(page, locator, self.targets)
+            target_index = items[index]["_target"]
+            valid = state["index"] == target_index and self.targets[target_index].is_visible()
             return (item if valid else None), state["count"]
         except BrowserError as exc:
             raise ValueError("Страница изменилась. Обнови варианты перед выбором локатора.") from exc

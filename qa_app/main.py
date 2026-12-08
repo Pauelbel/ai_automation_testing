@@ -20,7 +20,7 @@ from .recording import parse_recording
 from .schema import CodeEdit
 from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models, probe_model
 from .prompts import PROMPTS, prompt_info, system_prompt
-from .schema import AllureTemplate, ProjectConfig, PromptEdit, WaitSettings
+from .schema import AllureTemplate, LocatorLookup, ProjectConfig, PromptEdit, WaitSettings
 from .browsers import BROWSERS, inventory
 from .compact_report import render_compact_report
 from .execution import execute, render_report, verify_locator
@@ -242,10 +242,10 @@ def create_app(data_dir=None, channel=None):
                                locator_timeout_s=store.browser_settings(channel).locator_timeout_s)
 
     @app.post("/api/recording/locator-options")
-    def locator_options(payload:Locator, recorder=Depends(get_recorder), store=Depends(get_store)):
-        batch = browser_command(recorder, options=payload.model_dump(),
+    def locator_options(payload:LocatorLookup, recorder=Depends(get_recorder), store=Depends(get_store)):
+        batch = browser_command(recorder, options=payload.model_dump(exclude={"step_title"}), step_title=payload.step_title,
                                 locator_timeout_s=store.browser_settings(channel).locator_timeout_s)
-        return {"token":batch["token"], "options":batch["options"], "model":connections.get(store).model}
+        return {**batch, "model":connections.get(store).model}
 
     @app.post("/api/recording/locator-ai")
     def locator_ai(payload:LocatorBatch, recorder=Depends(get_recorder), store=Depends(get_store)):
@@ -257,7 +257,7 @@ def create_app(data_dir=None, channel=None):
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
         checked = browser_command(recorder, token=payload.token, proposals=choices)
-        if len(checked["options"]) < 2:
+        if len(checked["options"]) < 2 and (choices or "search" not in context):
             context = browser_command(recorder, inspect=payload.token)
             context["failedAttempts"] = checked["rejected"]
             context["alreadyVerified"] = [item["locator"] for item in checked["options"]]

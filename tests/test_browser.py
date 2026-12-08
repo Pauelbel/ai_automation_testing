@@ -1062,6 +1062,211 @@ def test_live_locator_options_are_unique_and_bound_to_the_original_node():
                     options.collect(page,Locator(by="css",value=selector))
 
 
+def test_missing_recorded_name_recovers_the_visible_link_and_keeps_scope():
+    from qa_app.locator_options import LiveOptions
+    from qa_app.schema import Locator
+    from qa_app.execution import locate
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        page.set_content("""<nav aria-label="Меню"><a href="/orders"><span>Заказы</span>
+          <div style="visibility:hidden">Заказы</div></a><a href="/other">Отчёты</a></nav>
+          <footer><a href="/other-orders">Заказы</a></footer>""")
+        original = Locator(by="role", value="link", name="ЗаказыЗаказы",
+                           within=Locator(by="role", value="navigation", name="Меню"))
+        options = LiveOptions()
+        batch = options.collect(page, original)
+        assert batch["originalMatches"] == 0 and len(batch["options"]) >= 2
+        assert locate(page,original).count() == 0
+        for i,item in enumerate(batch["options"]):
+            locator = Locator.model_validate(options.resolve(page,batch["token"],i))
+            found = locate(page,locator)
+            assert item["matches"] == found.count() == 1 and found.get_attribute("href")=="/orders"
+        context = options.inspect(batch["token"])
+        assert context["target"]["text"] == "Заказы" and context["recordedScope"]["name"] == "Меню"
+        assert context["search"]["name"] == "ЗаказыЗаказы"
+        ai = options.verify_proposals(page, batch["token"], [
+            {"locator":{"by":"css","value":s}} for s in ['footer a','nav a[href="/other"]','nav a[href="/orders"]']])
+        assert len(ai["options"]) == 1
+        assert options.resolve(page,ai["token"],0)["value"]=='nav a[href="/orders"]'
+        page.locator("nav a").first.evaluate("n=>n.replaceWith(n.cloneNode(true))")
+        for token in [batch["token"],ai["token"]]:
+            assert options.check_choice(page,token,0) == (None,1)
+
+
+def test_recovery_keeps_menu_scope_for_hidden_duplicate_and_ignores_empty_boxes():
+    from qa_app.locator_options import LiveOptions
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        page.set_content("""<nav aria-label="Меню">
+          <button><span>Заказы</span><span aria-hidden="true">Заказы</span></button>
+          <button style="height:0;width:0;padding:0;border:0;overflow:hidden">Заказы</button></nav>""")
+        options = LiveOptions()
+        scope = Locator(by="role",value="navigation",name="Меню")
+        original = Locator(by="role",value="button",name="ЗаказыЗаказы",within=scope)
+        batch = options.collect(page,original)
+        assert len(options.inspect(batch["token"])["candidates"]) == 1
+        assert not any(item["locator"]["by"] in ("text","role") and not item["locator"].get("within")
+                       for item in batch["options"])
+        page.locator("button").last.evaluate("n=>n.remove()")
+        batch = options.collect(page,original)
+        corrected = Locator(by="role",value="button",name="Заказы",within=scope)
+        assert any(Locator.model_validate(item["locator"])==corrected for item in batch["options"])
+        global_name = {"by":"role","value":"button","name":"Заказы"}
+        assert not options.verify_proposals(page,batch["token"],[{"locator":global_name}])["options"]
+
+
+def test_recovery_uses_the_recorded_caption_after_id_changes_and_omits_field_values():
+    from qa_app.locator_options import LiveOptions
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        page.set_content("""<label>Примечание<textarea>private</textarea></label>
+            <button data-testid="new">Заказы</button><button>Удалить</button>""")
+        options = LiveOptions()
+        batch = options.collect(page,Locator(by="test_id",value="old"),step_title="Нажать кнопку «Заказы»")
+        assert batch["options"][0]["locator"]["value"]=="new"
+        batch = options.collect(page,Locator(by="css",value="#old"),step_title="Заполнить")
+        assert "private" not in json.dumps(options.inspect(batch["token"]))
+
+
+def test_ambiguous_live_click_lists_distinct_visible_targets_and_rejects_retargeting():
+    from qa_app.locator_options import LiveOptions
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        page.set_content("""<nav><a href="/mine" data-testid="mine">Заказы</a></nav>
+          <footer><a href="/all" data-testid="all">Заказы</a></footer>
+          <a hidden href="/hidden">Заказы</a>""")
+        options = LiveOptions()
+        batch = options.collect(page, Locator(by="role",value="link",name="Заказы"),step_title="Нажать ссылку «Заказы»")
+        assert batch["originalMatches"] == 2
+        assert options.inspect(batch["token"])["search"]["role"] == "link"
+        assert [o["locator"]["value"] for o in batch["options"]] == ["mine","all"]
+        for i in range(2):
+            assert options.check_choice(page,batch["token"],i)[1]==1
+        page.evaluate("""() => {
+            document.querySelector('nav a').dataset.testid='all';
+            document.querySelector('footer a').dataset.testid='mine';
+        }""")
+        assert options.check_choice(page,batch["token"],0)==(None,1)
+        assert options.check_choice(page,batch["token"],1)==(None,1)
+        refreshed = options.collect(page, Locator(by="role",value="link",name="Заказы"))
+        assert [o["locator"]["value"] for o in refreshed["options"]] == ["all","mine"]
+
+
+def test_missing_link_replaced_by_button_and_empty_page_are_handled():
+    from qa_app.locator_options import LiveOptions
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        options = LiveOptions()
+        original = Locator(by="role", value="link", name="Заказы")
+        page.set_content('<button>Заказы</button><button>Удалить</button>')
+        batch = options.collect(page,original, step_title="Нажать ссылку «Заказы»")
+        assert batch["originalMatches"]==0 and batch["options"][0]["locator"]["value"]=="button"
+        assert [item["text"] for item in options.inspect(batch["token"])["candidates"]]==["Заказы"]
+        page.set_content('<input type="password" value="private"><button hidden>Заказы</button>')
+        with pytest.raises(ValueError,match="Совпадений: 0"):
+            options.collect(page,original,step_title="Нажать ссылку «Заказы»")
+        with pytest.raises(ValueError):
+            options.inspect(batch["token"])
+
+
+def test_ai_can_search_visible_candidates_without_a_basic_match():
+    from qa_app.locator_options import LiveOptions
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        page.set_content("""<nav><a href="/catalog?key=private">Каталог</a>
+          <a data-testid="purchases" href="/orders">Мои покупки</a></nav>
+          <a hidden href="/hidden">Скрытая ссылка</a><input type=password value="private">
+          <div contenteditable>private</div><button>Удалить</button>""")
+        options = LiveOptions()
+        original = Locator(by="role",value="link",name="Заказы")
+        batch = options.collect(page,original)
+        assert batch["originalMatches"] == 0 and not batch["options"]
+        context = options.inspect(batch["token"])
+        assert context["search"]["name"] == "Заказы"
+        assert {item["text"] for item in context["candidates"]} == {"Каталог","Мои покупки"}
+        assert "private" not in json.dumps(context) and "/hidden" not in json.dumps(context)
+        ai = options.verify_proposals(page,batch["token"],[
+            {"locator":{"by":"css","value":s}} for s in ["button","a","a[hidden]","[data-testid=purchases]"]])
+        assert len(ai["options"]) == 1
+        assert options.resolve(page,ai["token"],0)["value"] == "[data-testid=purchases]"
+        page.locator("[data-testid]").evaluate("a=>a.replaceWith(a.cloneNode(true))")
+        assert options.check_choice(page,ai["token"],0) == (None,1)
+        refreshed = options.collect(page,Locator(by="css",value="#old"),step_title="Нажать ссылку «Мои покупки»")
+        assert refreshed["options"][0]["locator"]["value"]=="purchases"
+        with pytest.raises(ValueError):
+            options.resolve(page,ai["token"],0)
+
+
+def test_live_recovery_checks_alternatives_and_refreshes_ai_when_basic_is_empty(server):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    base, folder = server
+    requests = []
+
+    class Model(BaseHTTPRequestHandler):
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers['content-length'])))
+            requests.append(json.loads(payload["messages"][-1]["content"]))
+            choices = [{"by":kind,"name":name,"value":value,"scope":"","reason":"Кнопка проверки"}
+                       for kind,value,name in [("role","button","Включить проверку"),("css","main button",""),
+                                               ("css","main","")]]
+            reply = {"choices":[{"message":{"content":json.dumps({"locators":choices})}}]}
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(reply).encode())
+
+    with ThreadingHTTPServer(("127.0.0.1",0), Model) as model, httpx.Client(base_url=base,trust_env=False,timeout=20) as client, \
+            sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        Thread(target=model.serve_forever,daemon=True).start()
+        client.put("/api/settings/ai",json={"base_url":f"http://127.0.0.1:{model.server_port}","model":"test"}).raise_for_status()
+        client.put("/api/settings/browsers",json={"browser":"msedge" if os.name=="nt" else "chromium",
+                                                  "locator_timeout_s":1}).raise_for_status()
+        client.post("/api/recording/start",json={"url":base+"/demo"}).raise_for_status()
+        try:
+            deadline=time.monotonic()+12
+            while not (folder/"recording-draft"/"test-captured").exists():
+                assert time.monotonic()<deadline
+                time.sleep(.05)
+            result = client.post("/api/recording/locator-options",json={"by":"css","value":"#old",
+                  "step_title":"Нажать кнопку «Включить проверку»"})
+            result.raise_for_status()
+            assert result.json()["originalMatches"] == 0 and result.json()["options"]
+            state=client.get("/api/recording").json()
+            state["steps"][-1]["locator"]={"by":"role","value":"button","name":"Начать"}
+            state["steps"][-1]["title"]="Нажать кнопку «Начать»"
+            page=browser.new_page()
+            page.route("**/api/recording",lambda r:r.fulfill(json=state))
+            page.goto(base)
+            page.get_by_role("button",name="Вернуться к записи").click()
+            page.get_by_role("button",name="Править шаг 2").click()
+            dialog = page.locator("#live-step-dialog")
+            expect(dialog.get_by_role("tabpanel",name="Базовый").get_by_text("Совпадений: 0",exact=True)).to_be_visible()
+            assert not requests
+            dialog.get_by_role("tab",name="ИИ",exact=True).click()
+            rows = dialog.get_by_role("radiogroup").get_by_role("radio")
+            expect(rows).to_have_count(2)
+            assert len(requests)==1 and requests[0]["search"]["name"]=="Начать"
+            assert requests[0]["candidates"][0]["text"]=="Включить проверку"
+            dialog.get_by_role("button",name="Обновить").click()
+            expect(rows).to_have_count(2)
+            assert len(requests)==2
+            expect(rows.first).not_to_be_checked()
+            dialog.get_by_role("button",name="Проверить",exact=True).first.click()
+            expect(dialog.get_by_text("Элемент подсвечен в браузере записи.")).to_be_visible()
+            rows.first.check()
+            dialog.get_by_role("button",name="Применить").click()
+            expect(dialog).to_be_hidden()
+            expect(page.locator("#live-code-output")).to_contain_text('name="Включить проверку"')
+        finally:
+            client.post("/api/recording/stop").raise_for_status()
+            model.shutdown()
+
+
 def test_edit_python_in_live_recording_draft_and_saved_case(server):
     base, _ = server
     with httpx.Client(base_url=base,trust_env=False,timeout=60) as client, sync_playwright() as pw, \

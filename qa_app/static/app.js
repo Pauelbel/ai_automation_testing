@@ -861,7 +861,7 @@ function locatorTabs(toolbar,panels,onSwitch){
   toolbar.prepend(tabs);
   switchTo(0,false);
 }
-function liveLocatorChoices(root,original,active){
+function liveLocatorChoices(root,original,active,title){
   const toolbar=el('div',null,'topline locator-toolbar');
   const automatic=el('div',null,'row locator-actions');
   const manualActions=el('div',null,'row locator-actions');
@@ -990,9 +990,11 @@ function liveLocatorChoices(root,original,active){
     try{
       const data=await api('/api/recording/locator-ai','POST',{token:batch.token});
       if(!active())return;
-      const rows=data.options.map((item,index)=>option({...item,index,token:data.token},index===0,true));
+      const recovery=(batch.originalMatches??1)!==1;
+      const rows=data.options.map((item,index)=>option({...item,index,token:data.token},!recovery&&index===0,true));
       ai.list.replaceChildren(...rows);
-      ai.note.textContent=rows.length?'':'ИИ не нашёл однозначный вариант. Попробуй ещё раз или выбери базовый локатор.';
+      ai.note.textContent=rows.length?(recovery?'Варианты найдены по структуре страницы. Проверь подсветку перед выбором.':'')
+        :'ИИ не нашёл однозначный вариант. Попробуй ещё раз или выбери базовый локатор.';
     }catch(error){if(active())ai.note.textContent=error.message;}
     finally{ai.list.removeAttribute('aria-busy');refresh.disabled=false;}
   }
@@ -1004,13 +1006,18 @@ function liveLocatorChoices(root,original,active){
     base.list.replaceChildren(option({locator:original},false));
     syncSelection();
     try{
-      const data=await api('/api/recording/locator-options','POST',original);
+      const data=await api('/api/recording/locator-options','POST',{...original,step_title:title.value});
       if(!active())return;
       batch=data;
-      const rows=data.options.map((item,index)=>option({...item,index,token:data.token},index===0));
+      const recovery=(data.originalMatches??1)!==1;
+      const rows=data.options.map((item,index)=>option({...item,index,token:data.token},!recovery&&index===0));
       base.list.replaceChildren(...rows);
-      if(!data.options.some(item=>sameLocator(item.locator,original)))base.list.append(option({locator:original},false));
-      base.note.textContent=rows.length===1?'Найден один проверенный вариант.':'';
+      if(!data.options.some(item=>sameLocator(item.locator,original))){
+        base.list.prepend(option({locator:original,matches:data.originalMatches},false));
+      }
+      if(recovery)base.note.textContent=rows.length?'Исходный локатор не определяет один элемент. Проверь подсветку у найденных замен.'
+        :'Базовых замен нет. На вкладке «ИИ» можно поискать по структуре страницы.';
+      else base.note.textContent=rows.length===1?'Найден один проверенный вариант.':'';
       if(!data.model)ai.note.textContent='Для подбора выбери модель в настройках ИИ.';
       else if(showingAI&&!manualMode)await suggest();
     }catch(error){
@@ -1055,7 +1062,7 @@ function openLiveStep(i,number){
     root.append(label(s.action==='has_text'?'Ожидаемый текст':'Ожидаемое значение',expected));
   }
   liveStepDialog.showModal();root.scrollTop=0;input.focus();
-  const resolve=s.locator?liveLocatorChoices(root,s.locator,active):null;
+  const resolve=s.locator?liveLocatorChoices(root,s.locator,active,input):null;
   apply.onclick=async()=>{
     apply.disabled=true;
     try{

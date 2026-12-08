@@ -334,6 +334,15 @@ def test_ollama_proposes_from_dom_without_baseline_choices():
             ollama.locators_from_dom("local-test",context)
 
 
+def test_locator_search_can_decline_unrelated_candidates():
+    context={"search":{"name":"Заказы"},"candidates":[{"tag":"a","text":"Справка"}]}
+    with patch.object(ollama,"models",return_value=["local-test"]), patch("qa_app.ollama.httpx.Client") as mock:
+        post=mock.return_value.__enter__.return_value.post
+        post.return_value.json.return_value={"message":{"content":'{"locators":[]}'}}
+        assert ollama.locators_from_dom("local-test",context)==[]
+        assert post.call_args.kwargs["json"]["format"]["properties"]["locators"]["minItems"]==0
+
+
 def test_locator_ai_refines_a_single_result_and_keeps_the_original(client):
     first={"locator":{"by":"test_id","value":"rating"},"reason":"По тестовому ID"}
     more={"locator":{"by":"text","value":"Рейтинг"},"reason":"По тексту"}

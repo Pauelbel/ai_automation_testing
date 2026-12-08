@@ -50,6 +50,10 @@ class PromptEdit(Strict):
     text: Annotated[str, Field(min_length=1, max_length=16000, pattern=r"\S")] | None
 
 
+class LocatorLookup(Locator):
+    step_title: Annotated[str, Field(max_length=180)] = ""
+
+
 class LocatorBatch(Strict):
     token: Key
 

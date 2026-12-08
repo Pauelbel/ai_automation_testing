@@ -31,7 +31,8 @@ def locators_from_dom(model, context, *, prompt=None, connection=None):
               "name":{"type":"string","maxLength":180}, "scope":{"type":"string","maxLength":160},
               "reason":{"type":"string","maxLength":180}}
     item = {"type":"object","properties":fields,"required":list(fields),"additionalProperties":False}
-    schema = {"type":"object","properties":{"locators":{"type":"array","items":item,"minItems":3,"maxItems":4}},
+    minimum = 0 if "search" in context else 3
+    schema = {"type":"object","properties":{"locators":{"type":"array","items":item,"minItems":minimum,"maxItems":4}},
               "required":["locators"],"additionalProperties":False}
     request = {"model":model, "stream":False, "think":False, "format":schema,
                "options":{"temperature":0,"num_predict":900},

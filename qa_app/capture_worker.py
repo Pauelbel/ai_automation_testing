@@ -58,7 +58,8 @@ def service_browser_command(folder, page, select_tool, options):
         if "replace_steps" in job:
             result = select_tool("pause", replacement=job["replace_steps"])
         elif "options" in job:
-            result = options.collect(page, Locator.model_validate(job["options"]), **lookup)
+            result = options.collect(page, Locator.model_validate(job["options"]),
+                                     step_title=job.get("step_title", ""), **lookup)
         elif "inspect" in job:
             result = options.inspect(job["inspect"])
         elif "proposals" in job:
