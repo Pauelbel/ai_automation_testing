@@ -101,7 +101,8 @@
       const targetName=name?.trim().replace(/\s+/g,' ').slice(0,100);
       const credential=action==='fill'&&(node.type==='email'||node.form?.querySelector('input[type=password]')!=null||
         /username|login|логин|email|e-mail/i.test([node.name,node.id,node.autocomplete,targetName].join(' ')));
-      emit({action,locator:locator(node,caption),value,secret,credential,targetName,targetRole:clickRole(node)});
+      const optionLabel=action==='select_option'?clean(node.selectedOptions[0]?.label).slice(0,55):undefined;
+      emit({action,locator:locator(node,caption),value,secret,credential,targetName,targetRole:clickRole(node),optionLabel});
     }catch { /* non-HTML or disappearing elements */ }
   }
   const controls='button,a[href],input,textarea,select,label,[role="button"],[role="link"]';

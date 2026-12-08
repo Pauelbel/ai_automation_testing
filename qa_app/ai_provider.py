@@ -218,7 +218,7 @@ def probe_model(connection, model):
 def complete(connection, messages, schema):
     """Use Chat Completions with structured output or plain JSON for simpler servers."""
     body = {"model":connection.model, "stream":False, "messages":messages,
-            "response_format":{"type":"json_schema","json_schema":{"name":"LocatorResult","schema":schema}}}
+            "response_format":{"type":"json_schema","json_schema":{"name":schema.get("title","LocatorResult"),"schema":schema}}}
     try:
         with provider_client(connection, timeout=90) as http:
             url = "chat/completions"

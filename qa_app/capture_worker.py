@@ -192,6 +192,8 @@ def capture(folder, url, channel, precondition=None):
                     name = None
             if isinstance(name, str) and name.strip():
                 title = title + " «" + " ".join(name.split())[:100] + "»"
+            if action == "select_option" and isinstance(data.get("optionLabel"), str) and data["optionLabel"]:
+                title = (title + " — " + data["optionLabel"])[:180]
             input_origin = None
             if action == "fill" and (data.get("credential") or data.get("secret")):
                 parsed = urlsplit(frame.url)

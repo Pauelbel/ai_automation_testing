@@ -279,7 +279,7 @@ def test_model_requires_explicit_installed_selection(client):
 def test_project_prompts_are_used_for_both_model_calls_and_reset(client):
     url="/api/settings/prompts"
     originals={item["key"]:item for item in client.get(url).json()}
-    assert set(originals)=={"live","repair"}
+    assert set(originals)=={"live","repair","manual"}
     other={"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
     for key in originals:
         assert client.put(url+"/"+key,json={"text":"   "}).status_code==422

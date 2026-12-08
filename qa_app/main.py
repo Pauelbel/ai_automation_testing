@@ -14,7 +14,7 @@ from playwright.sync_api import Error as BrowserError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from . import ollama
+from . import manual, ollama
 from .passwords import PasswordError
 from .recording import parse_recording
 from .schema import CodeEdit
@@ -468,6 +468,45 @@ def create_app(data_dir=None, channel=None):
         if connection.needs_key:
             raise HTTPException(409, "Введи ключ API заново в настройках ИИ.")
         return connection
+
+    @app.get("/api/manual")
+    def list_manual(store=Depends(get_store)):
+        return store.manuals()
+
+    @app.post("/api/manual/generate/{source}")
+    def generate_manual(source:Key, store=Depends(get_store)):
+        try:
+            parts = store.manual_source(source)
+        except KeyError:
+            raise HTTPException(404, "Автотест не найден.") from None
+        try:
+            return manual.generate(selected_connection(store), system_prompt(store, "manual"), source, parts)
+        except ValueError:
+            raise HTTPException(502, "Модель нарушила формат или пропустила проверку. Повтори генерацию.") from None
+        except RuntimeError as exc:
+            raise HTTPException(503, str(exc)) from None
+
+    def write_manual(store, payload, key=None):
+        try:
+            return {"id":store.save_manual(payload, key)}
+        except KeyError:
+            raise HTTPException(404, "Тест не найден в проекте.") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @app.post("/api/manual", status_code=201)
+    def create_manual(payload:manual.ManualCase, store=Depends(get_store)):
+        return write_manual(store, payload)
+
+    @app.put("/api/manual/{key}")
+    def update_manual(key:Key, payload:manual.ManualCase, store=Depends(get_store)):
+        return write_manual(store, payload, key)
+
+    @app.delete("/api/manual/{key}")
+    def delete_manual(key:Key, store=Depends(get_store)):
+        if not store.delete_manual(key):
+            raise HTTPException(404, "Ручной тест не найден.")
+        return {"deleted":True}
 
     @app.get("/api/settings/ai")
     def get_ai_settings(store=Depends(get_store)):
