@@ -318,6 +318,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                         media_error = "Не удалось сохранить или очистить временное видео."
                 result.update(stop=now(), status="failed" if failure else "passed")
                 summary = {"case_id": key, "name": case.name, "status": result["status"],
+                           "duration_ms": result["stop"] - result["start"],
                            "steps": steps, "preconditions": before_rows, "postconditions":after_rows, "tags":case.tags}
                 if failure:
                     _, description = failure

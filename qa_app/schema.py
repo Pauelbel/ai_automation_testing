@@ -169,6 +169,7 @@ class RecordingRequest(Strict):
 
 class AllureTemplate(StrEnum):
     AWESOME = "awesome"
+    COMPACT = "compact"
     ALLURE2 = "allure2"
     CLASSIC = "classic"
     DASHBOARD = "dashboard"

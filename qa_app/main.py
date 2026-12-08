@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import re
 from threading import Lock
+from time import monotonic
 from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -21,6 +22,7 @@ from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, ProjectConfig, PromptEdit, WaitSettings
 from .browsers import BROWSERS, inventory
+from .compact_report import render_compact_report
 from .execution import execute, render_report, verify_locator
 from .workspace import DEFAULT_PROJECT, Workspace
 from .schema import BrowserSettings, Key, Locator, LocatorBatch, LocatorChoice, ModelSettings, NamedItem, RecorderTool, RecordingRequest, RecordingSave, RunRequest, Scenario, Suggestion, origin
@@ -225,7 +227,7 @@ def create_app(data_dir=None, channel=None):
         if payload.allure_template is not None:
             values["allure_template"] = payload.allure_template
         if not values:
-            raise HTTPException(422, "Укажите URL стенда или шаблон Allure.")
+            raise HTTPException(422, "Укажите URL стенда или шаблон отчёта.")
         store.set_settings(values)
         return project_config(store)
 
@@ -383,6 +385,7 @@ def create_app(data_dir=None, channel=None):
                   "browser":BROWSERS[prefs.browser], "headless":not headed,
                   "allure_template":template, "report":False, "error":None, "report_error":None}
         try:
+            started = monotonic()
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, headed,
                     project_dir=store.path.parent,
@@ -392,7 +395,14 @@ def create_app(data_dir=None, channel=None):
                 result["error"] = f"Прогон прерван. Проверьте запуск {BROWSERS[prefs.browser]} и доступ к каталогу результатов."
             if result["tests"]:
                 try:
-                    render_report(run_dir, template)
+                    if template == AllureTemplate.COMPACT:
+                        duration_ms = round((monotonic() - started) * 1000)
+                        name = next(p["name"] for p in workspace.list() if p["id"] == project)
+                        groups = {g["id"]:g["name"] for g in store.groups()}
+                        by_case = {k:groups.get(case.group) for k, case, *_ in selection}
+                        render_compact_report(run_dir, result, name, by_case, duration_ms)
+                    else:
+                        render_report(run_dir, template)
                     result["report"] = True
                 except (RuntimeError, OSError) as exc:
                     result["report_error"] = str(exc) if isinstance(exc, RuntimeError) else "Не удалось записать HTML-отчёт."

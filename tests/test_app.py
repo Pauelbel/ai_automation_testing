@@ -181,6 +181,50 @@ def test_report_template_is_scoped_and_saved_with_the_run(client):
     assert client.get(config).json() == {"url":DEMO, "allure_template":"awesome"}
 
 
+def test_compact_report_is_self_contained_and_does_not_need_allure(client, tmp_path):
+    import base64
+    import json
+
+    project = client.post("/api/projects", json={"name":"Магазин"}).json()
+    headers = {"X-QA-Project":project["id"]}
+    client.put("/api/project/config", headers=headers, json={"allure_template":"compact"}).raise_for_status()
+    group = client.post("/api/groups", headers=headers, json={"name":"Корзина"}).json()
+    case = client.post("/api/cases", headers=headers, json={
+        "name":"</script><script>alert(1)</script>", "url":DEMO+"?token=private",
+        "group":group["id"], "steps":[{"title":"Ввести имя","action":"fill",
+            "locator":{"by":"label","value":"Имя"}, "value":"private-input"}],
+    }).json()
+    png, video = "a"*32+"-attachment.png", "b"*32+"-attachment.webm"
+
+    def execute(folder, *args, **kwargs):
+        root = folder / "allure-results"
+        root.mkdir(parents=True)
+        (root / png).write_bytes(b"fixture screenshot")
+        (root / video).write_bytes(b"test video")
+        (folder / png).write_bytes(b"outside report")
+        step = {"name":"Вход", "status":"failed", "attachments":[
+            {"type":"image/png", "source":png}, {"type":"image/png", "source":"../"+png}]}
+        return [{"case_id":case["id"], "name":case["name"], "status":"failed",
+                 "preconditions":[{"name":"Подготовка", "steps":[step]}], "steps":[],
+                 "tags":["smoke"], "screenshot":png, "video":video, "error":"Не удалось войти"}]
+
+    with patch("qa_app.main.execute", side_effect=execute), patch("qa_app.execution.find_allure") as allure:
+        run = client.post("/api/runs", headers=headers, json={"tests":[case["id"]]}).json()
+    allure.assert_not_called()
+    assert run["report"] and run["allure_template"] == "compact"
+    url = f"/api/runs/{run['id']}/report"
+    html = client.get(url, headers=headers).text
+    assert "private" not in html and case["name"] not in html
+    assert base64.b64encode(b"outside report").decode() not in html
+    for data in (b"fixture screenshot", b"test video"):
+        assert html.count(base64.b64encode(data).decode()) == 1
+    data = json.loads(html.split('<script id="run-data" type="application/json">')[1].split('</script>')[0])
+    assert data["project"] == "Магазин" and data["id"] == run["id"][:8]
+    assert data["tests"][0]["group"] == "Корзина" and data["tests"][0]["name"] == case["name"]
+    assert client.get(url).status_code == 404
+    assert "sandbox allow-scripts" in client.get(url+"/view", headers=headers).headers["content-security-policy"]
+
+
 def test_find_allure_in_documented_user_folder(tmp_path, monkeypatch):
     from qa_app.execution import find_allure
 
