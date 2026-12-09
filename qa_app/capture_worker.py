@@ -25,6 +25,27 @@ def write_snapshot(path, payload):
     tmp.replace(path)
 
 
+def prepared_stand(page, store, entry, timeout_s, cancelled, response_status):
+    settings = store.settings("stand_url", "additional_urls")
+    configured = [settings.get("stand_url"), *json.loads(settings.get("additional_urls", "[]"))]
+    allowed = {origin(url) for url in configured if url} or {origin(entry)}
+    deadline = time.monotonic() + timeout_s
+    # A saved login can finish on submit while the identity provider is still redirecting.
+    while not page.is_closed() and not cancelled():
+        if response_status() >= 400:
+            raise ValueError(f"После выполнения предусловий страница вернула HTTP {response_status()}.")
+        try:
+            current = origin(page.url)
+        except ValueError:
+            current = None
+        if current in allowed:
+            return page.url
+        if time.monotonic() >= deadline:
+            raise ValueError(f"После предусловий переход на настроенный стенд не завершился за {timeout_s} с.")
+        page.wait_for_timeout(100)
+    raise ValueError("Запись остановлена до окончания перехода после предусловий.")
+
+
 def highlight_locator(page, locator, *, timeout_s=0, cancelled=None):
     page.hide_highlight()
     target = locate(page, locator)
@@ -100,6 +121,16 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
     options = LiveOptions()
     can_merge_fill = False
     guide = None
+    setup_inputs = set()
+    document_status = 0
+
+    def remember_setup_response(response):
+        nonlocal document_status
+        try:
+            if response.request.is_navigation_request() and response.frame == page.main_frame:
+                document_status = response.status
+        except BrowserError:
+            pass  # The response's frame may already have been detached.
 
     def snapshot():
         nonlocal dirty
@@ -251,6 +282,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             # Attach on every new document, including a redirect still in flight
             # when the precondition ends. Only expose the binding after setup.
             page.add_init_script(SCRIPT)
+            if setup and guided_case is not None:
+                page.on("response", remember_setup_response)
             for index, key in enumerate(setup):
                 before = store.case(key)
                 if not before or before.role != "precondition":
@@ -261,16 +294,35 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                 failed = sequence(page, before, rows, initialize=index == 0,
                                   waits=prefs, precondition=True,
                                   project_dir=folder.parent,
-                                  cancelled=(folder / "stop").exists)
+                                  cancelled=(folder / "stop").exists,
+                                  on_fill=setup_inputs.add if guided_case is not None else None)
                 if failed or page.is_closed() or (folder / "stop").exists():
-                    error = (f"Предусловие «{before.name}», шаг {len(rows)} «{rows[-1]['name']}». {failed[1]}"
-                             if failed else "Запись остановлена до завершения предусловия.")
+                    if failed:
+                        startup = index == 0 and before.steps[0].action != "goto"
+                        location = f"шаг {len(rows)-int(startup)} «{rows[-1]['name']}»" if failed[0] else "открытие стенда"
+                        error = f"Предусловие «{before.name}», {location}. {failed[1]}"
+                    else:
+                        error = "Запись остановлена до завершения предусловия."
                     snapshot()
                     return
             if guided_case is None:
                 page.expose_binding("__qaCapture", event)
             else:
-                guide = GuidedRecorder(page, store, guided_case, url, steps, add, prefs, (folder / "stop").exists)
+                guide_url = url
+                if setup:
+                    try:
+                        if not open_after_setup:
+                            guide_url = prepared_stand(page, store, url, prefs.precondition_timeout_s,
+                                                       (folder / "stop").exists, lambda:document_status)
+                        elif document_status >= 400:
+                            raise ValueError(f"После выполнения предусловий страница вернула HTTP {document_status}.")
+                    except ValueError as exc:
+                        error = str(exc)
+                        snapshot()
+                        return
+                    page.remove_listener("response", remember_setup_response)
+                guide = GuidedRecorder(page, store, guided_case, guide_url, steps, add, prefs, (folder / "stop").exists,
+                                       setup_inputs=setup_inputs)
             page.on("framenavigated", navigate)
             try:
                 if not setup or open_after_setup:

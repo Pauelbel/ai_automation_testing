@@ -13,7 +13,7 @@ from .schema import Key, Strict
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)]
 Required = Annotated[Text, Field(min_length=1)]
 Name = Annotated[Required, Field(max_length=180)]
-CHECKS = {"visible", "has_text", "has_value", "is_checked", "is_unchecked"}
+CHECKS = {"visible", "has_text", "has_value", "is_checked", "is_unchecked", "link_destination"}
 
 
 class ManualStep(Strict):
@@ -55,12 +55,17 @@ def revision(parts):
     })
 
 
-def clean(text, inputs):
+def redact_inputs(text, inputs):
     for value in inputs:
         if len(value)>=3:
             text = text.replace(value, "[данные]")
         else:
             text = re.sub(r"(?<!\w)"+re.escape(value)+r"(?!\w)", "[данные]", text)
+    return text
+
+
+def clean(text, inputs):
+    text = redact_inputs(text, inputs)
     text = re.sub(r"https?://\S+|\S+@\S+|(?:\+?\d[\s()-]*){8,}", "[данные]", text, flags=re.I)
     return re.sub(r"(?i)(пароль|password|token|api[_ -]?key)\s*[:=]\s*\S+", r"\1 [скрыто]", text)[:300]
 

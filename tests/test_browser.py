@@ -311,6 +311,28 @@ def test_recording_displays_full_names_and_locators(server, width):
             browser.close()
 
 
+def test_guided_table_gives_long_css_room(server):
+    base, _ = server
+    selector = "header:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(2) > nav:nth-of-type(1) > a:nth-of-type(2)"
+    step = {"action":"click", "title":"Нажать ссылку «Рейтинг»", "locator":{"by":"css","value":selector}}
+    state = {"status":"recording", "workflow":"draft", "steps":[step],
+             "guided":{"phase":"pending","number":1,"text":step["title"]}}
+    with sync_playwright() as pw:
+        with pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+            page = browser.new_page(viewport={"width":784, "height":945})
+            page.route("**/api/recording", lambda route:route.fulfill(json=state))
+            page.goto(base)
+            page.get_by_role("button", name="Вернуться к записи").click()
+            table = page.get_by_role("table", name="Шаги записи")
+            cells = table.locator("tbody td")
+            expect(cells.nth(2)).to_have_text("CSS: "+selector)
+            assert cells.nth(2).bounding_box()["width"] >= table.bounding_box()["width"] * .5
+            assert cells.nth(1).bounding_box()["width"] >= 210
+            assert cells.nth(2).bounding_box()["height"] < 80
+            page.set_viewport_size({"width":390,"height":845})
+            assert cells.nth(2).bounding_box()["y"] > cells.nth(1).bounding_box()["y"]
+
+
 def test_locator_tabs_keep_actions_and_counts_with_the_visible_list(server):
     base, _ = server
     original = {"by":"css","value":"#rating"}
@@ -1724,6 +1746,39 @@ def test_edit_python_in_live_recording_draft_and_saved_case(server):
         assert case["steps"][-1]["locator"]["by"]=="role"
         result=client.post("/api/runs",json={"tests":[case["id"]]}).json()
         assert result["tests"][0]["status"]=="passed" and not errors
+
+
+def test_link_destination_editor_and_generated_python_roundtrip(server):
+    base, _ = server
+    loc = {"by":"css","value":"#profile"}
+    case = {"name":"Социальная ссылка","url":base+"/demo","steps":[
+        {"action":"click","locator":loc,"title":"Открыть профиль"},
+        {"action":"link_destination","locator":loc,"value":"https://social.example/team","title":"Проверить адрес"},
+    ]}
+    with httpx.Client(base_url=base, trust_env=False) as client, sync_playwright() as pw, \
+            pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        key = client.post("/api/cases",json=case).raise_for_status().json()["id"]
+        page = browser.new_page()
+        page.goto(base+"/#tests")
+        page.get_by_role("button", name=case["name"], exact=True).click()
+        summaries = page.locator("#step-list summary")
+        summaries.first.click()
+        page.get_by_role("textbox",name="Локатор",exact=True).fill("#social-profile")
+        summaries.last.click()
+        page.get_by_label("Ожидаемый адрес перехода").fill("https://social.example/company")
+        page.locator("#save-edit").click()
+        page.get_by_role("button",name="Посмотреть код "+case["name"]).click()
+        preview = page.locator("#code-output").inner_text()
+        assert 'click_and_observe(page, page.locator("#social-profile"))' in preview
+        assert 'destination.check("https://social.example/company")' in preview
+        page.locator("#edit-code").click()
+        source = page.locator("#code-source")
+        source.fill(source.input_value().replace("https://social.example/company","https://social.example/about"))
+        page.locator("#apply-code").click()
+        expect(page.locator("#code-hint")).to_contain_text("Изменения сохранены")
+        click, check = client.get("/api/cases/"+key).json()["steps"]
+        assert click["action"] == "click" and check["action"] == "link_destination"
+        assert check["locator"] == click["locator"] and check["value"] == "https://social.example/about"
 
 
 def test_recording_uses_one_browser_then_edits_before_saving(server):

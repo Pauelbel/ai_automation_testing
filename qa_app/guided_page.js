@@ -17,15 +17,16 @@
     if (field && (node.type === 'email' || node.form?.querySelector('input[type=password]') ||
         /user.?name|login|логин|email/i.test([node.name,node.id,node.autocomplete].join(' ')))) return null;
     const labelNode = node.labels?.[0];
+    const link = node.matches('a[href]') && /^https?:$/.test(node.protocol) && !node.username && !node.password;
     const label = clean(node.getAttribute('aria-label') || (labelNode && !labelNode.querySelector(fields) && labelNode.innerText) ||
       node.getAttribute('placeholder') || (!field && !node.querySelector(fields) && node.innerText) ||
-      node.getAttribute('title') || node.id || node.name);
+      node.getAttribute('title') || (link && node.hostname) || node.id || node.name);
     const kind = node.getAttribute('role') || (node.localName === 'input' ? 'input:' + node.type : node.localName);
-    return {label, kind};
+    return link ? {label, kind:'link', host:node.hostname} : {label, kind};
   }
   function identity(node) {
     const info = describe(node);
-    return info && JSON.stringify([info,locator(node),node.getAttribute('href'),node.type,
+    return info && JSON.stringify([info,locator(node),node.closest('a[href]')?.href,node.closest('a[href]')?.target,node.type,
       node.getAttribute('formaction'),node.form?.action, node.closest('dialog,[role=dialog]')?.id]);
   }
   function scan() {

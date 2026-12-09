@@ -23,6 +23,15 @@ def origin(url):
     return split.scheme, split.hostname, port or (443 if split.scheme == "https" else 80)
 
 
+def validate_destination_url(url):
+    if not isinstance(url, str) or any(c in url for c in "\\?#") or any(
+        c.isspace() or not c.isprintable() for c in url
+    ):
+        raise ValueError("Ожидается полный HTTP(S)-адрес без параметров, фрагмента и данных входа.")
+    origin(url)
+    return url
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
 
@@ -70,7 +79,7 @@ class RecorderTool(Strict):
 
 class Step(Strict):
     action: Literal["goto", "click", "fill", "press", "check", "uncheck", "select_option", "visible", "has_text",
-                    "has_value", "is_checked", "is_unchecked"]
+                    "has_value", "is_checked", "is_unchecked", "link_destination"]
     title: Short
     locator: Locator | None = None
     value: Annotated[str, Field(max_length=2048)] | None = None
@@ -90,7 +99,9 @@ class Step(Strict):
             raise ValueError("Пароль можно использовать только для заполнения поля.")
         if self.secret and (self.action != "fill" or self.value is not None):
             raise ValueError("Секрет выбирается вместо текста и только для заполнения.")
-        valued = {"fill", "press", "select_option", "has_text", "has_value"}
+        if self.action == "link_destination":
+            validate_destination_url(self.value)
+        valued = {"fill", "press", "select_option", "has_text", "has_value", "link_destination"}
         if self.action in valued and self.value is None and not (self.secret or self.password_token):
             raise ValueError("Укажите значение для действия.")
         if self.action != "goto" and self.action not in valued and self.value is not None:
@@ -197,6 +208,11 @@ class Scenario(ScenarioFields):
         expected = origin(self.url)
         if any(s.action == "goto" and origin(s.value) != expected for s in self.steps):
             raise ValueError("Сценарий должен оставаться на адресе своего стенда.")
+        for i, step in enumerate(self.steps):
+            if step.action == "link_destination" and (
+                i == 0 or self.steps[i-1].action != "click" or step.locator != self.steps[i-1].locator
+            ):
+                raise ValueError("Проверка адреса перехода должна следовать сразу за кликом по той же ссылке.")
         if self.role != "test" and (self.precondition or self.postcondition):
             raise ValueError("В предусловиях и постусловиях не должно быть вложенных условий.")
         return self

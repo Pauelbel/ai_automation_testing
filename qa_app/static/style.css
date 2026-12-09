@@ -80,7 +80,8 @@ a { color: inherit }
 .live-steps table { table-layout: fixed; background: white }
 .live-steps th:first-child { width: 37px }
 .live-steps th:nth-child(3) { width: 35% }
-.live-steps th:last-child { width: 86px }
+.live-steps th:nth-child(3):last-child { width: 58% }
+.live-steps th:nth-child(4) { width: 86px }
 .live-steps td { padding-block: 5px; vertical-align: top }
 .live-steps td span, .live-steps td code, .step-target {
   display: block; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -93,7 +94,7 @@ a { color: inherit }
   .live-steps tbody tr:first-child { border-top: 0 }
   .live-steps tbody td { border: 0; padding: 0 }
   .live-steps td:nth-child(3) { grid-row: 2; grid-column: 2 / -1 }
-  .live-steps td:last-child { grid-row: 1; grid-column: 3 }
+  .live-steps td:nth-child(4) { grid-row: 1; grid-column: 3 }
 }
 .live-row-actions { display: flex; gap: 4px; white-space: nowrap }
 .icon-button { display: inline-grid; place-items: center; padding: 0; width: 30px; height: 30px }

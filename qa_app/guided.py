@@ -12,11 +12,12 @@ from pydantic import Field, ValidationError, model_validator
 
 from . import ollama
 from .ai_provider import Connection, ProjectConnections, complete
-from .execution import apply_step, locate, step_error
+from .execution import apply_step, click_and_observe, locate, step_error
 from .locator_options import highlight_target
-from .manual import CHECKS, clean
+from .link_visit import LinkVisitError, display_url, has_other_pages
+from .manual import CHECKS, clean, redact_inputs
 from .recording import ACTIONS
-from .schema import Locator, Step, Strict, origin
+from .schema import Locator, Step, Strict, origin, validate_destination_url
 
 PAGE = Path(__file__).with_name("guided_page.js").read_text(encoding="utf-8")
 PANEL = Path(__file__).with_name("guided_panel.js").read_text(encoding="utf-8")
@@ -27,6 +28,9 @@ elements — доступные сейчас элементы, target — чис
 Для каждого ожидаемого результата предложи отдельную проверку: has_text для точного текста,
 has_value для значения, is_checked/is_unchecked для флажка, visible для видимости.
 Для «нажми кнопку» или перехода по ссылке используй click с value=null.
+Для кейса о ссылках соцсетей используй host и label видимых ссылок. Нажимай каждую подходящую ссылку один раз.
+После click рекордер сам предложит проверку адреса внешней ссылки. link_destination в history относится
+к предыдущему клику. Затем выбирай следующую непроверенную сеть. Не предлагай действия на внешнем сайте.
 press означает нажатие клавиши на клавиатуре. Используй только если кейс требует Enter, с value="Enter".
 fill заполняет поле текстом из кейса. Не считай клик доказательством результата.
 value содержит текст только для fill, has_text, has_value, select_option или press, иначе null.
@@ -92,25 +96,33 @@ def propose(store, context):
 
 
 class GuidedRecorder:
-    def __init__(self, page, store, case, url, steps, add, waits, cancelled):
+    def __init__(self, page, store, case, url, steps, add, waits, cancelled, *, setup_inputs=()):
         self.page, self.store, self.case, self.url = page, store, case, url
         self.steps, self.add, self.waits = steps, add, waits
         self.cancelled = cancelled
+        # Values used for setup can reappear in post-login captions. Keep them only in memory.
+        self.setup_inputs = sorted(setup_inputs, key=len, reverse=True)
         self.state = {"phase":"observe", "number":1, "text":"Рассматриваю страницу."}
         self.document = self.frame = self.panel = self.node = None
         self.revision = 0
         self.observed_revision = None
         self.reply = SimpleQueue()
+        self.panel_id = uuid4().hex
+        self.expected_link = None
+        self.link_result = None
+        self.link_failures = []
 
     def summary(self):
         state = {k:self.state[k] for k in ("phase", "number", "text")}
-        if state["phase"] == "pending":
+        if state["phase"] == "pending" and self.step.action != "link_destination":
             state["text"] = self.step.title
         return state
 
     def stop(self, reason):
         if self.state["phase"] in {"pending", "picking", "applying"}:
             reason = f"«{self.step.title}». {reason}"
+        if self.link_failures and not reason.startswith("Проверки ссылок с ошибками"):
+            reason += " Проверки ссылок с ошибками. " + " ".join(self.link_failures)
         self.state.update(phase="stopped", text=reason, token=None)
 
     def release(self):
@@ -123,38 +135,50 @@ class GuidedRecorder:
         page = self.page
         if origin(page.url) != origin(self.url):
             raise ValueError("Открыта страница другого стенда.")
-        if len(page.context.pages) != 1:
+        if has_other_pages(page):
             raise ValueError("Открылась другая вкладка. Продолжите в ручном режиме.")
-        if self.frame:
-            # An async redirect may have destroyed the previous panel after the action returned.
-            try:
-                self.frame.evaluate("el => el.remove()")
-            except BrowserError:
-                if self.revision == self.observed_revision:
-                    raise
+        # Back/forward cache may restore the old panel after its JS handles expired.
+        page.locator(f'iframe[data-qa-guide="{self.panel_id}"]').evaluate_all("els => els.forEach(el => el.remove())")
         self.release()
         self.observed_revision, self.observed_url = self.revision, page.url
         self.document = page.evaluate_handle(PAGE)
         elements = self.document.evaluate("doc => doc.scan()")
-        inputs = [s.value for s in self.steps if s.action == "fill" and s.value]
+        inputs = [*self.setup_inputs, *(s.value for s in self.steps if s.action == "fill" and s.value)]
         for item in elements:
             item["label"] = clean(item["label"], inputs)
+            for key in ("kind","host"):
+                if key in item:
+                    item[key] = redact_inputs(item[key], self.setup_inputs)
         history = [{"action":s.action, "title":clean(s.title, inputs)} for s in self.steps if s.action != "goto"]
-        context = {"case":self.case, "history":history, "elements":elements}
-        self.frame = page.evaluate_handle("""() => {
+        context = {"case":redact_inputs(self.case, self.setup_inputs), "history":history, "elements":elements}
+        self.frame = page.evaluate_handle("""id => {
           const el = document.createElement('iframe');
+          el.dataset.qaGuide=id;
           el.title='По шагам с ИИ'; el.setAttribute('sandbox','allow-scripts');
           el.srcdoc='<!doctype html><html><head></head><body></body></html>';
           el.style.cssText='position:fixed!important;bottom:8px;right:8px;width:min(400px,95vw);height:88px;border:0;border-radius:10px;z-index:2147483647;background:white;box-shadow:0 2px 14px #0003';
           (document.querySelector('dialog:modal') || document.documentElement).append(el);
           return el;
-        }""").as_element()
+        }""", self.panel_id).as_element()
         frame = self.frame.content_frame()
         if frame is None:
             raise ValueError("Не удалось открыть панель подтверждения на стенде.")
         frame.wait_for_url("about:srcdoc", timeout=3000)
         self.panel = frame.evaluate_handle(PANEL)
         self.state.update(number=len(history)+1)
+        if self.link_result is not None:
+            self.step = Step(action="link_destination", title="Проверить адрес ссылки · " + self.expected_link[:145],
+                             locator=self.step.locator, value=self.expected_link)
+            actual = display_url(self.link_result.actual)
+            text = f"Проверить адрес ссылки. Ожидается: {self.expected_link}\nОткрыт: {actual}."
+            if self.link_result.tabs > 1:
+                text += f" Клик открыл вкладок: {self.link_result.tabs}."
+            if self.link_result.status is not None:
+                text += f" Ответ страницы: HTTP {self.link_result.status}."
+            if self.link_result.error:
+                text += " " + self.link_result.error
+            self.show("pending", redact_inputs(text, self.setup_inputs), uuid4().hex)
+            return
         self.show("thinking", "Модель выбирает следующий шаг…")
 
         def request():
@@ -170,14 +194,15 @@ class GuidedRecorder:
     def show(self, phase, text, token=None):
         self.state.update(phase=phase, text=text, token=token)
         if self.panel:
-            height = self.panel.evaluate("(panel,data) => panel.show(data)", self.state)
+            height = self.panel.evaluate("(panel,data) => panel.show(data)",
+                                         {**self.state, "canPick":self.link_result is None})
             self.frame.evaluate("(el,h) => el.style.height=h+'px'", height)
 
     def verify_document(self):
         if self.cancelled():
             raise ValueError("Запись остановлена пользователем.")
         if (self.revision != self.observed_revision or self.page.url != self.observed_url
-                or len(self.page.context.pages) != 1 or not self.document.evaluate("doc => doc.sameScope()")):
+                or has_other_pages(self.page) or not self.document.evaluate("doc => doc.sameScope()")):
             raise ValueError(STALE)
 
     def verify_target(self):
@@ -206,8 +231,22 @@ class GuidedRecorder:
             raise ValueError(STALE)
         locator = Locator.model_validate(self.node.evaluate("(node,doc) => doc.locator(node)", self.document))
         p = self.proposal
-        title = (ACTIONS[p.action] + " · " + (info["label"] or info["kind"]))[:180]
+        label = redact_inputs(info["label"] or info["kind"], self.setup_inputs)
+        title = (ACTIONS[p.action] + " · " + label)[:180]
         self.step = Step(title=title, action=p.action, locator=locator, value=p.value)
+        self.expected_link = None
+        if p.action == "click":
+            href = self.node.evaluate(r"""el => {
+              const a=el.closest('a[href]');
+              return a && (a.origin!==location.origin || (a.target && a.target!=='_self') ||
+                /\bopen\s*\(/.test(a.getAttribute('onclick')||'')) ? a.href : null;
+            }""")
+            if href is not None:
+                if redact_inputs(href, self.setup_inputs) != href:
+                    raise ValueError("Адрес ссылки содержит данные предусловия.")
+                self.expected_link = validate_destination_url(href)
+                if len(href) > 2048 or len(self.steps) >= 149:
+                    raise ValueError("Для проверки ссылки превышен лимит адреса или шагов.")
         if p.action == "press" and p.value != "Enter":
             raise ValueError("Для нажатия клавиши поддерживается только Enter.")
         found = self.verify_target()
@@ -220,6 +259,8 @@ class GuidedRecorder:
           el.style.top=above?'8px':'auto'; el.style.bottom=above?'auto':'8px';
         }""", self.node)
         text = title + (f" → «{p.value}»" if p.value is not None else "")
+        if self.expected_link:
+            text += f" → {self.expected_link}"
         self.show("pending", text, uuid4().hex)
 
     def decision(self, action, token):
@@ -228,6 +269,19 @@ class GuidedRecorder:
         # Consume the displayed proposal before touching the page, including on failure.
         self.state.update(phase="applying", token=None)
         self.verify_document()
+        if self.link_result is not None:
+            if action != "confirm":
+                raise ValueError("Проверка относится к уже выполненному клику.")
+            self.add(self.step.model_dump())
+            try:
+                self.link_result.check(self.step.value)
+            except LinkVisitError as exc:
+                self.link_failures.append(f"Шаг {self.state['number']}. {redact_inputs(str(exc), self.setup_inputs)}")
+                self.show("link_failed", self.link_failures[-1], uuid4().hex)
+                return
+            self.link_result = None
+            self.state.update(phase="observe", number=self.state["number"]+1)
+            return
         if action == "pick":
             self.page.hide_highlight()
             self.show("picking", "Выберите элемент на стенде. Esc — отмена.")
@@ -250,8 +304,12 @@ class GuidedRecorder:
                 self.document.evaluate("(doc,args) => doc.arm(args)",
                                        {"node":self.node, "signature":self.signature, "url":self.observed_url})
                 timeout = min(1, timeout)
-            apply_step(self.page, self.step, timeout_ms=timeout*1000,
-                       bound_element=None if check else self.node)
+            if self.expected_link:
+                self.link_result = click_and_observe(self.page, self.node, self.waits.navigation_timeout_s*1000,
+                                                     click_timeout_ms=timeout*1000)
+            else:
+                apply_step(self.page, self.step, timeout_ms=timeout*1000,
+                           bound_element=None if check else self.node)
             if check:
                 self.verify_target()
             else:
@@ -287,7 +345,10 @@ class GuidedRecorder:
                     raise ValueError("Модель завершила кейс до записи всех ожидаемых проверок.")
                 if not any(s.action != "goto" for s in self.steps):
                     raise ValueError("Модель завершила кейс до первого шага.")
-                self.show("done", "Кейс пройден. Черновик готов к просмотру.")
+                if self.link_failures:
+                    self.stop("Проверки ссылок с ошибками. " + " ".join(self.link_failures))
+                else:
+                    self.show("done", "Кейс пройден. Черновик готов к просмотру.")
                 return
             if len(self.steps) >= 150:
                 raise ValueError("Достигнут лимит в 150 шагов.")
@@ -298,6 +359,14 @@ class GuidedRecorder:
             decision = self.panel.evaluate("panel => panel.take()")
             if decision:
                 self.decision(**decision)
+        elif phase == "link_failed":
+            decision = self.panel.evaluate("panel => panel.take()")
+            if decision and decision["token"] == self.state.get("token"):
+                if decision["action"] == "finish":
+                    self.stop("Проверки ссылок с ошибками. " + " ".join(self.link_failures))
+                elif decision["action"] == "continue":
+                    self.link_result = None
+                    self.state.update(phase="observe", number=self.state["number"]+1, token=None)
         elif phase == "picking":
             picked = self.document.evaluate("doc => doc.picked()")
             if picked:

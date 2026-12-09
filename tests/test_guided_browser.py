@@ -6,6 +6,8 @@ import subprocess
 import threading
 import time
 from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -166,3 +168,153 @@ def test_guided_confirmation_draft_and_replay(recording_site, change):
         result = client.post("/api/runs", json={"tests":[saved["id"]],"headed":False}).json()
         assert result["tests"][0]["status"] == "passed", result
         assert len(requests) == 4
+
+
+@pytest.fixture
+def sign_in_stand():
+    submissions = []
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            if self.path in ("/login", "/login/relay"):
+                action = "/session/relay" if self.path.endswith("/relay") else "/session"
+                html = f'<form action="{action}" method="post"><input name="user"><input type="password" name="pw"><button>Войти</button></form>'
+            elif self.path == "/relay":
+                html = f'<script>setTimeout(()=>location.replace("{stand}/account"), 500)</script>'
+            elif self.path in {"/account", "/account/start"} and "signed=yes" in self.headers.get("Cookie", ""):
+                # The same credentials could be echoed in ordinary visible DOM after login.
+                html = """<p>Пользователь qa-fixture-account · fixture-pass-37</p>
+                    <button id="prepare" onclick="document.body.dataset.prepared=Number(document.body.dataset.prepared||0)+1">Подготовить</button>
+                    <input placeholder="Город"><button id="open" onclick="document.querySelector('dialog').showModal()">Назад</button>
+                    <dialog><p>Готово</p></dialog>"""
+            else:
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type","text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(('<!doctype html><meta charset="utf-8">'+html).encode())
+
+        def do_POST(self):
+            data = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            submissions.append(self.path)
+            if data != {"user":["qa-fixture-account"], "pw":["fixture-pass-37"]}:
+                self.send_error(403)
+                return
+            self.send_response(303)
+            self.send_header("Set-Cookie","signed=yes; HttpOnly; Path=/")
+            self.send_header("Location","/relay" if self.path.endswith("/relay") else stand+"/account")
+            self.end_headers()
+    with (ThreadingHTTPServer(("127.0.0.1", 0), Handler) as site,
+          ThreadingHTTPServer(("127.0.0.1", 0), Handler) as identity):
+        stand = f"http://127.0.0.1:{site.server_port}"
+        auth = f"http://127.0.0.1:{identity.server_port}"
+        threads = [threading.Thread(target=http.serve_forever, daemon=True) for http in (site, identity)]
+        for thread in threads:
+            thread.start()
+        try:
+            yield stand, auth, submissions
+        finally:
+            for http, thread in zip((site, identity), threads):
+                http.shutdown()
+                thread.join(5)
+
+
+@pytest.mark.parametrize("start", ["continue", "stand", "failed", "none", "inherited", "relay", "http_error"])
+def test_guided_sign_in_conditions(recording_site, sign_in_stand, monkeypatch, tmp_path, start):
+    from qa_app.passwords import seal
+
+    base, debug_port, client, requests = recording_site
+    stand, auth, submissions = sign_in_stand
+    client.put("/api/project/config", json={"url":stand+"/account/start", "additional_urls":[base+"/stand"]}).raise_for_status()
+    monkeypatch.setenv("QA_GUIDED_FIXTURE_PASSWORD", "wrong" if start in {"failed","http_error"} else "fixture-pass-37")
+    monkeypatch.setenv("QA_KEY_DIR", str(tmp_path/"profile"))
+    settings = client.get("/api/settings/browsers").json()
+    client.put("/api/settings/browsers", json={"browser":settings["browser"], "precondition_timeout_s":2}).raise_for_status()
+    login = {"name":"Вход в стенд", "role":"precondition", "url":auth+"/login", "steps":[
+        {"action":"fill", "title":"Учётная запись", "locator":{"by":"css","value":"[name=user]"}, "value":"qa-fixture-account"},
+        {"action":"fill", "title":"Ввести пароль", "locator":{"by":"css","value":"[name=pw]"},
+         "secret":"QA_GUIDED_FIXTURE_PASSWORD", "input_origin":auth},
+        {"action":"click", "title":"Отправить форму", "locator":{"by":"text","value":"Войти"}},
+        {"action":"visible", "title":"Проверить вход", "locator":{"by":"css","value":"#prepare"}}]}
+    verify = {"name":"Подготовить кабинет", "role":"precondition", "url":stand+"/account", "steps":[
+        {"action":"click", "title":"Подготовить", "locator":{"by":"css","value":"#prepare"}}]}
+    if start == "inherited":
+        login["scope"] = "all"
+    if start in {"relay","http_error"}:
+        login["steps"].pop()
+    if start == "relay":
+        login["url"] += "/relay"
+    if start == "stand":
+        password = login["steps"][1]
+        del password["secret"]
+        password["password_token"] = seal("fixture-pass-37", tmp_path, auth+"/login", auth)
+    keys = [client.post("/api/cases", json=c).raise_for_status().json()["id"] for c in (login, verify)]
+    folder = client.post("/api/folders", json={"name":"Кабинет"}).raise_for_status().json()["id"]
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        editor = browser.new_page()
+        editor.goto(base)
+        editor.get_by_role("button", name="Кабинет", exact=True).click()
+        editor.get_by_role("button", name="По шагам с ИИ").click()
+        dialog = editor.get_by_role("dialog", name="По шагам с ИИ")
+        text = dialog.get_by_label("Текстовый тест-кейс")
+        test_case = "Введи Тула, открой окно и проверь текст Готово."
+        text.fill(test_case)
+        choice = dialog.get_by_label("Стартовая страница")
+        expect(choice).to_have_value("" if start == "inherited" else stand+"/account/start")
+        for condition in (login, verify):
+            if condition.get("scope") == "all":
+                expect(dialog.locator("#before-inherited")).to_contain_text(condition["name"])
+                continue
+            checkbox = dialog.get_by_label(condition["name"])
+            expect(checkbox).not_to_be_checked()
+            if start != "none" and not (condition is verify and start in {"relay","http_error"}):
+                checkbox.check()
+        if start == "none":
+            choice.select_option(base+"/stand")
+        elif start == "stand":
+            choice.select_option(stand+"/account/start")
+        else:
+            expect(choice).to_have_value("")
+        expect(text).to_have_value(test_case)
+        dialog.get_by_role("button", name="Начать запись").click()
+        if start in {"failed","http_error"}:
+            failure = "HTTP 403" if start == "http_error" else "Предусловие «Вход в стенд», шаг 4 «Проверить вход»"
+            expect(editor.locator("#editor-notice")).to_contain_text(failure, timeout=15000)
+            assert not requests and submissions == ["/session"]
+            return
+        expect(editor.locator("#record-state")).to_contain_text("Подтвердите шаг", timeout=15000)
+        if start == "none":
+            assert not submissions and requests[0]["history"] == []
+            assert client.get("/api/recording").json()["preconditions"] == []
+            editor.get_by_role("button", name="Остановить", exact=True).click()
+            expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
+            return
+        site = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{debug_port}").contexts[0].pages[0]
+        assert site.url == stand + ("/account/start" if start == "stand" else "/account")
+        if start in {"continue","inherited"}:
+            expect(site.locator("body")).to_have_attribute("data-prepared","1")
+        submitted = "/session/relay" if start == "relay" else "/session"
+        assert submissions == [submitted]
+        assert requests[0]["history"] == []
+        panel = site.frame_locator('iframe[title="По шагам с ИИ"]')
+        for title in ("Город", "Назад", "Проверить текст"):
+            expect(panel.get_by_role("status")).to_contain_text(title)
+            panel.get_by_role("button", name="Да", exact=True).click()
+        expect(editor.locator("#record-state")).to_contain_text("Кейс пройден")
+        draft = client.get("/api/recording/draft").json()["case"]
+        actions = (["goto"] if start == "stand" else []) + ["fill", "click", "has_text"]
+        assigned = keys[1:] if start == "inherited" else keys[:1] if start == "relay" else keys
+        assert draft["preconditions"] == assigned and draft["group"] == folder
+        assert [s["action"] for s in draft["steps"]] == actions
+        context = json.dumps(requests, ensure_ascii=False)
+        assert all(secret not in context for secret in ("qa-fixture-account", "fixture-pass-37", "QA_GUIDED_FIXTURE_PASSWORD"))
+        editor.get_by_role("button", name="Сохранить тест", exact=True).click()
+        expect(editor.locator("#editor")).to_be_hidden()
+        saved = next(c for c in client.get("/api/cases").json() if c["role"] == "test")
+        assert saved["preconditions"] == assigned and saved["group"] == folder
+        result = client.post("/api/runs", json={"tests":[saved["id"]],"headed":False}).json()
+        assert result["tests"][0]["status"] == "passed", result
+        assert submissions == [submitted, submitted] and len(requests) == 4

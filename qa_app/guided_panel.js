@@ -17,13 +17,15 @@
   document.body.append(main);
   let decision;
   return {
-    show({number,text,token}) {
+    show({number,text,token,phase,canPick}) {
       decision = null;
       title.textContent = 'По шагам с ИИ · Шаг ' + number;
       message.textContent = text;
       buttons.replaceChildren();
       buttons.hidden = !token;
-      if (token) for (const [action,label] of [['confirm','Да'],['pick','Выбрать другой элемент']]) {
+      const choices = phase === 'link_failed' ? [['continue','Продолжить'],['finish','Открыть черновик']] :
+        canPick ? [['confirm','Да'],['pick','Выбрать другой элемент']] : [['confirm','Да']];
+      if (token) for (const [action,label] of choices) {
         const button = document.createElement('button');
         button.textContent = label;
         button.onclick = event => {

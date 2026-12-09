@@ -73,6 +73,38 @@ def test_recorded_field_assertions():
         ("has_value","Казань"), ("is_checked",None), ("is_unchecked",None)]
 
 
+def test_edit_link_visit_and_destination_assertion(client):
+    source = '''from qa_app.execution import click_and_observe
+def test_recorded_scenario(page):
+    # Открыть профиль
+    destination = click_and_observe(page, page.get_by_role("link", name="Профиль"))
+    # Проверить адрес профиля
+    destination.check("https://social.example/team")
+'''
+    def parse(text):
+        return client.post("/api/code/steps", json={"source":text, "url":DEMO})
+    response = parse(source)
+    assert response.status_code == 200, response.text
+    click, check = response.json()["steps"]
+    assert click["action"] == "click" and click["title"] == "Открыть профиль"
+    assert check["action"] == "link_destination" and check["title"] == "Проверить адрес профиля"
+    assert check["locator"] == click["locator"] and check["value"] == "https://social.example/team"
+    assert client.post("/api/cases", json={"name":"Ссылка","url":DEMO,"steps":[click,check]}).status_code == 201
+    for text in (
+        source.replace("destination = click_and_observe(page,", "destination = other(page,"),
+        source.replace("destination = click_and_observe(page,", "wrong = click_and_observe(page,"),
+        source.replace("destination.check", "    page.locator('.other').click()\n    destination.check".lstrip()),
+        source.replace('destination.check("https://social.example/team")', "pass"),
+    ):
+        assert parse(text).status_code == 422
+    for steps in ([check], [click,{**check, "locator":{"by":"css","value":"#different"}}]):
+        assert client.post("/api/cases", json={"name":"Ссылка","url":DEMO,"steps":steps}).status_code == 422
+    for invalid in ("#fragment","about:blank","https://user@example.org/","https://example.org/?secret=1",
+                    "https://example.org/#detail", "https://example.org/\npath"):
+        with pytest.raises(ValueError):
+            Scenario.model_validate({"name":"Ссылка","url":DEMO,"steps":[click, {**check,"value":invalid}]})
+
+
 def test_edit_preview_steps_without_executing_source(client, tmp_path):
     source = f'''import os
 from playwright.sync_api import expect

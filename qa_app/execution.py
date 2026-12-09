@@ -13,6 +13,7 @@ from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTi
 
 from .schema import AllureTemplate, Step, WaitSettings, origin
 from .browsers import launch_browser
+from .link_visit import LinkVisit, LinkVisitError
 from .passwords import PasswordError, unseal
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
@@ -87,10 +88,21 @@ class LoginError(RuntimeError):
     pass
 
 
-def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bound_element=None):
+def click_and_observe(page, locator, timeout_ms=30_000, *, click_timeout_ms=None):
+    visit = LinkVisit(page, timeout_ms)
+    try:
+        locator.click(no_wait_after=True, timeout=click_timeout_ms)
+        return visit.finish()
+    finally:
+        visit.close()
+
+
+def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bound_element=None, on_fill=None):
     if step.action == "goto":
         page.goto(step.value, wait_until="domcontentloaded", timeout=timeout_ms)
         return
+    if step.action == "link_destination":
+        raise LinkVisitError("Проверка адреса требует результата предыдущего клика.")
     # A guided write is bound to the physical node that the user approved.
     locator = bound_element if bound_element is not None else locate(page, step.locator)
     if step.action == "visible":
@@ -116,7 +128,10 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bou
                 raise LoginError("Не найдено поле пароля.")
             # Bind decryption to the actual element's document, even after redirects.
             form = field.evaluate("node => node.ownerDocument.location.origin")
-            field.fill(unseal(step.password_token, project_dir, stand, form), timeout=remaining())
+            value = unseal(step.password_token, project_dir, stand, form)
+            field.fill(value, timeout=remaining())
+            if on_fill and value:
+                on_fill(value)
             return
         value = os.getenv(step.secret) if step.secret else step.value
         if value is None:
@@ -129,6 +144,8 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bou
             field.fill(value, timeout=remaining())
         else:
             locator.fill(value, timeout=timeout_ms)
+        if on_fill and value:
+            on_fill(value)
     elif step.action == "click":
         locator.click(timeout=timeout_ms)
     elif step.action == "press":
@@ -142,7 +159,7 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bou
 
 
 def step_error(exc, step, timeout_s=None):
-    if isinstance(exc, (LoginError, PasswordError)):
+    if isinstance(exc, (LoginError, PasswordError, LinkVisitError)):
         return str(exc)
     if isinstance(exc, AssertionError):
         limit = f" Лимит ожидания — {timeout_s} с." if timeout_s else ""
@@ -188,8 +205,10 @@ def failure_parameters(page, step):
     if not step.locator or step.secret or step.password_token:
         return []
     params = [{"name":"Локатор", "value":locator_description(step.locator)}]
-    if step.action == "has_text":
+    if step.action in {"has_text", "link_destination"}:
         params.append({"name":"Ожидалось", "value":step.value})
+    if step.action == "link_destination":
+        return params
     try:
         target = locate(page, step.locator)
         count = target.count()
@@ -212,7 +231,8 @@ def failure_parameters(page, step):
     return params
 
 
-def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, waits, precondition=False):
+def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, waits, precondition=False,
+             on_fill=None):
     navigation_s = waits.precondition_timeout_s if precondition else waits.navigation_timeout_s
     if initialize and case.steps[0].action != "goto":
         navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
@@ -227,7 +247,8 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
             return None, message
         finally:
             row["stop"] = now()
-    for step in case.steps:
+    destination = None
+    for index, step in enumerate(case.steps):
         if cancelled and cancelled():
             return None
         if precondition:
@@ -241,7 +262,15 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
         row = {"name": step.title, "start": now(), "stage": "finished"}
         records.append(row)
         try:
-            apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_s * 1000)
+            if step.action == "link_destination":
+                destination.check(step.value)
+            elif (step.action == "click" and index + 1 < len(case.steps)
+                  and case.steps[index+1].action == "link_destination"):
+                destination = click_and_observe(page, locate(page, step.locator), timeout_ms=navigation_s*1000,
+                                                click_timeout_ms=timeout_s*1000)
+            else:
+                apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_s * 1000,
+                           on_fill=on_fill)
         except (BrowserError, AssertionError, RuntimeError) as exc:
             row.update(status="failed", statusDetails={"message":step_error(exc, step, timeout_s)})
             row["parameters"] = failure_parameters(page, step)
