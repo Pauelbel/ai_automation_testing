@@ -202,8 +202,12 @@ def test_project_fixtures_and_selected_fixtures_share_state_during_recording_and
         draft = client.get("/api/recording/draft").json()["case"]
         assert [s["action"] for s in draft["steps"]] == ["click"]
         assert draft["group"] == group and draft["preconditions"] == [shared, selected]
-        saved = client.post("/api/recording/save", json={**draft,"group":None}).json()
+        display = draft.pop("recording_display")
+        saved = client.post("/api/recording/save", json={**draft,"group":None}).raise_for_status().json()
         assert saved["group"] == group
+        assert saved["recording_display"] == display
+        edited = client.put("/api/cases/"+saved["id"], json={**draft,"name":"После правки"}).raise_for_status().json()
+        assert edited["recording_display"] == display
         broken = create("Падение", "test", wrong, preconditions=[shared,selected], postconditions=[final,cleanup])
         response = client.post("/api/runs", json={"tests":[broken]})
         response.raise_for_status()
@@ -460,6 +464,7 @@ def test_folder_workflow_with_paging_conditions_and_run(server):
             expect(page.locator("#case-pages").get_by_label("Страница")).to_have_value("2")
             expect(page.get_by_role("checkbox", name="Выбрать Страница 0", exact=True)).to_be_visible()
             for action, name in [("Создать папку","Каталог"), ("Создать подпапку","Оформление")]:
+                sidebar.locator(".project-item[aria-pressed=true]" if action == "Создать папку" else ".folder-link[aria-pressed=true]").hover()
                 sidebar.get_by_role("button", name=action, exact=True).click()
                 page.locator("#dialog-input").fill(name)
                 page.locator("#dialog-submit").click()
@@ -747,9 +752,12 @@ def test_workspace_dialogs_run_without_browser_prompts(server):
             remove = page.locator("#project-list").get_by_role("button", name="Удалить проект «Проект без prompt»",exact=True)
             original = page.get_by_role("button", name="Основной", exact=True)
             original_remove = page.get_by_role("button", name="Удалить проект «Основной»", exact=True)
+            create_folder=page.locator(".project-row").filter(has=created).get_by_role("button",name="Создать папку")
             add.hover()
+            expect(create_folder).to_have_css("opacity","0")
             expect(remove).to_have_css("opacity","0",timeout=1500)
             created.hover()
+            expect(create_folder).to_have_css("opacity","1")
             expect(remove).to_have_css("opacity","1")
             expect(original_remove).to_have_css("opacity","0")
             remove.hover()
@@ -757,8 +765,8 @@ def test_workspace_dialogs_run_without_browser_prompts(server):
             add.hover()
             expect(remove).to_have_css("opacity","0")
             created.press("Tab")
-            create_folder=page.locator(".project-row").filter(has=created).get_by_role("button",name="Создать папку")
             expect(create_folder).to_be_focused()
+            expect(create_folder).to_have_css("opacity","1")
             create_folder.press("Tab")
             expect(remove).to_be_focused()
             expect(remove).to_have_css("opacity","1")
@@ -823,19 +831,34 @@ def test_fields_use_one_focus_border_and_matching_selects(server):
             browser.close()
 
 def test_recording_uses_native_window_size(server, monkeypatch, tmp_path):
-    from qa_app import capture_worker
+    from qa_app import capture_worker, execution
+    from qa_app.recording import BrowserRecorder
     base, _ = server
     monkeypatch.setenv("QA_CAPTURE_TEST_HEADLESS", "1")
     monkeypatch.delenv("QA_CAPTURE_TEST_ACTIONS", raising=False)
     observed = []
+    measure = "() => [innerWidth, innerHeight, screen.width, screen.height, devicePixelRatio]"
 
     def inspect_window(folder, page, select_tool, options):
-        observed.append(page.viewport_size)
+        assert page.viewport_size is None
+        observed.append(page.evaluate(measure))
         (folder / "stop").touch()
 
     monkeypatch.setattr(capture_worker, "service_browser_command", inspect_window)
     capture_worker.capture(tmp_path, base+"/demo", "msedge" if os.name=="nt" else "chromium")
-    assert observed == [None]
+    case, _ = BrowserRecorder(tmp_path).draft()
+    replayed = []
+    original = execution.sequence
+
+    def inspect_replay(page, *args, **kwargs):
+        replayed.append(page.evaluate(measure))
+        return original(page, *args, **kwargs)
+
+    monkeypatch.setattr(execution, "sequence", inspect_replay)
+    results = execution.execute(tmp_path / "run", [("case", case, [])], "firefox", None)
+    assert results[0]["status"] == "passed"
+    assert results[0]["browser"] == case.recording_display.browser
+    assert results[0]["headless"] and observed == replayed
 
 
 def test_recording_honors_custom_precondition_timeout(server, monkeypatch):
@@ -1907,12 +1930,13 @@ def test_drag_scenario_between_tables_and_delete(server):
             after.get_by_role("button", name="Переместить "+name, exact=True).press("Enter")
             page.get_by_role("dialog").get_by_role("button", name="Тесты", exact=True).click()
             expect(title(tests)).to_be_visible()
-            actions = tests.get_by_role("button", name="Действия с "+name, exact=True)
-            actions.click()
+            remove = tests.get_by_role("button", name="Удалить сценарий «"+name+"»", exact=True)
+            expect(remove.locator("svg")).to_be_visible()
+            remove.click()
             dialog = page.get_by_role("dialog", name="Удалить сценарий?")
             expect(dialog.get_by_role("button")).to_have_text(["Отмена", "Удалить"])
             dialog.get_by_role("button", name="Отмена").click()
-            actions.click()
+            remove.click()
             dialog.get_by_role("button", name="Удалить").click()
             expect(title(tests)).to_have_count(0)
             expect(page.locator("#case-count")).to_have_text("0")
@@ -2551,6 +2575,7 @@ def test_tree_moves_folder_and_children_only_inside_its_project(server):
             assert roots==[target,source,anchor]
             own.click()
             expect(page.locator("#cases")).to_contain_text("Тест ветки")
+            start.hover()
             sidebar.get_by_role("button",name="Удалить папку «Исходная ветка»",exact=True).click()
             page.locator("#dialog-submit").click()
             expect(start).to_have_count(0)

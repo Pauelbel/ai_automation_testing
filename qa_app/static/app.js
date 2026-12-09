@@ -354,7 +354,7 @@ function paintProjects(){
     },'project-item');
     b.dataset.project=item.id;
     b.setAttribute('aria-pressed',String(project===item.id));b.title=item.name;
-    const remove=iconButton('Удалить проект «'+item.name+'»',binPath,()=>confirmDeleteProject(item),'project-remove');
+    const remove=iconButton('Удалить проект «'+item.name+'»',binPath,()=>confirmDeleteProject(item),'tree-action tree-remove');
     remove.setAttribute('aria-haspopup','dialog');
     const row=el('div',null,'project-row');
     const add=iconButton('Создать папку',addFolderPath,async()=>{
@@ -492,9 +492,22 @@ function conditionSummary(entry){
   for(const [role,title] of [['precondition','Предусловия'],['postcondition','Постусловия']]){
     const {inherited}=effectiveConditions(entry,role);
     const assigned=assignedIds(entry,role).map(id=>cases.find(item=>item.id===id)).filter(Boolean);
-    const group=el('div');group.append(el('strong',title));
-    group.append(el('p','От проекта: '+(inherited.map(x=>x.name).join(', ')||'нет')),
-      el('p','Назначены тесту: '+(assigned.map(x=>x.name+(x.scope==='all'?' (также от проекта)':'')).join(', ')||'нет')));
+    const group=el('section',null,'condition-group');group.append(el('h4',title));
+    const sources=el('div',null,'condition-sources');
+    for(const [label,names] of [
+      ['От проекта',inherited.map(x=>x.name)],
+      ['Назначены тесту',assigned.map(x=>x.name+(x.scope==='all'?' (также от проекта)':''))]
+    ]){
+      const source=el('div');
+      source.append(el('span',label+': ','condition-label'));
+      if(names.length){
+        const list=el('ul');
+        for(const name of names)list.append(el('li',name));
+        source.append(list);
+      }else source.append(el('span','нет','condition-empty'));
+      sources.append(source);
+    }
+    group.append(sources);
     root.append(group);
   }
 }
@@ -719,8 +732,9 @@ function paintCases(){
       const actions=el('div',null,'row case-row-actions');
       const editButton=button('Править',()=>edit(entry));editButton.setAttribute('aria-label','Править '+entry.name);
       const codeButton=button('Код',()=>showCode(entry));codeButton.setAttribute('aria-label','Посмотреть код '+entry.name);
-      const more=button('⋯',()=>confirmDeleteCase(entry));more.setAttribute('aria-label','Действия с '+entry.name);more.title='Удалить сценарий';more.setAttribute('aria-haspopup','dialog');
-      actions.append(editButton,codeButton,more);
+      const remove=iconButton('Удалить сценарий «'+entry.name+'»',binPath,()=>confirmDeleteCase(entry),'subtle');
+      remove.setAttribute('aria-haspopup','dialog');
+      actions.append(editButton,codeButton,remove);
       row.insertCell().append(actions);
     }
     root.append(wrap);

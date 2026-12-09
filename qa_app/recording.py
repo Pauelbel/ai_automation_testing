@@ -349,6 +349,7 @@ class BrowserRecorder:
     def save(self, case, store):
         with self._lock:
             draft, _ = self.draft()
+            case.recording_display = draft.recording_display
             if case.role == "test":
                 case.group = draft.group
                 if not {"precondition", "preconditions"}.intersection(case.model_fields_set):

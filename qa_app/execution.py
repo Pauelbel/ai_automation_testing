@@ -56,11 +56,28 @@ def wait_for_target(target, timeout_s, cancelled=None):
                 return
 
 
-def select_page(browser, video_dir=None, *, recording=False, waits):
+def select_page(browser, video_dir=None, *, recording=False, waits, display=None):
     media = {"record_video_dir": video_dir} if video_dir is not None else {}
-    context = browser.new_context(accept_downloads=False, service_workers="block", no_viewport=recording, **media)
+    geometry = (dict(viewport=display.viewport.model_dump(), screen=display.screen.model_dump(),
+                     device_scale_factor=display.device_scale_factor) if display else dict(no_viewport=recording))
+    context = browser.new_context(accept_downloads=False, service_workers="block", **geometry, **media)
 
     page = context.new_page()
+    if display and display.browser != "firefox":
+        # Chromium sizes the outer window again when applying viewport emulation.
+        session = context.new_cdp_session(page)
+        try:
+            target = session.send("Browser.getWindowForTarget")
+            bounds = target["bounds"]
+            width, height = page.evaluate("() => [outerWidth, outerHeight]")
+            if bounds["windowState"] == "normal" and (width, height) != (display.window.width, display.window.height):
+                session.send("Browser.setWindowBounds", {
+                    "windowId": target["windowId"],
+                    "bounds": {"width": max(1, bounds["width"] + display.window.width - width),
+                               "height": max(1, bounds["height"] + display.window.height - height)}
+                })
+        finally:
+            session.detach()
     page.set_default_timeout(waits.action_timeout_s * 1000)
     page.set_default_navigation_timeout(waits.navigation_timeout_s * 1000)
     return context, page
@@ -261,10 +278,21 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
     records = []
     scratch = tempfile.TemporaryDirectory(prefix='qa-video-') if video_on_failure else nullcontext(None)
     with scratch as video_dir, sync_playwright() as pw:
-        browser = launch_browser(pw, channel, headless=not headed, timeout_s=waits.launch_timeout_s)
+        browser = None
+        launch_settings = None
         try:
             for item in selection:
                 key, case, before, *tail = item
+                display = case.recording_display
+                engine = display.browser if display else channel
+                headless = display.headless if display and headed is None else (
+                    getattr(waits, "headless", True) if headed is None else not headed)
+                window = display.window if display else None
+                if launch_settings != (engine, headless, window):
+                    if browser:
+                        browser.close()
+                    browser = launch_browser(pw, engine, headless=headless, timeout_s=waits.launch_timeout_s, window=window)
+                    launch_settings = (engine, headless, window)
                 after = tail[0] if tail else None
                 # Direct callers can still pass a single scenario per phase.
                 before = before if isinstance(before, (tuple, list)) else ([before] if before else [])
@@ -276,7 +304,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                           "stage": "finished", "start": now(), "steps": steps, "attachments": attachments,
                           "labels": [{"name": "suite", "value": "UI-автотесты"}] +
                                     [{"name":"tag", "value":tag} for tag in case.tags]}
-                context, page = select_page(browser, video_dir, waits=waits)
+                context, page = select_page(browser, video_dir, waits=waits, display=display)
                 video = page.video if video_dir else None
                 failure = None
                 screenshots = []
@@ -332,6 +360,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 summary = {"case_id": key, "name": case.name, "status": result["status"],
                            "duration_ms": result["stop"] - result["start"],
                            "steps": steps, "preconditions": before_rows, "postconditions":after_rows, "tags":case.tags}
+                summary.update(browser=engine, headless=headless)
                 if failure:
                     _, description = failure
                     result["statusDetails"] = {"message": description}
@@ -350,7 +379,8 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                     write_json(results / (before_id + "-container.json"),
                                {"uuid":before_id, "children":[uid], "befores":before_rows, "afters":after_rows})
         finally:
-            browser.close()
+            if browser:
+                browser.close()
     return records
 
 

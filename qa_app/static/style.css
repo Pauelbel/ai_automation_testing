@@ -326,13 +326,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); p
   background: transparent; padding-inline: 8px 4px; text-align: left; overflow-wrap: anywhere }
 .project-item[aria-pressed=true] { color: var(--ink); font-weight: 650 }
 .run-row td:last-child { width: 1%; text-align: right }
-.project-remove { flex: none; margin-right: 2px }
-.project-remove,.run-remove,.step-remove { min-height: 30px; color: var(--muted); background: transparent }
+.run-remove,.step-remove { min-height: 30px; color: var(--muted); background: transparent }
 @media (hover: hover) {
-  .project-row:not(:hover) .project-remove:not(:focus-visible),
+  :is(.project-row,.folder-row):not(:hover) > .tree-action:not(:focus-visible),
   .run-row:not(:hover) .run-remove:not(:focus-visible) { opacity: 0; pointer-events: none }
 }
-:is(.project-remove,.run-remove,.step-remove):is(:hover,:focus-visible) { color: #9c2031; background: #fff5f5 }
+:is(.run-remove,.step-remove):is(:hover,:focus-visible) { color: #9c2031; background: #fff5f5 }
 #new-project { width: 100%; gap: 7px; min-height: 38px }
 #new-project span { font-size: 18px; line-height: 1 }
 .sidebar-settings { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line) }
@@ -547,33 +546,47 @@ body:has(#editor[open]) { overflow: hidden }
 #code-source::selection { background: #bddaf399; color: transparent }
 #code-error { overflow-wrap: anywhere }
 
-.folder-tree { min-width:0; margin:0 0 7px; padding-inline-start:10px }
-.folder-tree ul { list-style:none; padding:0; margin:0 0 0 8px; border-inline-start:1px solid var(--line) }
+.folder-tree { min-width:0; margin:0 0 5px; padding-inline-start:4px }
+.folder-tree ul { list-style:none; padding:0; margin:0 0 0 5px; border-inline-start:1px solid var(--line) }
 .folder-tree li { position:relative; min-width:0 }
 .folder-tree .folder-row { position:relative; display:flex; align-items:center; min-width:0; margin-inline-start:3px; border-radius:var(--radius) }
 .folder-tree .folder-row::before { content:''; position:absolute; inset-inline-start:-4px; width:5px; border-top:1px solid var(--line); pointer-events:none }
 .folder-tree button,.project-row .tree-action { min-height:30px; background:transparent; color:var(--ink-secondary); border:0 }
-.folder-tree .folder-link { flex:1; justify-content:flex-start; min-width:0; padding:4px 2px; text-align:left; overflow-wrap:anywhere; cursor:grab }
+.folder-tree button { min-height:26px }
+.folder-tree .icon-button { height:26px }
+.folder-tree .folder-link { flex:1; justify-content:flex-start; min-width:0; padding:2px; text-align:left; overflow-wrap:anywhere; cursor:grab }
 .folder-tree :is(.folder-toggle,.tree-action),.project-row .tree-action { flex:0 0 26px; width:26px; padding:0 }
 .folder-tree .folder-toggle:disabled { opacity:1; cursor:default }
 .folder-tree button:enabled:hover,.project-row .tree-action:hover { background:var(--hover) }
 .folder-tree .folder-row:has([aria-pressed=true]),.folder-tree .folder-link.drop-target,#project-list [data-folder-drop=into] { background:var(--selected) }
 .folder-tree .folder-link[aria-pressed=true] { color:var(--ink); font-weight:650 }
-.folder-tree .tree-remove:hover { color:#9c2031; background:#fff5f5 }
+#project-list .tree-remove:is(:hover,:focus-visible) { color:#9c2031; background:#fff5f5 }
 .folder-tree [data-folder-drop=before] { box-shadow:inset 0 2px var(--focus) }
 .folder-tree [data-folder-drop=after] { box-shadow:inset 0 -2px var(--focus) }
 .case-grid :is(th,td) { vertical-align:middle }
 .case-grid :is(th,td):nth-child(3),.case-grid :is(th,td):nth-child(4) { text-align:left }
-.case-grid .case-condition { margin:0; display:block; line-height:1.3 }
+.case-grid .case-condition { margin:0; display:flex; align-items:center; line-height:1.3 }
 .case-grid td small { margin-top:3px }
 .folder-heading { margin: 18px 0 8px }
 #folder-heading { min-width: 0; overflow-wrap: anywhere }
 .page-controls { margin: 10px 0; font-size: 13px }
 .page-jump { gap: 6px }
 .page-jump input { width: 7ch; min-width: 68px; font-variant-numeric: tabular-nums }
-#case-condition-summary { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 8px 18px; margin: 12px 0 }
-#case-condition-summary h3 { width: 100% }
-#case-condition-summary p { margin: 2px 0; font-size: 13px }
+#case-condition-summary { display: grid; gap: 8px; margin: 12px 0 }
+.condition-group { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden }
+.condition-group h4 { margin: 0; padding: 6px 12px; font-size: 13px; background: var(--soft); border-bottom: 1px solid var(--line) }
+.condition-sources { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px 16px; padding: 8px 12px }
+.condition-label { display: block; color: var(--muted); font-size: 12px }
+.condition-empty { color: var(--muted); font-size: 13px }
+.condition-sources ul { list-style: none; margin: 0; padding: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere }
+@media (min-width: 541px) {
+  .condition-group:not(:has(li)) { display: grid; grid-template-columns: 8rem 1fr; align-items: stretch }
+  .condition-group:not(:has(li)) h4 { align-content: center; border-bottom: 0 }
+  .condition-group:not(:has(li)) .condition-label { display: inline }
+}
+@media (max-width: 540px) {
+  .condition-sources { grid-template-columns: minmax(0,1fr) }
+}
 #folder-operation select { width: 100%; min-width: 0 }
 .case-grid td small { display: block; overflow-wrap: anywhere }
 @media (forced-colors: active) {

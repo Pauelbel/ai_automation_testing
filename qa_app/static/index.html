@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=58">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=60">
 <script defer src="/static/manual.js?v=2"></script>
-<script defer src="/static/app.js?v=66"></script></head>
+<script defer src="/static/app.js?v=67"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -136,10 +136,10 @@
     <form id="browser-settings" class="panel model">
       <h2>Playwright</h2>
       <label>Браузер <select id="qa-browser" aria-describedby="browser-hint"></select></label>
-      <small id="browser-hint">Для записи и прогона. При записи окно всегда видно.</small>
+      <small id="browser-hint">Для новых записей и сценариев без сохранённых параметров браузера.</small>
       <div class="browser-toggles">
         <label class="inline browser-switch">
-          <span><span id="headless-label">Запускать прогон в фоне</span><small id="headless-hint">Без видимого окна браузера.</small></span>
+          <span><span id="headless-label">Запускать прогон в фоне</span><small id="headless-hint">Для сценариев без сохранённых параметров записи.</small></span>
           <span class="switch-control"><input id="run-headless" type="checkbox" role="switch" aria-labelledby="headless-label" aria-describedby="headless-hint"><span class="switch-track" aria-hidden="true"></span></span>
         </label>
         <label class="inline browser-switch">

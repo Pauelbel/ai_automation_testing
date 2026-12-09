@@ -101,6 +101,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
     error = None
     dirty = False
     status = folder / "draft.json"
+    display = None
     inspector = {"tool":None, "paused":False, "locator":None}
     options = LiveOptions()
     can_merge_fill = False
@@ -109,7 +110,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
         nonlocal dirty
         try:
             write_snapshot(status, {"name":"Новый UI-тест", "url":start_url, "inspector":inspector,
-                                    "group":group, "precondition":assigned[0] if assigned else None,
+                                    "group":group, "recording_display":display, "precondition":assigned[0] if assigned else None,
                                     "preconditions":assigned, "with_conditions":bool(setup),
                                     "steps":[s.model_dump() for s in steps], "skipped":skipped, "error":error})
         except PermissionError:
@@ -240,6 +241,13 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             browser = launch_browser(pw, channel, headless=headless, timeout_s=prefs.launch_timeout_s)
             browser.on("disconnected", disconnected)
             context, page = select_page(browser, recording=True, waits=prefs)
+            display = page.evaluate("""() => ({
+                viewport: {width: innerWidth, height: innerHeight},
+                screen: {width: screen.width, height: screen.height},
+                window: {width: outerWidth || innerWidth, height: outerHeight || innerHeight},
+                device_scale_factor: devicePixelRatio
+            })""")
+            display.update(browser=channel or "chromium", headless=headless)
             # Attach on every new document, including a redirect still in flight
             # when the precondition ends. Only expose the binding after setup.
             page.add_init_script(SCRIPT)

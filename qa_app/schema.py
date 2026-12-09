@@ -129,6 +129,20 @@ class FolderMove(Strict):
     folder: Key | None
 
 
+class DisplaySize(Strict):
+    width: int = Field(ge=1, le=32768)
+    height: int = Field(ge=1, le=32768)
+
+
+class RecordingDisplay(Strict):
+    browser: Browser
+    headless: bool
+    viewport: DisplaySize
+    screen: DisplaySize
+    window: DisplaySize
+    device_scale_factor: float = Field(gt=0, le=16)
+
+
 class ScenarioFields(Strict):
     name: Short
     url: Annotated[str, Field(min_length=8, max_length=2048)]
@@ -139,11 +153,13 @@ class ScenarioFields(Strict):
     postconditions: list[Key] = Field(default_factory=list)
     scope: Literal["selected", "all"] = "selected"
     group: Key | None = None
+    recording_display: RecordingDisplay | None = None
     tags: list[Tag] = Field(default_factory=list, max_length=8)
     steps: list[Step] = Field(min_length=1, max_length=150)
 
     def resolve_edit(self, previous):
         data = self.model_dump(exclude_unset=True)
+        data.setdefault("recording_display", previous.recording_display)
         if self.role == "test" and previous.role != "test" and self.scope == previous.scope:
             data.pop("scope", None)
         for role in ("precondition", "postcondition"):

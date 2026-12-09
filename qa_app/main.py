@@ -434,12 +434,16 @@ def create_app(data_dir=None, channel=None):
                       "allure_template":template, "report":False, "error":None, "report_error":None}
             started = monotonic()
             try:
-                result["tests"] = execute(run_dir, selection, prefs.browser, headed,
+                result["tests"] = execute(run_dir, selection, prefs.browser, payload.headed,
                     project_dir=store.path.parent,
                     waits=prefs,
                     screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
+                if result["tests"] and "browser" in result["tests"][0]:
+                    result["browser"] = ", ".join(dict.fromkeys(BROWSERS[t["browser"]] for t in result["tests"]))
+                    modes = {t["headless"] for t in result["tests"]}
+                    result["headless"] = modes.pop() if len(modes) == 1 else None
             except (BrowserError, OSError):
-                result["error"] = f"Прогон прерван. Проверьте запуск {BROWSERS[prefs.browser]} и доступ к каталогу результатов."
+                result["error"] = "Прогон прерван. Проверьте установку браузера сценария и доступ к каталогу результатов."
             if result["tests"]:
                 try:
                     if template == AllureTemplate.COMPACT:
