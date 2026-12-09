@@ -265,6 +265,7 @@ class AllureTemplate(StrEnum):
 class ProjectConfig(Strict):
     url: StandUrl | None = None
     additional_urls: list[StandUrl] | None = None
+    url_names: dict[StandUrl, Short] | None = None
     allure_template: AllureTemplate | None = None
 
 

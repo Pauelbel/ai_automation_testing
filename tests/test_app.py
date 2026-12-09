@@ -155,6 +155,16 @@ def test_additional_stand_urls_are_scoped_and_updated_together(client):
     assert not client.get(config).json().get("additional_urls")
 
 
+def test_stand_names_follow_urls_and_can_be_removed(client):
+    config = "/api/project/config"
+    second = DEMO + "?env=stage"
+    names = {DEMO:"Разработка", second:"Приёмка"}
+    client.put(config, json={"url":DEMO, "additional_urls":[second], "url_names":names}).raise_for_status()
+    assert client.put(config, json={"allure_template":"compact"}).json()["url_names"] == names
+    assert client.put(config, json={"url_names":{second:"Обучение"}}).json()["url_names"] == {second:"Обучение"}
+    assert not client.put(config, json={"additional_urls":[], "url_names":{}}).json().get("url_names")
+
+
 def test_waits_are_project_specific_and_used_for_runs_and_recording(client):
     path = "/api/settings/browsers"
     other = {"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}

@@ -110,11 +110,17 @@ a { color: inherit }
 .py-literal { color: #92410d; font-weight: 600 }
 .py-comment { color: var(--muted); font-style: italic }
 .model { margin: 16px 0; max-width: 760px }
+#project-config { max-width:none; container-type:inline-size }
 #project-config label + small { display: block; margin-bottom: 16px }
 #project-config label:first-child { margin-top: 0 }
 #project-config :is(input,select) { min-width: 0 }
-#additional-urls .row { align-items:end; margin-block:8px }
-#additional-urls label { flex:1 1 200px; margin:0; min-width:0 }
+#project-config .stand-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr) 84px;
+  gap:8px 12px; align-items:end; margin-bottom:12px }
+#project-config .stand-row label { min-width:0; margin:0 }
+@container (max-width:560px) {
+  #project-config .stand-row { grid-template-columns:minmax(0,1fr) }
+  #project-config .stand-row button { justify-self:start }
+}
 #add-stand-url { margin-bottom:12px }
 #record-url { max-width:100%; min-width:0 }
 #ai-connection input:not([type=checkbox]), #ai-connection label { min-width: 0 }

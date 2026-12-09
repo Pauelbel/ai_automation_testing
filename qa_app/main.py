@@ -269,17 +269,24 @@ def create_app(data_dir=None, channel=None):
 
     @app.get("/api/project/config")
     def project_config(store=Depends(get_store)):
-        settings = store.settings("stand_url", "additional_urls", "allure_template")
+        settings = store.settings("stand_url", "additional_urls", "url_names", "allure_template")
         primary = settings.get("stand_url", "")
         additional = json.loads(settings.get("additional_urls", "[]"))
-        return {"url":primary, "additional_urls":[url for url in additional if url != primary],
-                "allure_template":report_template(settings.get("allure_template"))}
+        names = json.loads(settings.get("url_names", "{}"))
+        config = {"url":primary, "additional_urls":[url for url in additional if url != primary],
+                  "allure_template":report_template(settings.get("allure_template"))}
+        visible_names = {url:names[url] for url in [primary, *additional] if url in names}
+        if visible_names:
+            config["url_names"] = visible_names
+        return config
 
     @app.put("/api/project/config")
     def set_project_config(payload:ProjectConfig, store=Depends(get_store)):
         values = {}
         try:
             for url in payload.additional_urls or []:
+                origin(url)
+            for url in payload.url_names or {}:
                 origin(url)
             if payload.url is not None:
                 origin(payload.url)
@@ -290,6 +297,9 @@ def create_app(data_dir=None, channel=None):
         if payload.additional_urls is not None:
             values["additional_urls"] = json.dumps(list(dict.fromkeys(
                 url for url in payload.additional_urls if url != payload.url)))
+        if payload.url_names is not None:
+            values["url_names"] = json.dumps({url:name.strip() for url, name in payload.url_names.items()
+                                              if name.strip()}, ensure_ascii=False)
         if payload.allure_template is not None:
             values["allure_template"] = payload.allure_template
         if not values:

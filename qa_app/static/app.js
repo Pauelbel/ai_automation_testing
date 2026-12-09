@@ -23,6 +23,7 @@ const manuals=setupManual();
 const currentProject = () => projects.find(item=>item.id===project);
 const artifact = path => path+"?project="+encodeURIComponent(project);
 let standUrls=[], recorderStarting=false, liveSteps=[], liveSignature='';
+let standNames={};
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
 let recordBefore=[], recordWithConditions=false, recordGroup=null, openAfterSetup=false;
 const liveEdits=new Map(), liveDeleted=new Map();
@@ -386,10 +387,10 @@ async function activateProject(id){
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
-  resetLive();standUrls=[];recorderStarting=false;q('stand-url').value='';
+  resetLive();standUrls=[];standNames={};recorderStarting=false;q('stand-name').value=q('stand-url').value='';
   q('additional-urls').replaceChildren();
   q('open-recorder').disabled=true;editor.dataset.mode='case';
-  q('add-stand-url').disabled=q('stand-url').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
+  q('stand-name').disabled=q('add-stand-url').disabled=q('stand-url').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
   editor.close();
   q('run-list').replaceChildren();
   q('run-filter').value='all';paintCases();paintProjects();
@@ -804,36 +805,50 @@ function showTemplateHint(){
   q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint+' Выбор действует для новых прогонов.';
 }
 templateSelect.addEventListener('change',showTemplateHint);
-function addStandUrl(value=''){
-  const row=el('div',null,'row'), label=el('label','Дополнительный URL');
+function addStandUrl(value='',name=''){
+  const row=el('div',null,'stand-row'), label=el('label','Дополнительный URL');
+  const nameLabel=el('label','Название дополнительного стенда');
+  const nameInput=el('input');nameInput.type='text';nameInput.maxLength=180;nameInput.value=name;
+  nameLabel.append(nameInput);
   const input=el('input');input.type='url';input.maxLength=2048;input.value=value;
   const remove=el('button','Удалить','subtle');remove.type='button';
   remove.addEventListener('click',()=>{
     const next=row.nextElementSibling?.querySelector('input') || q('add-stand-url');
     row.remove();next.focus();
   });
-  label.append(input);row.append(label,remove);q('additional-urls').append(row);
-  return input;
+  label.append(input);row.append(nameLabel,label,remove);q('additional-urls').append(row);
+  return nameInput;
 }
 q('add-stand-url').addEventListener('click',()=>addStandUrl().focus());
 function paintProjectConfig(data){
   standUrls=[data.url,...(data.additional_urls||[])].filter(Boolean);
+  standNames=data.url_names||{};
+  q('stand-name').value=standNames[standUrls[0]]||'';
   q('stand-url').value=standUrls[0]||'';
   q('stand-url').required=Boolean(standUrls.length);
   q('additional-urls').replaceChildren();
-  standUrls.slice(1).forEach(addStandUrl);
+  standUrls.slice(1).forEach(url=>addStandUrl(url,standNames[url]));
   templateSelect.value=data.allure_template || 'awesome';
   showTemplateHint();
-  q('add-stand-url').disabled=q('stand-url').disabled=templateSelect.disabled=q('save-project-config').disabled=false;
+  q('stand-name').disabled=q('add-stand-url').disabled=q('stand-url').disabled=templateSelect.disabled=q('save-project-config').disabled=false;
   updateRecorderEntry();
 }
 async function loadProjectConfig(){
   paintProjectConfig(await api('/api/project/config'));
 }
 q('project-config').addEventListener('submit',work(async()=>{
-  const urls=[...q('project-config').querySelectorAll('input[type=url]')].map(input=>input.value.trim()).filter(Boolean);
+  const urls=[],url_names={};
+  for(const row of q('project-config').querySelectorAll('.stand-row')){
+    const input=row.querySelector('input[type=url]'), url=input.value.trim();
+    const name=row.querySelector('input[type=text]').value.trim();
+    if(name&&!url){input.focus();throw Error('Укажи URL для стенда «'+name+'».');}
+    if(!url)continue;
+    if(urls.includes(url)){input.focus();throw Error('Этот URL уже указан в проекте.');}
+    urls.push(url);
+    if(name)url_names[url]=name;
+  }
   const [url,...additional_urls]=urls;
-  const data=await api('/api/project/config','PUT',{url,additional_urls,allure_template:templateSelect.value});
+  const data=await api('/api/project/config','PUT',{url,additional_urls,url_names,allure_template:templateSelect.value});
   paintProjectConfig(data);
   notice('Параметры проекта сохранены.');
 }));
@@ -845,7 +860,7 @@ function chooseRecordingStart(withConditions){
   q('before-heading').textContent=withConditions?'Записать с предусловием':'Записать тест';
   q('before-description').hidden=!withConditions;
   const select=q('record-url');
-  select.replaceChildren(...standUrls.map(url=>new Option(url,url)));
+  select.replaceChildren(...standUrls.map(url=>new Option(standNames[url]?standNames[url]+' — '+url:url,url)));
   if(withConditions)select.prepend(new Option('Продолжить на странице после предусловий',''));
   select.selectedIndex=0;
   q('record-url-choice').hidden=!standUrls.length;

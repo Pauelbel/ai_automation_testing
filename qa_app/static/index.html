@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=62">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=63">
 <script defer src="/static/manual.js?v=2"></script>
-<script defer src="/static/app.js?v=69"></script></head>
+<script defer src="/static/app.js?v=70"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -55,7 +55,10 @@
   <section id="project-main" class="view" aria-labelledby="project-main-title" hidden>
     <header class="project-heading"><h1 id="project-main-title">Параметры проекта</h1><p>Значения используются только в этом проекте.</p></header>
     <form id="project-config" class="panel model">
-      <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
+      <div class="stand-row">
+        <label>Название основного стенда <input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка" disabled></label>
+        <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
+      </div>
       <div id="additional-urls"></div>
       <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
       <label>Шаблон отчёта
