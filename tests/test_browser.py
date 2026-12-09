@@ -1384,6 +1384,23 @@ def test_locator_check_paints_yellow_border_over_modal():
             browser.close()
 
 
+def test_nonempty_text_requires_rendered_text_and_waits_for_content():
+    from qa_app.execution import apply_step
+    from qa_app.schema import Step
+
+    step = Step(action="nonempty_text", title="Есть описание", locator={"by":"css","value":"#text"})
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        for content in ('<p id="text" hidden>Скрыто</p>', '<p id="text"> \n &nbsp; </p>',
+                        '<p id="text" style="height:20px"><span hidden>Скрыто</span></p>'):
+            page.set_content(content)
+            with pytest.raises(AssertionError):
+                apply_step(page, step, timeout_ms=200)
+        page.set_content('<p id="text" hidden></p><script>setTimeout(()=>{'
+                         'text.hidden=false; text.textContent="Описание"}, 250)</script>')
+        apply_step(page, step, timeout_ms=2_000)
+
+
 def test_ai_receives_relevant_branches_for_ambiguous_matches():
     from qa_app.locator_options import LiveOptions
     from qa_app.schema import Locator
@@ -1754,6 +1771,7 @@ def test_link_destination_editor_and_generated_python_roundtrip(server):
     case = {"name":"Социальная ссылка","url":base+"/demo","steps":[
         {"action":"click","locator":loc,"title":"Открыть профиль"},
         {"action":"link_destination","locator":loc,"value":"https://social.example/team","title":"Проверить адрес"},
+        {"action":"nonempty_text","locator":{"by":"css","value":"#description"},"title":"Проверить описание"},
     ]}
     with httpx.Client(base_url=base, trust_env=False) as client, sync_playwright() as pw, \
             pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
@@ -1764,21 +1782,24 @@ def test_link_destination_editor_and_generated_python_roundtrip(server):
         summaries = page.locator("#step-list summary")
         summaries.first.click()
         page.get_by_role("textbox",name="Локатор",exact=True).fill("#social-profile")
-        summaries.last.click()
+        summaries.nth(1).click()
         page.get_by_label("Ожидаемый адрес перехода").fill("https://social.example/company")
         page.locator("#save-edit").click()
+        expect(page.locator("#notice")).to_contain_text("Тест сохранён.")
         page.get_by_role("button",name="Посмотреть код "+case["name"]).click()
         preview = page.locator("#code-output").inner_text()
         assert 'click_and_observe(page, page.locator("#social-profile"))' in preview
         assert 'destination.check("https://social.example/company")' in preview
+        assert 'expect_nonempty_text(page.locator("#description"))' in preview
         page.locator("#edit-code").click()
         source = page.locator("#code-source")
         source.fill(source.input_value().replace("https://social.example/company","https://social.example/about"))
         page.locator("#apply-code").click()
         expect(page.locator("#code-hint")).to_contain_text("Изменения сохранены")
-        click, check = client.get("/api/cases/"+key).json()["steps"]
+        click, check, description = client.get("/api/cases/"+key).json()["steps"]
         assert click["action"] == "click" and check["action"] == "link_destination"
         assert check["locator"] == click["locator"] and check["value"] == "https://social.example/about"
+        assert description["action"] == "nonempty_text" and description["value"] is None
 
 
 def test_recording_uses_one_browser_then_edits_before_saving(server):

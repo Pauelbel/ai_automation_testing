@@ -19,9 +19,9 @@ BY = {"get_by_role":"role", "get_by_text":"text", "get_by_label":"label",
 ACTIONS = {"goto":"Открыть страницу", "click":"Нажать", "fill":"Заполнить поле",
            "press":"Нажать клавишу", "check":"Отметить", "uncheck":"Снять отметку",
            "select_option":"Выбрать вариант", "visible":"Проверить видимость",
-           "has_text":"Проверить текст", "has_value":"Проверить значение",
+           "has_text":"Проверить текст", "nonempty_text":"Проверить, что текст не пуст", "has_value":"Проверить значение",
            "is_checked":"Проверить, что отмечено", "is_unchecked":"Проверить, что не отмечено",
-           "link_destination":"Проверить адрес перехода"}
+           "link_destination":"Проверить адрес перехода", "has_url":"Проверить адрес страницы"}
 
 
 def literal(node):
@@ -58,7 +58,8 @@ def editable_body(module):
     function = None
     for item in module.body:
         if isinstance(item, (ast.Import, ast.ImportFrom)) and ast.unparse(item) in {
-            "import os", "from playwright.sync_api import expect", "from qa_app.execution import click_and_observe"
+            "import os", "from playwright.sync_api import expect", "from qa_app.execution import click_and_observe",
+            "from qa_app.execution import expect_nonempty_text"
         }:
             continue
         if (isinstance(item, ast.FunctionDef) and function is None and not item.decorator_list
@@ -123,11 +124,22 @@ def parse_recording(source, url, name, *, project_dir=None, originals=None):
             if not isinstance(line, ast.Expr) or not isinstance(line.value, ast.Call):
                 raise ValueError("Поддерживаются только действия и проверки на одной вкладке.")
             node = line.value
+            if isinstance(node.func, ast.Name) and node.func.id == "expect_nonempty_text":
+                if len(node.args) != 1 or node.keywords:
+                    raise ValueError("Для проверки непустого текста укажите один локатор.")
+                steps.append(Step(action="nonempty_text", title=step_title(line) or ACTIONS["nonempty_text"],
+                                  locator=simple_loc(node.args[0])))
+                continue
             if not isinstance(node.func, ast.Attribute):
                 raise ValueError("Действие содержит неподдерживаемые параметры.")
             target, action = node.func.value, node.func.attr
             locator = None
             title = step_title(line)
+            if action == "to_have_url" and isinstance(target, ast.Call) and ast.unparse(target) == "expect(page)":
+                if len(node.args) != 1 or node.keywords:
+                    raise ValueError("Для проверки адреса укажите один ожидаемый URL.")
+                steps.append(Step(action="has_url", title=title or ACTIONS["has_url"], value=literal(node.args[0])))
+                continue
             if isinstance(target, ast.Name) and target.id == "page" and action == "goto":
                 if len(node.args) != 1 or (node.keywords and not (
                     len(node.keywords)==1 and node.keywords[0].arg=="wait_until"
@@ -148,7 +160,7 @@ def parse_recording(source, url, name, *, project_dir=None, originals=None):
                     target = target.args[0]
                 elif action in {"visible","has_text","has_value","is_checked","is_unchecked"}:
                     raise ValueError("Для проверки используйте expect.")
-                if action not in set(ACTIONS) - {"goto", "link_destination"}:
+                if action not in set(ACTIONS) - {"goto", "link_destination", "nonempty_text", "has_url"}:
                     raise ValueError("Действие пока не поддерживается.")
                 locator = simple_loc(target)
                 n = 1 if action in {"fill", "press", "select_option", "has_text", "has_value"} else 0

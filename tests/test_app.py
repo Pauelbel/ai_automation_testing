@@ -105,6 +105,36 @@ def test_recorded_scenario(page):
             Scenario.model_validate({"name":"Ссылка","url":DEMO,"steps":[click, {**check,"value":invalid}]})
 
 
+def test_nonempty_text_python_roundtrip(client):
+    source = '''from qa_app.execution import expect_nonempty_text
+def test_recorded_scenario(page):
+    # Есть описание
+    expect_nonempty_text(page.locator("#description"))
+'''
+    def parse(text):
+        return client.post("/api/code/steps", json={"source":text, "url":DEMO})
+    parsed = parse(source)
+    assert parsed.status_code == 200, parsed.text
+    step, = parsed.json()["steps"]
+    assert (step["action"],step["title"],step["value"]) == ("nonempty_text","Есть описание",None)
+    assert step["locator"]["value"] == "#description"
+    assert client.post("/api/cases", json={"name":"Текст","url":DEMO,"steps":[step]}).status_code == 201
+    assert parse(source.replace('("#description"))','("#description"), "expected")')).status_code == 422
+    assert parse(source.replace('page.locator("#description")','page.evaluate("false")')).status_code == 422
+    assert client.post("/api/cases",json={"name":"Текст","url":DEMO,"steps":[{**step,"value":"слово"}]}).status_code == 422
+
+
+def test_page_url_assertion_python_roundtrip(client):
+    source = f'def test_recorded_scenario(page):\n    expect(page).to_have_url("{DEMO}")'
+    response = client.post("/api/code/steps", json={"source":source, "url":DEMO})
+    assert response.status_code == 200, response.text
+    step, = response.json()["steps"]
+    assert (step["action"],step["locator"],step["value"]) == ("has_url",None,DEMO)
+    assert client.post("/api/cases", json={"name":"Адрес","url":DEMO,"steps":[step]}).status_code == 201
+    step["value"] += "?token=private"
+    assert client.post("/api/cases", json={"name":"Адрес","url":DEMO,"steps":[step]}).status_code == 422
+
+
 def test_edit_preview_steps_without_executing_source(client, tmp_path):
     source = f'''import os
 from playwright.sync_api import expect

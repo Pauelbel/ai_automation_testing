@@ -17,9 +17,9 @@
   document.body.append(main);
   let decision;
   return {
-    show({number,text,token,phase,canPick}) {
+    show({number,text,token,phase,canPick,row,total_rows}) {
       decision = null;
-      title.textContent = 'По шагам с ИИ · Шаг ' + number;
+      title.textContent = 'По шагам с ИИ · ' + (row ? 'Пункт ' + row + ' из ' + total_rows + ' · ' : '') + 'Шаг ' + number;
       message.textContent = text;
       buttons.replaceChildren();
       buttons.hidden = !token;

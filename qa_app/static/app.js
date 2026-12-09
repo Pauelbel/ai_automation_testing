@@ -2,9 +2,9 @@
 const q = (name) => document.getElementById(name);
 const el = (tag, text, cls) => {const node=document.createElement(tag); if(text!=null) node.textContent=text; if(cls) node.className=cls; return node;};
 const demoUrl = location.origin + '/demo';
-const actions = {goto:'Открыть страницу', click:'Нажать', fill:'Заполнить', press:'Нажать клавишу', check:'Отметить', uncheck:'Снять отметку', select_option:'Выбрать вариант', visible:'Проверить видимость', has_text:'Проверить текст', has_value:'Проверить значение', is_checked:'Проверить, что отмечено', is_unchecked:'Проверить, что не отмечено', link_destination:'Проверить адрес перехода'};
+const actions = {goto:'Открыть страницу', click:'Нажать', fill:'Заполнить', press:'Нажать клавишу', check:'Отметить', uncheck:'Снять отметку', select_option:'Выбрать вариант', visible:'Проверить видимость', has_text:'Проверить текст', nonempty_text:'Проверить, что текст не пуст', has_value:'Проверить значение', is_checked:'Проверить, что отмечено', is_unchecked:'Проверить, что не отмечено', link_destination:'Проверить адрес перехода', has_url:'Проверить адрес страницы'};
 const locatorKinds = {role:'Роль',text:'Текст',label:'Подпись',placeholder:'Подсказка',test_id:'Test ID',title:'Title',alt:'Alt',css:'CSS'};
-const needsValue = new Set(['goto','fill','press','select_option','has_text','has_value','link_destination']);
+const needsValue = new Set(['goto','fill','press','select_option','has_text','has_value','link_destination','has_url']);
 let cases=[], runs=[], steps=[], active=null, polling=null, selected=new Set();
 let repairTarget=null, candidate=null, launching=false;
 const expandedRuns = new Set();
@@ -953,7 +953,8 @@ async function startRecording(){
 }
 q('start-record').addEventListener('click',work(startRecording));
 function newStep(action='goto'){
-  return {action,title:actions[action],locator:action==='goto'?null:{by:'role',value:'button',name:null,exact:true},value:action==='goto'?(q('case-url').value||demoUrl):needsValue.has(action)?'':null,secret:null};
+  const pageAction = action==='goto'||action==='has_url';
+  return {action,title:actions[action],locator:pageAction?null:{by:'role',value:'button',name:null,exact:true},value:pageAction?(q('case-url').value||demoUrl):needsValue.has(action)?'':null,secret:null};
 }
 function syncDraftSteps(){
   if(editor.dataset.mode==='draft'&&recordingDraft){
@@ -1127,7 +1128,7 @@ function paintSteps(expand=null){
     else if(s.secret==='QA_PASSWORD')grid.append(el('small','В старой записи нет пароля. Для входа без переменной окружения запишите авторизацию заново.'));
     else if(s.secret)grid.append(label('Переменная окружения',field(s.secret,v=>s.secret=v,{required:true})));
     else if(needsValue.has(s.action)){
-      const caption={goto:'Адрес страницы',link_destination:'Ожидаемый адрес перехода'}[s.action]||'Значение';
+      const caption={goto:'Адрес страницы',link_destination:'Ожидаемый адрес перехода',has_url:'Ожидаемый адрес страницы'}[s.action]||'Значение';
       grid.append(label(caption,field(s.value,v=>s.value=v,{required:!['fill','has_value'].includes(s.action),maxLength:2048})));
     }
     const summary=el('summary');
@@ -2237,11 +2238,13 @@ function pyLocator(l,where='page'){
 }
 function pyStep(s,next){
   if(s.action==='goto')return 'page.goto('+pyString(s.value)+', wait_until="domcontentloaded")';
+  if(s.action==='has_url')return 'expect(page).to_have_url('+pyString(s.value)+')';
   if(s.action==='link_destination')return 'destination.check('+pyString(s.value)+')';
   const selector=pyLocator(s.locator);
   if(s.action==='click'&&next?.action==='link_destination')return 'destination = click_and_observe(page, '+selector+')';
   if(s.action==='visible')return 'expect('+selector+').to_be_visible()';
   if(s.action==='has_text')return 'expect('+selector+').to_have_text('+pyString(s.value)+')';
+  if(s.action==='nonempty_text')return 'expect_nonempty_text('+selector+')';
   if(s.action==='has_value')return 'expect('+selector+').to_have_value('+pyString(s.value)+')';
   if(s.action==='is_checked')return 'expect('+selector+').to_be_checked()';
   if(s.action==='is_unchecked')return 'expect('+selector+').not_to_be_checked()';
@@ -2249,6 +2252,14 @@ function pyStep(s,next){
   const arg=s.password_token||s.has_password?'getpass("Пароль тестового аккаунта: ")':
     s.secret?'os.environ['+pyString(s.secret)+']':withValue?pyString(s.value):'';
   return selector+'.'+s.action+'('+arg+')';
+}
+function stepImports(scenarios){
+  const imports=[];
+  const helpers={link_destination:'click_and_observe',nonempty_text:'expect_nonempty_text'};
+  for(const [action,helper] of Object.entries(helpers)){
+    if(scenarios.some(item=>item.steps.some(s=>s.action===action)))imports.push('from qa_app.execution import '+helper);
+  }
+  return imports;
 }
 function scenarioCode(entry,{includeConditions=false}={}){
   const before=[],after=[];
@@ -2258,7 +2269,7 @@ function scenarioCode(entry,{includeConditions=false}={}){
     after.push(...post.assigned,...post.inherited);
   }
   const lines=['import os','from playwright.sync_api import expect','','','def test_recorded_scenario(page):'];
-  if([...before,entry,...after].some(item=>item.steps.some(s=>s.action==='link_destination')))lines.unshift('from qa_app.execution import click_and_observe');
+  lines.unshift(...stepImports([...before,entry,...after]));
   if([...before,entry,...after].some(item=>item.steps.some(s=>s.password_token||s.has_password)))lines.unshift('from getpass import getpass');
   const emit=(scenario,indent,initialize)=>{
     if(initialize&&scenario.steps[0]?.action!=='goto')lines.push(indent+'page.goto('+pyString(scenario.url)+', wait_until="domcontentloaded")');
@@ -2329,7 +2340,7 @@ function showCode(entry){
 function editPython(){
   const {entry,mode}=codeSession;
   const lines=['from playwright.sync_api import expect','','def test_recorded_scenario(page):'];
-  if(entry.steps.some(s=>s.action==='link_destination'))lines.unshift('from qa_app.execution import click_and_observe');
+  lines.unshift(...stepImports([entry]));
   let protectedValue=false;
   entry.steps.forEach((step,i)=>{
     lines.push('    # '+step.title.replace(/[\r\n]+/g,' '));

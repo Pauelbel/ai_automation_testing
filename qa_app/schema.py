@@ -79,7 +79,7 @@ class RecorderTool(Strict):
 
 class Step(Strict):
     action: Literal["goto", "click", "fill", "press", "check", "uncheck", "select_option", "visible", "has_text",
-                    "has_value", "is_checked", "is_unchecked", "link_destination"]
+                    "has_value", "is_checked", "is_unchecked", "link_destination", "nonempty_text", "has_url"]
     title: Short
     locator: Locator | None = None
     value: Annotated[str, Field(max_length=2048)] | None = None
@@ -93,6 +93,10 @@ class Step(Strict):
             if self.locator or not self.value or self.secret:
                 raise ValueError("Для перехода нужен только адрес.")
             origin(self.value)
+        elif self.action == "has_url":
+            validate_destination_url(self.value)
+            if self.locator:
+                raise ValueError("Адрес проверяется у страницы целиком.")
         elif not self.locator:
             raise ValueError("Добавьте локатор для действия.")
         if self.password_token and (self.action != "fill" or self.value is not None or self.secret):
@@ -101,7 +105,7 @@ class Step(Strict):
             raise ValueError("Секрет выбирается вместо текста и только для заполнения.")
         if self.action == "link_destination":
             validate_destination_url(self.value)
-        valued = {"fill", "press", "select_option", "has_text", "has_value", "link_destination"}
+        valued = {"fill", "press", "select_option", "has_text", "has_value", "link_destination", "has_url"}
         if self.action in valued and self.value is None and not (self.secret or self.password_token):
             raise ValueError("Укажите значение для действия.")
         if self.action != "goto" and self.action not in valued and self.value is not None:

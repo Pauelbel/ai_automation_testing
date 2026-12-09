@@ -97,7 +97,14 @@ def click_and_observe(page, locator, timeout_ms=30_000, *, click_timeout_ms=None
         visit.close()
 
 
+def expect_nonempty_text(locator, *, timeout_ms=None):
+    expect(locator.filter(visible=True)).to_have_text(re.compile(r"\S"), use_inner_text=True, timeout=timeout_ms)
+
+
 def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bound_element=None, on_fill=None):
+    if step.action == "has_url":
+        expect(page).to_have_url(step.value, timeout=timeout_ms)
+        return
     if step.action == "goto":
         page.goto(step.value, wait_until="domcontentloaded", timeout=timeout_ms)
         return
@@ -109,6 +116,8 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bou
         expect(locator).to_be_visible(timeout=timeout_ms)
     elif step.action == "has_text":
         expect(locator).to_have_text(step.value, timeout=timeout_ms)
+    elif step.action == "nonempty_text":
+        expect_nonempty_text(locator, timeout_ms=timeout_ms)
     elif step.action == "has_value":
         expect(locator).to_have_value(step.value, timeout=timeout_ms)
     elif step.action in {"is_checked", "is_unchecked"}:
@@ -163,6 +172,10 @@ def step_error(exc, step, timeout_s=None):
         return str(exc)
     if isinstance(exc, AssertionError):
         limit = f" Лимит ожидания — {timeout_s} с." if timeout_s else ""
+        if step and step.action == "has_url":
+            return "Адрес открытой страницы отличается от ожидаемого." + limit
+        if step and step.action == "nonempty_text":
+            return "Не найден единственный видимый элемент с непустым текстом." + limit
         return "Проверка не прошла. Условие не выполнено или локатор не определяет один элемент." + limit
     if step and step.secret and not os.getenv(step.secret):
         if step.secret == "QA_PASSWORD":
@@ -255,7 +268,7 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
             timeout_s = waits.precondition_timeout_s
         elif step.action == "goto":
             timeout_s = waits.navigation_timeout_s
-        elif step.action in {"visible","has_text","has_value","is_checked","is_unchecked"}:
+        elif step.action in {"visible","has_text","nonempty_text","has_value","is_checked","is_unchecked","has_url"}:
             timeout_s = waits.assertion_timeout_s
         else:
             timeout_s = waits.action_timeout_s

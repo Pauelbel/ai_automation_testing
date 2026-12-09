@@ -3,7 +3,7 @@ import pytest
 from unittest.mock import patch
 
 from qa_app.ai_provider import Connection
-from qa_app.guided import case_for_model, expected_checks, propose, Proposal
+from qa_app.guided import case_for_model, expected_checks, propose, Proposal, table_rows
 
 
 def test_case_rejects_credentials_before_contacting_provider():
@@ -25,6 +25,20 @@ def test_distinct_explicit_expectations_need_recorded_assertions():
     assert expected_checks("Нажми Пуск.") == 0
 
 
+def test_pasted_table_pairs_actions_with_expected_results():
+    cells = ["№", "Действие", "Ожидаемый результат", "1", "Проверить описание",
+             "Отображается непустой текст", "2", "Нажать ссылку", "Открылась главная"]
+    fragmented = "\n\n".join("|   |\n| - |\n\n" + cell for cell in cells)
+    markdown = "| № | Действие | Ожидаемый результат |\n|---|---|---|\n| 1 | Проверить описание | Отображается непустой текст |\n| 2 | Нажать ссылку | Открылась главная |"
+    for case in (fragmented, markdown):
+        assert table_rows(case) == [(cells[4], cells[5]), (cells[7], cells[8])]
+        assert expected_checks(case) == 2
+    assert table_rows(fragmented + "\nЕщё одно условие") == []
+    assert Proposal(action="nonempty_text", target=1, value=None, reason="").value is None
+    with pytest.raises(ValueError):
+        Proposal(action="nonempty_text", target=1, value="sample", reason="")
+
+
 def test_invalid_keypress_is_replanned_before_becoming_a_proposal():
     invalid = dict(action="press", target=1, value=None, reason="")
     valid = dict(invalid, action="click")
@@ -32,3 +46,25 @@ def test_invalid_keypress_is_replanned_before_becoming_a_proposal():
          patch("qa_app.guided.complete", side_effect=[invalid, valid]) as chat:
         assert propose(None, {"case":"Нажми кнопку", "history":[], "elements":[]}).action == "click"
         assert chat.call_count == 2
+
+
+@pytest.mark.parametrize("action,value", [("has_text","Описан"),("done",None),("check",None)])
+def test_table_replans_wrong_assertion_before_showing_it(action, value):
+    element = {"id":1, "kind":"p", "label":"Описан", "truncated":True}
+    context = {"case":"Непустой текст", "elements":[element], "previous_rows":[],
+               "requires_nonempty_text":True, "history":[]}
+    wrong = dict(action=action, target=None if action=="done" else 1, value=value, reason="")
+    correct = dict(action="nonempty_text", target=1, value=None, reason="")
+    with patch("qa_app.guided.ProjectConnections.get", return_value=Connection("fixture", "http://localhost/v1")), \
+         patch("qa_app.guided.complete", side_effect=[wrong, correct]) as chat:
+        assert propose(None, context).action == "nonempty_text"
+        assert chat.call_count == 2
+
+
+def test_explicit_expected_heading_is_not_translated_to_match_page():
+    context = {"case":"Проверить заголовок", "expected_text":"О нас", "history":[],
+               "elements":[{"id":1,"kind":"h1","label":"About Us"}]}
+    guessed = dict(action="has_text", target=1, value="About Us", reason="")
+    with patch("qa_app.guided.ProjectConnections.get", return_value=Connection("fixture", "http://localhost/v1")), \
+         patch("qa_app.guided.complete", side_effect=[guessed, dict(guessed,value="О нас")]):
+        assert propose(None, context).value == "О нас"

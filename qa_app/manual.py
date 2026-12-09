@@ -13,7 +13,7 @@ from .schema import Key, Strict
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2048)]
 Required = Annotated[Text, Field(min_length=1)]
 Name = Annotated[Required, Field(max_length=180)]
-CHECKS = {"visible", "has_text", "has_value", "is_checked", "is_unchecked", "link_destination"}
+CHECKS = {"visible", "has_text", "nonempty_text", "has_value", "is_checked", "is_unchecked", "link_destination", "has_url"}
 
 
 class ManualStep(Strict):

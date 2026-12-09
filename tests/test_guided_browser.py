@@ -12,12 +12,100 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 import uvicorn
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from playwright.sync_api import expect, sync_playwright
 
 from qa_app.main import create_app
+from qa_app.capture_worker import SCRIPT
+from qa_app.guided import GuidedRecorder, Proposal
+from qa_app.schema import Step, WaitSettings
 
 pytestmark = pytest.mark.skipif(os.getenv("QA_BROWSER_SMOKE") != "1", reason="Needs installed browser")
+
+
+def test_table_waits_for_visible_content_and_records_description(monkeypatch):
+    contexts = []
+
+    def proposal(store, context):
+        contexts.append(context)
+        if context["history"]:
+            return Proposal(action="done", target=None, value=None, reason="")
+        region = "main" if "описание" in context["case"] else "footer"
+        target = next(el for el in context["elements"] if el.get("region") == region)
+        return Proposal(action="nonempty_text", target=target["id"], value=None, reason="")
+
+    monkeypatch.setattr("qa_app.guided.propose", proposal)
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page()
+        page.add_init_script(SCRIPT)
+        caption = "Текст магазина " * 20
+        page.route("**/stand", lambda route:route.fulfill(content_type="text/html; charset=utf-8",
+                    body=f"<body hidden><main><p>{caption}</p></main><footer><p>{caption}</p></footer>"))
+        page.goto("http://stand.test/stand")
+        case = "| № | Действие | Ожидаемый результат |\n| 1 | Проверить описание | Непустой текст |\n| 2 | Проверить подвал | Непустой текст |"
+        steps = []
+        guide = GuidedRecorder(page, None, case, page.url, steps, lambda s:steps.append(Step.model_validate(s)),
+                               WaitSettings(), lambda:False)
+        page.evaluate("setTimeout(() => document.body.hidden=false, 500)")
+        deadline = time.monotonic() + 10
+        while guide.state["phase"] != "done" and time.monotonic() < deadline:
+            guide.tick()
+            if guide.state["phase"] == "pending":
+                page.frame_locator('iframe[title="По шагам с ИИ"]').get_by_text("Да", exact=True).click()
+            page.wait_for_timeout(25)
+        assert guide.state["phase"] == "done"
+        assert [s.action for s in steps] == ["nonempty_text","nonempty_text"]
+        assert steps[0].locator != steps[1].locator
+        assert [len(ctx["history"]) for ctx in contexts] == [0,1,0,1]
+        assert all(el["truncated"] for el in contexts[0]["elements"])
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_internal_link_verifies_expected_address_after_separate_confirmation(recording_site, monkeypatch, redirect):
+    def proposal(store, context):
+        if not context["history"]:
+            return Proposal(action="click", target=context["elements"][0]["id"], value=None, reason="")
+        if len(context["history"]) == 1:
+            assert context["last_link_address_available"]
+            return Proposal(action="has_url", target=None, value=None, reason="")
+        return Proposal(action="done", target=None, value=None, reason="")
+
+    monkeypatch.setattr("qa_app.guided.propose", proposal)
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page()
+        page.add_init_script(SCRIPT)
+        base = recording_site[0]
+        expected = "/old-about" if redirect else "/about"
+        page.goto(base + "/navigation?link=" + expected)
+        steps = []
+        guide = GuidedRecorder(page,None,"Нажать ссылку и проверить адрес",page.url,steps,
+                               lambda s:steps.append(Step.model_validate(s)),WaitSettings(assertion_timeout_s=1),lambda:False)
+        def navigated(frame):
+            if frame == page.main_frame:
+                guide.revision += 1
+        page.on("framenavigated", navigated)
+        panel = page.frame_locator('iframe[title="По шагам с ИИ"]')
+        def pending():
+            deadline = time.monotonic()+5
+            while guide.state["phase"] != "pending" and time.monotonic()<deadline:
+                guide.tick()
+                page.wait_for_timeout(20)
+            assert guide.state["phase"] == "pending"
+        pending()
+        panel.get_by_text("Да",exact=True).click()
+        guide.tick()
+        pending()
+        assert [s.action for s in steps] == ["click"]
+        assert guide.step.value == base + expected
+        assert panel.get_by_text("Выбрать другой элемент").count() == 0
+        panel.get_by_text("Да",exact=True).click()
+        if redirect:
+            with pytest.raises(ValueError,match="Адрес открытой страницы отличается"):
+                guide.tick()
+            assert len(steps) == 1
+        else:
+            guide.tick()
+            assert [s.action for s in steps] == ["click","has_url"]
 
 
 @pytest.fixture
@@ -25,6 +113,18 @@ def recording_site(tmp_path, monkeypatch):
     channel = "msedge" if os.name == "nt" else "chromium"
     monkeypatch.setenv("QA_CAPTURE_TEST_HEADLESS", "1")
     app = create_app(tmp_path, channel=channel)
+    @app.get("/navigation", response_class=HTMLResponse)
+    def navigation(link: str):
+        href = "/old-about" if link == "/old-about" else "/about"
+        return f'<a href="{href}">About</a>'
+
+    @app.get("/old-about")
+    def old_about():
+        return RedirectResponse("/about")
+
+    @app.get("/about", response_class=HTMLResponse)
+    def about():
+        return "<h1>About</h1>"
     with closing(socket.socket()) as sock:
         sock.bind(("127.0.0.1", 0))
         debug_port = sock.getsockname()[1]
