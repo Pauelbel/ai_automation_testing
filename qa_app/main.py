@@ -18,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import manual, ollama
 from .passwords import PasswordError
+from .guided import case_for_model
 from .recording import parse_recording
 from .schema import CodeEdit, ConditionAssignment, ScenarioFields
 from .schema import FolderCreate, FolderMove, FolderPlacement
@@ -371,8 +372,12 @@ def create_app(data_dir=None, channel=None):
             assigned = list(dict.fromkeys(payload.preconditions or ([payload.precondition] if payload.precondition else [])))
             setup, entry_url = store.recording_setup(assigned) if assigned or payload.with_conditions else ([], None)
             url = payload.url if payload.open_after_setup else entry_url or payload.url
+            guided = {}
+            if payload.guided_case is not None:
+                guided["guided_case"] = case_for_model(payload.guided_case)
+                selected_connection(store)
             recorder.start(url, store.browser_settings(channel).browser, preconditions=assigned,
-                           setup=setup, group=payload.group, open_after_setup=payload.open_after_setup)
+                           setup=setup, group=payload.group, open_after_setup=payload.open_after_setup, **guided)
             return {"status":"recording"}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -388,7 +393,7 @@ def create_app(data_dir=None, channel=None):
     def get_draft(recorder=Depends(get_recorder)):
         try:
             case, skipped = recorder.draft()
-            return {"case":case.model_dump(), "skipped":skipped}
+            return {"case":case.model_dump(), "skipped":skipped, **recorder.guided_outcome()}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 

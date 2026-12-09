@@ -242,6 +242,7 @@ class BrowserSettings(WaitSettings):
 
 class RecordingRequest(Strict):
     url: StandUrl
+    guided_case: Annotated[str, Field(min_length=1, max_length=8000)] | None = None
     open_after_setup: bool = False
     precondition: Key | None = None
     preconditions: list[Key] = Field(default_factory=list)

@@ -12,8 +12,9 @@ from .schema import Locator, RecorderTool, Scenario, Step, origin
 from .execution import locate, select_page, sequence, wait_for_target
 from .store import Store
 from .passwords import PasswordError, seal
-from .locator_options import LiveOptions
+from .locator_options import LiveOptions, highlight_target
 from .browsers import BROWSERS, launch_browser
+from .guided import GuidedRecorder
 
 SCRIPT = Path(__file__).with_name("capture.js").read_text(encoding="utf-8")
 
@@ -24,12 +25,6 @@ def write_snapshot(path, payload):
     tmp.replace(path)
 
 
-HIGHLIGHT_STYLE = (
-    "box-sizing: border-box; border: 3px solid #ffd400; background: transparent;"
-    "box-shadow: 0 0 0 1px #544600; pointer-events: none;"
-)
-
-
 def highlight_locator(page, locator, *, timeout_s=0, cancelled=None):
     page.hide_highlight()
     target = locate(page, locator)
@@ -37,9 +32,7 @@ def highlight_locator(page, locator, *, timeout_s=0, cancelled=None):
     matches = target.count()
     visible = matches == 1 and target.is_visible()
     if visible:
-        page.bring_to_front()
-        target.scroll_into_view_if_needed(timeout=1200)
-        target.highlight(style=HIGHLIGHT_STYLE)
+        highlight_target(page, target)
     return {"matches": matches, "visible": visible, "highlighted": visible}
 
 
@@ -89,7 +82,8 @@ def service_browser_command(folder, page, select_tool, options):
         pass
 
 
-def capture(folder, url, channel, precondition=None, *, preconditions=None, setup=None, group=None, open_after_setup=False):
+def capture(folder, url, channel, precondition=None, *, preconditions=None, setup=None, group=None, open_after_setup=False,
+            guided_case=None):
     # Only the original user-supplied URL is replayable. Redirects belong to the browser.
     start_url = url
     origin(start_url)
@@ -105,6 +99,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
     inspector = {"tool":None, "paused":False, "locator":None}
     options = LiveOptions()
     can_merge_fill = False
+    guide = None
 
     def snapshot():
         nonlocal dirty
@@ -112,7 +107,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             write_snapshot(status, {"name":"Новый UI-тест", "url":start_url, "inspector":inspector,
                                     "group":group, "recording_display":display, "precondition":assigned[0] if assigned else None,
                                     "preconditions":assigned, "with_conditions":bool(setup),
-                                    "steps":[s.model_dump() for s in steps], "skipped":skipped, "error":error})
+                                    "steps":[s.model_dump() for s in steps], "skipped":skipped, "error":error,
+                                    "guided":guide.summary() if guide else None})
         except PermissionError:
             dirty = True
         else:
@@ -120,6 +116,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
 
     def select_tool(mode, *, replacement=None):
         nonlocal can_merge_fill
+        if guided_case is not None:
+            raise ValueError("В режиме с ИИ шаги редактируются после остановки.")
         if replacement is not None:
             if not inspector["paused"]:
                 raise ValueError("Запись уже возобновлена. Откройте редактор заново.")
@@ -159,7 +157,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
         frame = source["frame"]
         if not isinstance(data, dict) or not isinstance(data.get("action"),str):
             return
-        if source["page"] != page or frame != page.main_frame:
+        if guided_case is not None or source["page"] != page or frame != page.main_frame:
             return
         try:
             origin(frame.url)
@@ -228,6 +226,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
         nonlocal dirty, can_merge_fill
         if frame != page.main_frame:
             return
+        if guide:
+            guide.revision += 1
         can_merge_fill = False
         if inspector["tool"] or inspector["locator"]:
             inspector.update(tool=None, locator=None)
@@ -267,7 +267,10 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                              if failed else "Запись остановлена до завершения предусловия.")
                     snapshot()
                     return
-            page.expose_binding("__qaCapture", event)
+            if guided_case is None:
+                page.expose_binding("__qaCapture", event)
+            else:
+                guide = GuidedRecorder(page, store, guided_case, url, steps, add, prefs, (folder / "stop").exists)
             page.on("framenavigated", navigate)
             try:
                 if not setup or open_after_setup:
@@ -280,15 +283,27 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     error = "Не удалось открыть стенд. Проверь адрес и доступность страницы."
             snapshot()
             (folder / "ready").touch()
-            if headless and os.environ.get("QA_CAPTURE_TEST_ACTIONS") == "1" and not error:
+            if not guide and headless and os.environ.get("QA_CAPTURE_TEST_ACTIONS") == "1" and not error:
                 page.get_by_role("button", name="Включить проверку").click()
                 (folder / "test-captured").touch()
             while connected and not page.is_closed() and not (folder / "stop").exists() and not error:
                 try:
                     page.wait_for_timeout(120)
+                    if guide and not (folder / "stop").exists():
+                        old = guide.state.copy()
+                        try:
+                            guide.tick()
+                        except (ValueError, BrowserError) as exc:
+                            message = (str(exc) if type(exc) is ValueError else
+                                       "Цель недоступна или страница изменилась.")
+                            guide.stop(message)
+                        dirty |= old != guide.state
+                        if guide.state["phase"] in {"done","stopped"}:
+                            break
                     if dirty:
                         snapshot()
-                    service_browser_command(folder, page, select_tool, options)
+                    if not guide:
+                        service_browser_command(folder, page, select_tool, options)
                 except BrowserError:
                     break
             if connected:
@@ -296,6 +311,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
     except BrowserError:
         if not steps and not error:
             error = f"Не удалось открыть {BROWSERS.get(channel, channel)}. Проверьте установку или выберите другой браузер в настройках."
+    if guide and guide.state["phase"] not in {"done","stopped"}:
+        guide.stop("Запись остановлена до завершения кейса.")
     if steps:
         Scenario(name="Новый UI-тест", url=start_url, steps=steps)
     snapshot()
@@ -308,4 +325,6 @@ if __name__ == "__main__":
     channel, before = (sys.argv[3:] + ["", ""])[:2]
     setup_path = folder / "setup.json"
     options = json.loads(setup_path.read_text(encoding="utf-8")) if setup_path.exists() and len(sys.argv) <= 4 else {}
+    if options.pop("guided", False):
+        options["guided_case"] = sys.stdin.buffer.read().decode("utf-8")
     capture(folder, sys.argv[2], channel, before or None, **options)

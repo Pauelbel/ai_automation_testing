@@ -87,11 +87,12 @@ class LoginError(RuntimeError):
     pass
 
 
-def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None):
+def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bound_element=None):
     if step.action == "goto":
         page.goto(step.value, wait_until="domcontentloaded", timeout=timeout_ms)
         return
-    locator = locate(page, step.locator)
+    # A guided write is bound to the physical node that the user approved.
+    locator = bound_element if bound_element is not None else locate(page, step.locator)
     if step.action == "visible":
         expect(locator).to_be_visible(timeout=timeout_ms)
     elif step.action == "has_text":
@@ -110,7 +111,7 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None):
         if step.password_token:
             if project_dir is None or not stand:
                 raise LoginError("Откройте сценарий в проекте, где записан вход.")
-            field = locator.element_handle(timeout=timeout_ms)
+            field = bound_element or locator.element_handle(timeout=timeout_ms)
             if not field:
                 raise LoginError("Не найдено поле пароля.")
             # Bind decryption to the actual element's document, even after redirects.
@@ -122,7 +123,7 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None):
             raise RuntimeError(f"Переменная {step.secret} не задана.")
         if step.input_origin or (step.secret and stand):
             # Never retarget a recorded login field to another document during a redirect.
-            field = locator.element_handle(timeout=timeout_ms)
+            field = bound_element or locator.element_handle(timeout=timeout_ms)
             if not field or origin(field.evaluate("node => node.ownerDocument.location.origin")) != origin(step.input_origin or stand):
                 raise LoginError("Адрес страницы входа изменился. Запишите вход заново.")
             field.fill(value, timeout=remaining())

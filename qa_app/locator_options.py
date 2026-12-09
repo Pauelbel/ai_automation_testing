@@ -9,6 +9,13 @@ from .execution import locate, wait_for_target
 from .schema import Locator
 
 
+def highlight_target(page, target):
+    page.bring_to_front()
+    target.scroll_into_view_if_needed(timeout=1200)
+    target.highlight(style="box-sizing: border-box; border: 3px solid #ffd400; background: transparent;"
+                           "box-shadow: 0 0 0 1px #544600; pointer-events: none;")
+
+
 # Read only selector metadata. Never collect form values, HTML, cookies or URL parameters.
 ELEMENT_INFO = r"""node => {
   const clean = s => (s || '').trim().replace(/\s+/g,' ').slice(0,180);

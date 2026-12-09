@@ -25,6 +25,7 @@ const artifact = path => path+"?project="+encodeURIComponent(project);
 let standUrls=[], recorderStarting=false, liveSteps=[], liveSignature='';
 let standNames={};
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
+let guidedCase=null, guidedState=null;
 let recordBefore=[], recordWithConditions=false, recordGroup=null, openAfterSetup=false;
 const liveEdits=new Map(), liveDeleted=new Map();
 
@@ -855,9 +856,11 @@ q('project-config').addEventListener('submit',work(async()=>{
 function availableBefore(){
   return cases.filter(item=>item.role==='precondition');
 }
-function chooseRecordingStart(withConditions){
+function chooseRecordingStart(withConditions,guided=false){
   const all=withConditions?availableBefore():[], inherited=all.filter(item=>item.scope==='all');
-  q('before-heading').textContent=withConditions?'Записать с предусловием':'Записать тест';
+  q('before-heading').textContent=guided?'По шагам с ИИ':withConditions?'Записать с предусловием':'Записать тест';
+  q('guided-case-field').hidden=!guided;
+  q('guided-case').required=guided;
   q('before-description').hidden=!withConditions;
   const select=q('record-url');
   select.replaceChildren(...standUrls.map(url=>new Option(standNames[url]?standNames[url]+' — '+url:url,url)));
@@ -881,22 +884,24 @@ function chooseRecordingStart(withConditions){
   q('record-before-form').onsubmit=work(async()=>{
     const before=withConditions?[...choice.querySelectorAll('input:checked')].map(item=>item.value):null;
     q('record-before').close();
-    if(recordingState==='idle')await openRecording(before,select.value);
+    if(recordingState==='idle')await openRecording(before,select.value,guided?q('guided-case').value:null);
   });
   q('record-before').showModal();
 }
 q('choose-before').addEventListener('click',()=>chooseRecordingStart(true));
+q('open-guided').addEventListener('click',()=>chooseRecordingStart(false,true));
 q('cancel-before').addEventListener('click',()=>q('record-before').close());
 q('open-recorder').addEventListener('click',work(()=>{
   if(recordingState==='idle'&&standUrls.length>1)chooseRecordingStart(false);
   else return openRecording();
 }));
-async function openRecording(before=null,selectedUrl=''){
+async function openRecording(before=null,selectedUrl='',testCase=null){
   if(recordingDraft){
     edit(recordingDraft,{draft:true});
     return;
   }
   if(recordingState==='idle'){
+    guidedCase=testCase;
     recordBefore=before||[];recordWithConditions=before!==null;recordGroup=namedFolder();
     openAfterSetup=recordWithConditions&&Boolean(selectedUrl);
   }
@@ -923,7 +928,8 @@ async function startRecording(){
   recorderStarting=true;setEditorMode('capture');
   try{
     await api('/api/recording/start','POST',{url:recordingUrl,group:recordGroup,preconditions:recordBefore,
-      with_conditions:recordWithConditions,open_after_setup:openAfterSetup});
+      with_conditions:recordWithConditions,open_after_setup:openAfterSetup,...(guidedCase===null?{}:{guided_case:guidedCase})});
+    guidedCase=null;q('guided-case').value='';
     await recording();
   }catch(error){
     if(error.name!=='AbortError'&&recordingState==='idle')setEditorMode('setup');
@@ -1176,6 +1182,7 @@ q('delete-case').addEventListener('click',()=>{
   if(entry)confirmDeleteCase(entry);
 });
 function resetLive(){
+  guidedCase=guidedState=null;q('guided-case').value='';
   paintInspector(null);
   liveEdits.clear();liveDeleted.clear();liveSteps=[];liveSignature='';liveStepDialog.close();
   recordingDraft=null;recordBefore=[];recordWithConditions=false;recordGroup=null;recordingName=recordingUrl='';
@@ -1526,7 +1533,9 @@ function paintLive(captured,force=false){
   const root=q('live-steps');
   paintLiveCode(captured);
   if(!retainedLive(captured).length){root.replaceChildren(el('p',captured.length?'В записи нет шагов.':'Жду действий в браузере.','case-section-note'));return;}
-  const {wrap,body}=table(['№','Шаг','Локатор','Действие'],'Шаги записи');
+  const columns=['№','Шаг','Локатор'];
+  if(!guidedState)columns.push('Действие');
+  const {wrap,body}=table(columns,'Шаги записи');
   let number=0;
   for(const [i,raw] of captured.entries()){
     if(isLiveDeleted(raw,i))continue;
@@ -1536,6 +1545,7 @@ function paintLive(captured,force=false){
     row.insertCell().append(name);
     const code=el('code',locatorText(s.locator));code.title=code.textContent;
     row.insertCell().append(code);
+    if(guidedState)continue;
     const edit=iconButton('Править шаг '+index,'M12 20h9M4 20l4-.8L20 7l-4-4L4 15zM13 6l4 4',()=>openLiveStep(i,index),'subtle');
     edit.dataset.liveEdit=String(i);
     const remove=iconButton('Удалить шаг '+index,binPath,()=>deleteLiveStep(i,index),'subtle live-remove');
@@ -1604,6 +1614,7 @@ q('check-picked').addEventListener('click',work(async()=>{
 function updateRecorderEntry(){
   const draft=recordingState==='finished', recording=recordingState==='recording';
   const trigger=q('open-recorder');
+  q('open-guided').hidden=trigger.disabled||draft||recording||recorderStarting;
   trigger.setAttribute('aria-controls',recordingState==='idle'&&standUrls.length>1?'record-before':'editor');
   q('choose-before').hidden=trigger.disabled||draft||recording||recorderStarting||!availableBefore().length;
   const label=draft?'Открыть черновик':recording?'Вернуться к записи':'Записать тест';
@@ -1632,6 +1643,7 @@ function updateEditorControls(){
   const mode=editor.dataset.mode, capture=mode==='capture', legacy=recordingWorkflow!=='draft';
   const busy=editorBusy||recorderStarting||stopping||mode==='loading';
   q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy||(recordWithConditions&&!inspector);
+  if(guidedState)q('capture-tools').hidden=true;
   for(const control of toolButtons)control.disabled=busy||toolBusy;
   q('close-edit').disabled=busy;
   q('delete-case').hidden=mode!=='case'||!active;
@@ -1643,8 +1655,9 @@ function updateEditorControls(){
   q('stop-record').hidden=!capture;
   q('stop-record').disabled=!capture||recordingState!=='recording'||legacy||busy;
   q('edit-live-code').disabled=busy||toolBusy||(capture&&(!inspector||recordingState!=='recording'));
+  if(capture&&guidedState)q('edit-live-code').disabled=true;
   const save=q('save-edit');
-  save.hidden=mode==='setup';
+  save.hidden=mode==='setup'||(capture&&Boolean(guidedState));
   save.disabled=busy||mode==='unavailable'||(mode==='draft'&&!steps.length)||
     (capture&&(legacy?recordingState!=='finished':recordingState!=='recording'||!retainedLive(liveSteps).length));
   const status=q('record-state');
@@ -1662,14 +1675,21 @@ function updateEditorControls(){
     else if(!legacy&&!inspector)message='Открываю браузер стенда…';
     else message=legacy?'Закрой окно стенда, чтобы закончить запись.':'Идёт запись действий на стенде';
   }
+  if(guidedState && (capture||mode==='draft')){
+    message=guidedState.text;
+    if(guidedState.phase!=='done')message='Шаг '+guidedState.number+' · '+message;
+    if(guidedState.phase==='stopped')message='Кейс остановлен · '+message;
+    if(capture && guidedState.phase==='pending')message+=' Подтвердите шаг в окне стенда.';
+  }
   if(status.textContent!==message)status.textContent=message;
   status.classList.toggle('is-recording',capture&&recordingState==='recording'&&!stopping&&!inspector?.paused);
 }
 async function reviewRecording(){
   setEditorMode('loading');
   try{
-    const {case:item,skipped}=await api('/api/recording/draft');
+    const {case:item,skipped,guided}=await api('/api/recording/draft');
     if(!editor.open||editor.dataset.mode!=='loading')return;
+    guidedState=guided||null;
     recordingDraft={...item,name:recordingName||item.name,steps:retainedLive(item.steps.map(describeRecordedClick))};
     edit(recordingDraft,{draft:true});
     if(skipped)notice('Пропущено действий: '+skipped+'. Проверь шаги перед сохранением.');
@@ -1700,6 +1720,7 @@ async function recording(){
   recordingState=status;recordingWorkflow=workflow;
   if(polling){clearTimeout(polling);polling=null;}
   if(status==='recording'){
+    guidedState=state.guided||null;
     if(!toolBusy&&state.inspector)paintInspector(state.inspector);
     if(Array.isArray(captured)){
       liveSteps=captured.map(describeRecordedClick);

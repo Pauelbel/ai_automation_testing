@@ -224,8 +224,10 @@ class BrowserRecorder:
         self.process = None
         self._lock = RLock()
         self._check_lock = Lock()
+        self.guided = False
 
-    def start(self, url, channel, *, precondition=None, preconditions=(), setup=None, group=None, open_after_setup=False):
+    def start(self, url, channel, *, precondition=None, preconditions=(), setup=None, group=None, open_after_setup=False,
+              guided_case=None):
         origin(url)
         assigned = list(preconditions) or ([precondition] if precondition else [])
         with self._lock:
@@ -240,12 +242,18 @@ class BrowserRecorder:
                 (self.path / "setup.json").write_text(json.dumps({
                     "group": group, "preconditions": assigned, "setup": assigned if setup is None else setup,
                     "open_after_setup": open_after_setup,
+                    "guided": guided_case is not None,
                 }), encoding="utf-8")
                 self.process = subprocess.Popen(
                     [sys.executable, "-m", "qa_app.capture_worker", str(self.path), url,
                      channel or ""],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    stdin=subprocess.PIPE if guided_case is not None else subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
+                self.guided = guided_case is not None
+                if guided_case is not None:
+                    with self.process.stdin as pipe:
+                        pipe.write(guided_case.encode("utf-8"))
             except OSError:
                 raise RuntimeError("Не удалось запустить браузер для записи.") from None
 
@@ -267,6 +275,8 @@ class BrowserRecorder:
         try:
             if self.status() != "recording":
                 raise ValueError("Запись не идёт. Откройте браузер записи.")
+            if self.guided:
+                raise ValueError("Подтвердите шаг в окне стенда. Редактор откроется после остановки.")
             request_id = uuid4().hex
             request = self.path / "locator-request.json"
             response = self.path / "locator-result.json"
@@ -308,7 +318,7 @@ class BrowserRecorder:
                      'value': item.value if item.action != 'fill' else None,
                      'secret': item.secret, 'has_password': bool(item.password_token),
                      'input_origin': item.input_origin} for item in items]
-            return {"steps":steps, "inspector":raw.get("inspector"),
+            return {"steps":steps, "inspector":raw.get("inspector"), "guided":raw.get("guided"),
                     "url":raw.get("url"), "precondition":raw.get("precondition"),
                     "group":raw.get("group"), "preconditions":raw.get("preconditions") or (
                         [raw["precondition"]] if raw.get("precondition") else []),
@@ -328,6 +338,15 @@ class BrowserRecorder:
             case = parse_recording(source, raw["url"], raw["name"], project_dir=self.path.parent, originals=originals)
             return self.browser_command(replace_steps=[step.model_dump() for step in case.steps])
 
+    def guided_outcome(self):
+        try:
+            guided = json.loads((self.path / "draft.json").read_text(encoding="utf-8")).get("guided")
+        except (OSError, ValueError):
+            return {}
+        if guided and guided["phase"] not in {"done", "stopped"} and self.status() == "finished":
+            guided.update(phase="stopped", text="Связь с браузером прервалась во время шага.")
+        return {"guided":guided} if guided else {}
+
     def draft(self):
         with self._lock:
             if self.status() != "finished":
@@ -344,6 +363,7 @@ class BrowserRecorder:
             skipped = raw.pop("skipped", 0)
             raw.pop("error", None)
             raw.pop("inspector", None)
+            raw.pop("guided", None)
             raw.pop("with_conditions", None)
             return Scenario.model_validate(raw), skipped
 

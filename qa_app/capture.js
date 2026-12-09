@@ -107,23 +107,25 @@
   }
   const controls='button,a[href],input,textarea,select,label,[role="button"],[role="link"]';
   const toolNames={pick:'Локатор', visible:'Видимость', has_text:'Текст', has_value:'Значение'};
-  let tool=null, overlay, border, tip, hovered, pressed;
+  let tool=null, overlay, border, tip, hovered, pressed, guidedPick;
   const targetSize=new ResizeObserver(refreshPreview);
-  function setTool(mode) {
+  function setTool(mode, onPick=null) {
     targetSize.disconnect();
     overlay?.remove();
     hovered=pressed=null;
+    guidedPick=onPick;
     tool=Object.hasOwn(toolNames,mode)?mode:null;
     if(!tool)return;
     overlay=document.createElement('qa-picker-overlay');
     overlay.style.cssText='all:initial!important;display:block!important;position:fixed!important;inset:0!important;width:100%!important;height:100%!important;pointer-events:none!important;z-index:2147483647!important';
+    if(guidedPick)overlay.style.setProperty('pointer-events','auto','important');
     const root=overlay.attachShadow({mode:'closed'});
     border=document.createElement('div');
     border.style.cssText='position:fixed;box-sizing:border-box;border:3px solid #ffd400;box-shadow:0 0 0 1px #544600;border-radius:4px;pointer-events:none';
     tip=document.createElement('div');
     tip.style.cssText='position:fixed;left:12px;top:12px;max-width:min(480px,85vw);padding:6px 10px;border-radius:6px;background:#252525;color:white;font:13px/1.4 system-ui;overflow-wrap:anywhere;pointer-events:none';
     root.append(border,tip);
-    document.documentElement.append(overlay);
+    (guidedPick && document.querySelector('dialog:modal') || document.documentElement).append(overlay);
     if(overlay.showPopover){
       overlay.popover='manual';
       overlay.showPopover();
@@ -132,6 +134,23 @@
     border.hidden=true;
   }
   window.__qaSetTool=setTool;
+  let dispatchGuard=null;
+  window.__qaGuideTools={locator, sensitive, setTool, guard:check=>{dispatchGuard=check;}};
+  // Register before stand handlers. A page can change between actionability checks
+  // and the browser dispatching the actual click or keystroke.
+  for(const type of ['pointerdown','mousedown','pointerup','mouseup','click','keydown','beforeinput']){
+    window.addEventListener(type,event=>{
+      if(dispatchGuard && !dispatchGuard())consume(event);
+    },true);
+  }
+  for(const type of ['dblclick','auxclick','contextmenu','dragstart','keyup']){
+    window.addEventListener(type,event=>{if(guidedPick)consume(event);},true);
+  }
+  function pickTarget(event){
+    if(!guidedPick)return target(event.target);
+    const node=document.elementsFromPoint(event.clientX,event.clientY).find(el=>el!==overlay);
+    return node && !node.matches('iframe,frame,html,body') ? target(node) : null;
+  }
   function target(node) {
     if(tool==='has_text')return node;
     const control=node.closest(controls);
@@ -152,7 +171,10 @@
     tip.style.top=(rect.top>tip.offsetHeight+14?rect.top-tip.offsetHeight-10:Math.min(rect.bottom+10,innerHeight-tip.offsetHeight-4))+'px';
   }
   window.addEventListener('pointermove',e=>{
-    if(tool && e.target instanceof Element && target(e.target)!==hovered)preview(target(e.target));
+    if(tool && e.target instanceof Element){
+      const node=pickTarget(e);
+      if(node && node!==hovered)preview(node);
+    }
   },true);
   function refreshPreview(){
     if(!tool||!hovered)return;
@@ -173,8 +195,8 @@
       if(!tool)return;
       // A native click toggles a checkbox before click listeners run, then rolls back on preventDefault.
       if(type==='pointerdown'&&e.target instanceof Element){
-        const node=target(e.target);
-        pressed={node,checked:node.checked};
+        const node=pickTarget(e);
+        pressed=node && {node,checked:node.checked};
       }
       consume(e);
     },true);
@@ -182,12 +204,16 @@
   window.addEventListener('keydown',e=>{
     if(!tool)return;
     consume(e);
-    if(e.key==='Escape'){setTool(null);emit({action:'cancel'});}
+    if(e.key==='Escape'){
+      if(guidedPick)guidedPick(null);
+      else {setTool(null);emit({action:'cancel'});}
+    }
   },true);
   window.addEventListener('click',e=>{
     if(!tool||!e.isTrusted||!(e.target instanceof Element))return;
     consume(e);
-    const node=target(e.target);
+    const node=pickTarget(e);
+    if(guidedPick){if(node)guidedPick(node.control||node);return;}
     let action=tool,value;
     if(tool==='has_text'){
       value=(node.textContent||'').trim().replace(/\s+/g,' ');

@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=63">
 <script defer src="/static/manual.js?v=2"></script>
-<script defer src="/static/app.js?v=70"></script></head>
+<script defer src="/static/app.js?v=71"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -47,6 +47,7 @@
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
+        <button id="open-guided" type="button" class="subtle" aria-haspopup="dialog" aria-controls="record-before" hidden>По шагам с ИИ</button>
         <button id="discard-project-draft" type="button" class="danger" aria-haspopup="dialog" hidden>Удалить черновик</button>
       </div>
     </div>
@@ -262,6 +263,10 @@
         <div id="before-choice"></div>
       </fieldset>
       <label id="record-url-choice" hidden>Стартовая страница <select id="record-url"></select></label>
+      <label id="guided-case-field" hidden>Текстовый тест-кейс
+        <textarea id="guided-case" rows="5" maxlength="8000" aria-describedby="guided-help" placeholder="Нажми «Включить проверку». Проверь, что статус изменился на «Проверка включена»."></textarea>
+        <small id="guided-help">Опиши действия и ожидаемый результат. Модель проекта получит этот текст. Используй тестовые данные без паролей и ключей.</small>
+      </label>
       <div class="row dialog-actions">
         <button type="button" class="subtle" id="cancel-before">Отмена</button>
         <button type="submit">Начать запись</button>
