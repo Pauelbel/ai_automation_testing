@@ -42,9 +42,17 @@ class ManualCase(Strict):
     revision: str | None = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-def revision(parts):
+def snapshot_hash(parts):
     snapshot = json.dumps(parts, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(snapshot.encode()).hexdigest()
+
+
+def revision(parts):
+    # Folder and assignment metadata can change without changing the effective scenario.
+    return snapshot_hash({
+        role: {key: item[key] for key in ("name", "url", "steps") if key in item} if item else None
+        for role, item in parts.items()
+    })
 
 
 def clean(text, inputs):

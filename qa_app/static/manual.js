@@ -5,16 +5,28 @@ function setupManual(){
   const again=q('manual-again'), copy=q('manual-copy'), shortcut=q('case-manual');
   const columns={action:'Действие',data:'Тестовые данные',expected:'Ожидаемый результат'};
   let items=[], current=null, pending=false, generation=0, read=0, dirty=false;
+  let sourceItems=[], sourcePage=1, sourceTotal=0, sourceRead=0;
+  let editorManual, lookupRead=0, lookupPending=false;
   const linked=id=>items.find(x=>x.source_id===id);
   const title=id=>linked(id)?'Открыть ручной тест':'Создать ручной тест';
   function editorButton(mode,busy){
     shortcut.hidden=mode!=='case'||!cases.some(c=>c.id===active&&c.role==='test');
-    shortcut.disabled=busy;
-    shortcut.textContent=title(active);
+    shortcut.disabled=busy||lookupPending;
+    shortcut.textContent=editorManual===undefined?'Ручной тест':editorManual?'Открыть ручной тест':'Создать ручной тест';
     shortcut.title='Используется сохранённая версия автотеста';
   }
+  async function loadShortcut(id){
+    const read=++lookupRead;
+    editorManual=undefined;lookupPending=true;updateEditorControls();
+    try{
+      const item=await api('/api/manual/by-source/'+id);
+      if(read===lookupRead&&active===id)editorManual=item;
+    }finally{
+      if(read===lookupRead){lookupPending=false;updateEditorControls();}
+    }
+  }
   function sources(){
-    const available=cases.filter(x=>x.role==='test');
+    const available=sourceItems;
     const selected=source.value;
     source.replaceChildren(...available.map(x=>new Option(x.name,x.id)));
     if(available.some(x=>x.id===selected))source.value=selected;
@@ -22,6 +34,15 @@ function setupManual(){
     q('manual-generate').disabled=!available.length;
     q('manual-generate').textContent=title(source.value);
     editorButton(editor.dataset.mode,editorBusy);
+    pageControls(q('manual-source-pages'),sourcePage,sourceTotal,loadSources);
+  }
+  async function loadSources(page=sourcePage){
+    const read=++sourceRead;
+    const result=await api('/api/case-page?'+new URLSearchParams({folder:'all',page,size:pageSize}));
+    if(read!==sourceRead||location.hash!=='#manual')return;
+    const last=Math.max(1,Math.ceil(result.total/pageSize));
+    if(page>last){await loadSources(last);return;}
+    sourcePage=page;sourceItems=result.items;sourceTotal=result.total;sources();
   }
   source.onchange=()=>q('manual-generate').textContent=title(source.value);
   function paint(){
@@ -46,12 +67,14 @@ function setupManual(){
     root.replaceChildren(wrap);
   }
   async function load(){
+    if(location.hash!=='#manual')return;
     const version=++read;
     const data=await api('/api/manual');
-    if(version===read){items=data;paint();}
+    if(version===read&&location.hash==='#manual'){items=data;paint();await loadSources();}
   }
   function reset(){
-    generation++;read++;items=[];current=null;dialog.close();form.reset();
+    lookupRead++;lookupPending=false;editorManual=undefined;
+    generation++;read++;sourceRead++;sourcePage=1;sourceItems=[];sourceTotal=0;items=[];current=null;dialog.close();form.reset();
     q('manual-list').replaceChildren();q('manual-steps').replaceChildren();
   }
   function rows(){
@@ -109,7 +132,7 @@ function setupManual(){
   }
   function open(entry,auto=false){
     generation++;
-    const name=entry.source_name||cases.find(x=>x.id===entry.source_id)?.name;
+    const name=entry.source_name||sourceItems.find(x=>x.id===entry.source_id)?.name||cases.find(x=>x.id===entry.source_id)?.name;
     q('manual-origin').textContent=name?'Автотест · '+name:'Без связи с автотестом';
     show(entry);
     fields.hidden=auto;
@@ -117,13 +140,16 @@ function setupManual(){
     dialog.showModal();
     if(auto)generate();
   }
-  function fromTest(id){
-    const existing=linked(id);
+  function fromTest(id,existing){
     if(existing)open(existing);
     else open({source_id:id,steps:[],name:'',before:'',after:''},true);
   }
-  shortcut.onclick=()=>fromTest(active);
-  q('manual-generate').onclick=()=>fromTest(source.value);
+  shortcut.onclick=work(async()=>{
+    const id=active;
+    if(editorManual===undefined)await loadShortcut(id);
+    if(editor.open&&active===id&&editorManual!==undefined)fromTest(id,editorManual);
+  });
+  q('manual-generate').onclick=()=>fromTest(source.value,linked(source.value));
   const blank=()=>({action:'',data:'',expected:''});
   q('manual-new').onclick=()=>open({name:'',before:'',after:'',steps:[blank()],source_id:null,revision:null});
   form.oninput=()=>{dirty=true;};
@@ -158,9 +184,12 @@ function setupManual(){
     busy(true);
     try{
       await api('/api/manual'+(id?'/'+id:''),id?'PUT':'POST',data);
-      dialog.close();await load();notice('Ручной тест сохранён в разделе «Ручные тесты».');
+      dialog.close();
+      if(editor.open&&active===source_id)await loadShortcut(active);
+      else await load();
+      notice('Ручной тест сохранён в разделе «Ручные тесты».');
     }catch(error){if(dialog.open)status.textContent=error.message;else notice(error.message,true);}
     finally{busy(false);}
   };
-  return {load,reset,editorButton};
+  return {load,reset,editorButton,loadShortcut};
 }

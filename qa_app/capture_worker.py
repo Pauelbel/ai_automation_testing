@@ -89,10 +89,12 @@ def service_browser_command(folder, page, select_tool, options):
         pass
 
 
-def capture(folder, url, channel, precondition=None):
+def capture(folder, url, channel, precondition=None, *, preconditions=None, setup=None, group=None):
     # Only the original user-supplied URL is replayable. Redirects belong to the browser.
     start_url = url
     origin(start_url)
+    assigned = preconditions if preconditions is not None else ([precondition] if precondition else [])
+    setup = setup if setup is not None else assigned
     steps = []
     skipped = 0
     connected = True
@@ -107,7 +109,8 @@ def capture(folder, url, channel, precondition=None):
         nonlocal dirty
         try:
             write_snapshot(status, {"name":"Новый UI-тест", "url":start_url, "inspector":inspector,
-                                    "precondition":precondition,
+                                    "group":group, "precondition":assigned[0] if assigned else None,
+                                    "preconditions":assigned, "with_conditions":bool(setup),
                                     "steps":[s.model_dump() for s in steps], "skipped":skipped, "error":error})
         except PermissionError:
             dirty = True
@@ -240,14 +243,14 @@ def capture(folder, url, channel, precondition=None):
             # Attach on every new document, including a redirect still in flight
             # when the precondition ends. Only expose the binding after setup.
             page.add_init_script(SCRIPT)
-            if precondition:
-                before = store.case(precondition)
+            for index, key in enumerate(setup):
+                before = store.case(key)
                 if not before or before.role != "precondition":
                     error = "Предусловие недоступно в проекте."
                     snapshot()
                     return
                 rows = []
-                failed = sequence(page, before, rows, initialize=True,
+                failed = sequence(page, before, rows, initialize=index == 0,
                                   waits=prefs, precondition=True,
                                   project_dir=folder.parent,
                                   cancelled=(folder / "stop").exists)
@@ -259,7 +262,7 @@ def capture(folder, url, channel, precondition=None):
             page.expose_binding("__qaCapture", event)
             page.on("framenavigated", navigate)
             try:
-                if not precondition:
+                if not setup:
                     page.goto(url, wait_until="domcontentloaded")
                     add({"action":"goto", "title":"Открыть страницу", "value":start_url})
             except BrowserTimeout:
@@ -293,5 +296,8 @@ def capture(folder, url, channel, precondition=None):
 
 
 if __name__ == "__main__":
+    folder = Path(sys.argv[1])
     channel, before = (sys.argv[3:] + ["", ""])[:2]
-    capture(Path(sys.argv[1]), sys.argv[2], channel, before or None)
+    setup_path = folder / "setup.json"
+    options = json.loads(setup_path.read_text(encoding="utf-8")) if setup_path.exists() and len(sys.argv) <= 4 else {}
+    capture(folder, sys.argv[2], channel, before or None, **options)

@@ -7,7 +7,37 @@ from pathlib import Path
 from uuid import uuid4
 
 from .schema import BrowserSettings, Scenario
-from .manual import revision
+from .manual import revision, snapshot_hash
+
+
+# Expressions shared by the indexes and queries, including rows saved before
+# the role and group fields existed.
+CASE_ROLE = "coalesce(json_extract(content, '$.role'), 'test')"
+CASE_FOLDER = "json_extract(content, '$.group')"
+
+
+class ProjectConditions:
+    """Condition definitions in the same database snapshot as the selected tests."""
+    def __init__(self, db):
+        self.cases = {}
+        self.shared = {"precondition": [], "postcondition": []}
+        for key, raw in db.execute(
+            f"SELECT id,content FROM cases WHERE {CASE_ROLE} IN ('precondition','postcondition') ORDER BY rowid"
+        ):
+            item = json.loads(raw)
+            self.cases[key] = item
+            if item.get("scope") == "all":
+                self.shared[item["role"]].append(key)
+
+    def resolve(self, role, assigned):
+        shared = self.shared[role]
+        shared_set = set(shared)
+        individual = [key for key in dict.fromkeys(assigned) if key not in shared_set]
+        keys = shared + individual if role == "precondition" else individual + shared
+        for key in keys:
+            if self.cases.get(key, {}).get("role") != role:
+                raise ValueError("Выбранное условие не найдено или имеет другой тип.")
+        return keys
 
 
 class Store:
@@ -24,6 +54,15 @@ class Store:
                 CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if "parent_id" not in {row[1] for row in db.execute("PRAGMA table_info(groups)")}:
+                db.execute("ALTER TABLE groups ADD COLUMN parent_id TEXT REFERENCES groups(id)")
+            db.execute("CREATE INDEX IF NOT EXISTS groups_parent ON groups(parent_id)")
+            db.execute(f"CREATE INDEX IF NOT EXISTS cases_role ON cases({CASE_ROLE})")
+            db.execute(f"CREATE INDEX IF NOT EXISTS cases_folder ON cases({CASE_ROLE}, {CASE_FOLDER})")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                self._upgrade_manual_revisions(db)
+                db.execute("PRAGMA user_version=1")
 
     @contextmanager
     def connect(self):
@@ -40,94 +79,242 @@ class Store:
 
     def groups(self):
         with self.connect() as db:
-            return [{"id": key, "name": name} for key, name in db.execute(
-                "SELECT id,name FROM groups ORDER BY rowid")]
+            return [{"id": key, "name": name, "parent_id": parent} for key, name, parent in db.execute(
+                "SELECT id,name,parent_id FROM groups ORDER BY rowid")]
 
-    def save_group(self, name):
+    @staticmethod
+    def _require_folder(db, key):
+        if key is not None and not db.execute("SELECT 1 FROM groups WHERE id=?", (key,)).fetchone():
+            raise ValueError("Папка не найдена в этом проекте.")
+
+    def folder_exists(self, key):
+        with self.connect() as db:
+            return bool(db.execute("SELECT 1 FROM groups WHERE id=?", (key,)).fetchone())
+
+    def save_group(self, name, parent=None):
         key = uuid4().hex
         with self.connect() as db:
-            db.execute("INSERT INTO groups VALUES (?,?)", (key, name))
-        return {"id": key, "name": name}
+            db.execute("BEGIN IMMEDIATE")
+            self._require_folder(db, parent)
+            db.execute("INSERT INTO groups (id,name,parent_id) VALUES (?,?,?)", (key, name, parent))
+        return {"id": key, "name": name, "parent_id": parent}
 
     def delete_group(self, key):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if not db.execute("DELETE FROM groups WHERE id=?", (key,)).rowcount:
+            parent = db.execute("SELECT parent_id FROM groups WHERE id=?", (key,)).fetchone()
+            if not parent:
                 raise KeyError(key)
-            for case_key, raw in db.execute("SELECT id,content FROM cases").fetchall():
-                case = json.loads(raw)
-                if case.get("group") == key:
-                    case["group"] = None
-                    db.execute("UPDATE cases SET content=? WHERE id=?", (
-                        json.dumps(case, ensure_ascii=False), case_key))
+            db.execute("UPDATE groups SET parent_id=? WHERE parent_id=?", (parent[0], key))
+            db.execute(f"""UPDATE cases SET content=json_set(content, '$.group', NULL)
+                           WHERE {CASE_ROLE} IN ('test','precondition','postcondition') AND {CASE_FOLDER}=?""", (key,))
+            db.execute("DELETE FROM groups WHERE id=?", (key,))
+
+    def case_page(self, folder, page, size):
+        where = f"WHERE {CASE_ROLE}='test'"
+        args = []
+        with self.connect() as db:
+            db.execute("BEGIN")
+            if folder != "all":
+                key = None if folder == "unfiled" else folder
+                self._require_folder(db, key)
+                where += f" AND {CASE_FOLDER} IS ?"
+                args.append(key)
+            counts = {"test": 0, "precondition": 0, "postcondition": 0}
+            counts.update(db.execute(f"SELECT {CASE_ROLE}, count(*) FROM cases GROUP BY {CASE_ROLE}"))
+            total = counts["test"] if folder == "all" else db.execute(
+                f"SELECT count(*) FROM cases {where}", args).fetchone()[0]
+            page = min(page, max(1, (total + size - 1) // size))
+            rows = db.execute(f"SELECT id,content FROM cases {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                              [*args, size, (page - 1) * size])
+            items = [dict(Scenario.model_validate_json(raw).model_dump(), id=key) for key, raw in rows]
+            return {"items": items, "page": page, "size": size, "total": total, "counts": counts}
+
+    def conditions(self):
+        with self.connect() as db:
+            return [dict(Scenario.model_validate_json(raw).model_dump(), id=key) for key, raw in db.execute(
+                f"SELECT id,content FROM cases WHERE {CASE_ROLE} IN ('precondition','postcondition') ORDER BY rowid")]
+
+    def move_tests(self, tests, folder):
+        keys = list(dict.fromkeys(tests))
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_folder(db, folder)
+            changed = db.executemany(f"""UPDATE cases SET content=json_set(content, '$.group', ?)
+                WHERE id=? AND {CASE_ROLE}='test'""", ((folder, key) for key in keys))
+            if changed.rowcount != len(keys):
+                raise ValueError("Один из выбранных тестов не найден в проекте.")
+        return len(keys)
 
     def case(self, key):
         with self.connect() as db:
             row = db.execute("SELECT content FROM cases WHERE id=?", (key,)).fetchone()
         return Scenario.model_validate_json(row[0]) if row else None
 
-    def save_case(self, case, key=None):
+    @staticmethod
+    def _protect_assignments(db, key, role):
+        if role not in ("precondition", "postcondition"):
+            return
+        referenced = db.execute("""
+            SELECT 1 FROM cases WHERE json_extract(content, ?) = ?
+            OR EXISTS (SELECT 1 FROM json_each(content, ?) WHERE value = ?) LIMIT 1
+        """, ("$." + role, key, "$." + role + "s", key)).fetchone()
+        if referenced:
+            raise ValueError("Сначала отвяжите это условие от тестов.")
+
+    def assign_condition(self, condition_id, targets, assigned):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if case.group and not db.execute("SELECT 1 FROM groups WHERE id=?", (case.group,)).fetchone():
-                raise ValueError("Группа не найдена в этом проекте.")
-            for role, dependency in (("precondition", case.precondition), ("postcondition", case.postcondition)):
-                if dependency is None:
-                    continue
-                row = db.execute("SELECT content FROM cases WHERE id=?", (dependency,)).fetchone()
-                if not row or Scenario.model_validate_json(row[0]).role != role:
-                    raise ValueError("Выбранное условие не найдено или имеет другой тип.")
-            if key is not None:
-                rows = db.execute("SELECT content FROM cases WHERE id != ?", (key,)).fetchall()
-                for (raw,) in rows:
-                    item = json.loads(raw)
-                    if any(item.get(role) == key and case.role != role for role in ("precondition", "postcondition")):
-                        raise ValueError("Сначала отвяжите это условие от тестов.")
-
-                cursor = db.execute("UPDATE cases SET content=? WHERE id=?", (case.model_dump_json(), key))
-                if not cursor.rowcount:
-                    raise KeyError(key)
+            row = db.execute("SELECT json_extract(content,'$.role') FROM cases WHERE id=?", (condition_id,)).fetchone()
+            if not row or row[0] not in ("precondition", "postcondition"):
+                raise ValueError("Условие не найдено в проекте.")
+            role = row[0]
+            for key in dict.fromkeys(targets):
+                row = db.execute("SELECT content FROM cases WHERE id=?", (key,)).fetchone()
+                if not row:
+                    raise ValueError("Один из выбранных тестов не найден в проекте.")
+                case = Scenario.model_validate_json(row[0])
                 if case.role != "test":
-                    db.execute("UPDATE manual_cases SET source_id=NULL WHERE source_id=?", (key,))
+                    raise ValueError("Условия можно назначить только тестам.")
+                ids = getattr(case, role + "s")
+                if assigned and condition_id not in ids:
+                    ids.append(condition_id)
+                elif not assigned and condition_id in ids:
+                    ids.remove(condition_id)
+                setattr(case, role, ids[0] if ids else None)
+                db.execute("UPDATE cases SET content=? WHERE id=?", (case.model_dump_json(), key))
+
+    def recording_setup(self, assigned):
+        with self.connect() as db:
+            catalog = ProjectConditions(db)
+        ids = catalog.resolve("precondition", assigned)
+        return ids, catalog.cases[ids[0]]["url"] if ids else None
+
+    def run_selection(self, request):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            catalog = ProjectConditions(db)
+            conditions = {key: Scenario.model_validate(raw) for key, raw in catalog.cases.items()}
+            selection = []
+            if "folder" in request.model_fields_set:
+                self._require_folder(db, request.folder)
+                rows = db.execute(f"""SELECT id,content FROM cases WHERE {CASE_ROLE}='test'
+                                      AND {CASE_FOLDER} IS ? ORDER BY rowid""", (request.folder,))
             else:
-                key = uuid4().hex
-                db.execute("INSERT INTO cases VALUES(?,?)", (key, case.model_dump_json()))
+                keys = list(dict.fromkeys(request.tests))
+                rows = db.execute("""SELECT entry.value,cases.content FROM json_each(?) AS entry
+                                     LEFT JOIN cases ON cases.id=entry.value ORDER BY entry.key""", (json.dumps(keys),))
+            for key, raw in rows:
+                if raw is None:
+                    raise ValueError("Один из выбранных тестов не найден.")
+                case = Scenario.model_validate_json(raw)
+                if case.role != "test":
+                    raise ValueError("Выберите тесты, а не условия.")
+                before = [conditions[k] for k in catalog.resolve("precondition", case.preconditions)]
+                after = [conditions[k] for k in catalog.resolve("postcondition", case.postconditions)]
+                selection.append((key, case, before, after))
+            if not selection:
+                raise ValueError("В этой папке нет тестов для запуска.")
+        return selection
+
+    def _validate_case_links(self, db, case, key=None):
+        self._require_folder(db, case.group)
+        for role in ("precondition", "postcondition"):
+            for dependency in getattr(case, role + "s"):
+                row = db.execute("SELECT json_extract(content,'$.role') FROM cases WHERE id=?", (dependency,)).fetchone()
+                if dependency == key or not row or row[0] != role:
+                    raise ValueError("Выбранное условие не найдено или имеет другой тип.")
+
+    def edit_case(self, key, fields):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT content FROM cases WHERE id=?", (key,)).fetchone()
+            if not row:
+                raise KeyError(key)
+            previous = Scenario.model_validate_json(row[0])
+            case = fields.resolve_edit(previous)
+            self._validate_case_links(db, case, key)
+            if previous.role != case.role:
+                self._protect_assignments(db, key, previous.role)
+            db.execute("UPDATE cases SET content=? WHERE id=?", (case.model_dump_json(), key))
+            if case.role != "test":
+                db.execute("UPDATE manual_cases SET source_id=NULL WHERE source_id=?", (key,))
+        return case
+
+    def save_case(self, case, key=None, *, from_draft=False):
+        if key is not None:
+            self.edit_case(key, case)
+            return key
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if from_draft and case.group and not db.execute("SELECT 1 FROM groups WHERE id=?", (case.group,)).fetchone():
+                case.group = None
+            self._validate_case_links(db, case)
+            key = uuid4().hex
+            db.execute("INSERT INTO cases VALUES(?,?)", (key, case.model_dump_json()))
         return key
 
     def delete_case(self, key):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            if any(key in (item.get("precondition"), item.get("postcondition"))
-                   for (raw,) in db.execute("SELECT content FROM cases") for item in (json.loads(raw),)):
-                raise ValueError("Сначала отвяжите это условие от тестов.")
+            old = db.execute("SELECT json_extract(content,'$.role') FROM cases WHERE id=?", (key,)).fetchone()
+            if old:
+                self._protect_assignments(db, key, old[0])
             if not db.execute("DELETE FROM cases WHERE id=?", (key,)).rowcount:
                 raise KeyError(key)
 
     @staticmethod
-    def _manual_source(db, key):
+    def _manual_source(db, key, catalog=None):
         def read(case_id):
             row = db.execute("SELECT content FROM cases WHERE id=?", (case_id,)).fetchone()
             return json.loads(row[0]) if row else None
         case = read(key)
         if not case or case.get("role","test") != "test":
             raise KeyError(key)
-        return {"test":case, "before":read(case.get("precondition")), "after":read(case.get("postcondition"))}
+        catalog = catalog or ProjectConditions(db)
+        def condition(role):
+            assigned = case.get(role + "s") or ([case[role]] if case.get(role) else [])
+            ids = catalog.resolve(role, assigned)
+            if len(ids) < 2:
+                return catalog.cases[ids[0]] if ids else None
+            items = [catalog.cases[k] for k in ids]
+            return {"name": ", ".join(item["name"] for item in items),
+                    "steps": [step for item in items for step in item["steps"]]}
+        return {"test":case, "before":condition("precondition"), "after":condition("postcondition")}
 
     def manual_source(self, key):
         with self.connect() as db:
             db.execute("BEGIN")
             return self._manual_source(db, key)
 
+    def _upgrade_manual_revisions(self, db):
+        rows = db.execute("SELECT id,source_id,revision FROM manual_cases WHERE source_id IS NOT NULL").fetchall()
+        if rows:
+            catalog = ProjectConditions(db)
+            for key, source, old_revision in rows:
+                parts = self._manual_source(db, source, catalog)
+                if snapshot_hash(parts) == old_revision:
+                    db.execute("UPDATE manual_cases SET revision=? WHERE id=?", (revision(parts), key))
+
     def manuals(self):
         with self.connect() as db:
             db.execute("BEGIN")
-            items = []
-            for key, source, rev, raw in db.execute("SELECT * FROM manual_cases ORDER BY rowid DESC"):
-                parts = self._manual_source(db, source) if source else None
-                items.append(dict(json.loads(raw), id=key, source_id=source, revision=rev,
-                                  source_name=parts["test"]["name"] if parts else None,
-                                  stale=bool(parts and rev != revision(parts))))
-            return items
+            catalog = ProjectConditions(db)
+            return [self._manual_item(db, row, catalog) for row in db.execute(
+                "SELECT id,source_id,revision,content FROM manual_cases ORDER BY rowid DESC")]
+
+    def manual_for_source(self, source):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            row = db.execute("SELECT id,source_id,revision,content FROM manual_cases WHERE source_id=?",
+                             (source,)).fetchone()
+            return self._manual_item(db, row) if row else None
+
+    def _manual_item(self, db, row, catalog=None):
+        key, source, rev, raw = row
+        parts = self._manual_source(db, source, catalog) if source else None
+        return dict(json.loads(raw), id=key, source_id=source, revision=rev,
+                    source_name=parts["test"]["name"] if parts else None, stale=bool(parts and rev != revision(parts)))
 
     def save_manual(self, case, key=None):
         body = case.model_dump_json(exclude={"source_id", "revision"})

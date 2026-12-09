@@ -29,6 +29,8 @@ def test_manual_generation_lifecycle(client):
         {"action":"has_text","title":"Статус","value":"Создано","locator":locator}]}
     key=client.post("/api/cases",json=case).json()["id"]
     path="/api/manual"
+    lookup=f"{path}/by-source/{key}"
+    assert client.get(lookup).json() is None
     generate=f"{path}/generate/{key}"
     assert client.post(generate).status_code==409
     client.put("/api/settings/ai",json={"base_url":"http://127.0.0.1:1234","model":"test"}).raise_for_status()
@@ -50,10 +52,12 @@ def test_manual_generation_lifecycle(client):
     assert client.get(path).json()==[]
     assert draft["steps"][0]["data"]=="test@example.com"
     saved=client.post(path,json=draft).json()
+    assert client.get(lookup).json() == client.get(path).json()[0]
     assert client.post(path,json=draft).status_code==409
     record=path+"/"+saved["id"]
     other={"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
     assert client.get(path,headers=other).json()==[]
+    assert client.get(lookup,headers=other).json() is None
     assert client.delete(record,headers=other).status_code==404
     assert client.post(generate,headers=other).status_code==404
     draft["steps"][0]["data"]="Ручная правка"
@@ -63,8 +67,10 @@ def test_manual_generation_lifecycle(client):
     before["name"]="Войти администратором"
     client.put("/api/cases/"+before_key,json=before).raise_for_status()
     assert client.get(path).json()[0]["stale"]
+    assert client.get(lookup).json()["stale"]
     client.delete("/api/cases/"+key).raise_for_status()
     kept=client.get(path).json()[0]
+    assert client.get(lookup).json() is None
     assert kept["source_id"] is None and kept["steps"][0]["data"]=="Ручная правка"
     client.delete(record).raise_for_status()
     assert client.get(path).json()==[]
@@ -83,6 +89,29 @@ def test_manual_unverified_results_and_local_model(client):
         assert "checks" not in draft["steps"][0]
         mock.return_value={"steps":[]}
         assert client.post("/api/manual/generate/"+item["id"]).status_code==502
+
+
+def test_moved_test_keeps_preexisting_manual_revision(tmp_path):
+    import json
+    from qa_app.manual import snapshot_hash
+    from qa_app.store import Store
+
+    path = tmp_path / "index.sqlite3"
+    store = Store(path)
+    folder = store.save_group("Регистрация")["id"]
+    old = {"name": "Открыть форму", "url": "https://example.org", "group": folder,
+           "steps": [{"action": "goto", "title": "Открыть", "value": "https://example.org"}]}
+    previous = snapshot_hash({"test": old, "before": None, "after": None})
+    with store.connect() as db:
+        db.execute("PRAGMA user_version=0")
+        for key, rev in [("1" * 32, previous), ("2" * 32, "0" * 64)]:
+            db.execute("INSERT INTO cases VALUES(?,?)", (key, json.dumps(old)))
+            db.execute("INSERT INTO manual_cases VALUES(?,?,?,?)", (key, key, rev, '{"name":"Manual"}'))
+    upgraded = Store(path)
+    upgraded.move_tests(["1" * 32, "2" * 32], None)
+    items = {item["source_id"]: item for item in upgraded.manuals()}
+    assert not items["1" * 32]["stale"]
+    assert items["2" * 32]["stale"]
 
 
 def test_draft_masks_echoed_form_values_and_marks_missing_checks(client):

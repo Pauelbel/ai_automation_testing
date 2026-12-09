@@ -225,8 +225,9 @@ class BrowserRecorder:
         self._lock = RLock()
         self._check_lock = Lock()
 
-    def start(self, url, channel, *, precondition=None):
+    def start(self, url, channel, *, precondition=None, preconditions=(), setup=None, group=None):
         origin(url)
+        assigned = list(preconditions) or ([precondition] if precondition else [])
         with self._lock:
             if self.status() != "idle":
                 raise ValueError("Сначала откройте или отмените предыдущую запись.")
@@ -236,9 +237,12 @@ class BrowserRecorder:
             for name in ("locator-request.json", "locator-request.tmp", "locator-result.json", "locator-result.tmp"):
                 (self.path / name).unlink(missing_ok=True)
             try:
+                (self.path / "setup.json").write_text(json.dumps({
+                    "group": group, "preconditions": assigned, "setup": assigned if setup is None else setup,
+                }), encoding="utf-8")
                 self.process = subprocess.Popen(
                     [sys.executable, "-m", "qa_app.capture_worker", str(self.path), url,
-                     channel or "", precondition or ""],
+                     channel or ""],
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
             except OSError:
@@ -304,7 +308,10 @@ class BrowserRecorder:
                      'secret': item.secret, 'has_password': bool(item.password_token),
                      'input_origin': item.input_origin} for item in items]
             return {"steps":steps, "inspector":raw.get("inspector"),
-                    "url":raw.get("url"), "precondition":raw.get("precondition")}
+                    "url":raw.get("url"), "precondition":raw.get("precondition"),
+                    "group":raw.get("group"), "preconditions":raw.get("preconditions") or (
+                        [raw["precondition"]] if raw.get("precondition") else []),
+                    "with_conditions":raw.get("with_conditions", bool(raw.get("precondition")))}
 
     def edit_code(self, source):
         with self._lock:
@@ -336,12 +343,18 @@ class BrowserRecorder:
             skipped = raw.pop("skipped", 0)
             raw.pop("error", None)
             raw.pop("inspector", None)
+            raw.pop("with_conditions", None)
             return Scenario.model_validate(raw), skipped
 
     def save(self, case, store):
         with self._lock:
-            self.draft()
-            key = store.save_case(case)
+            draft, _ = self.draft()
+            if case.role == "test":
+                case.group = draft.group
+                if not {"precondition", "preconditions"}.intersection(case.model_fields_set):
+                    case.preconditions = draft.preconditions
+                    case.precondition = draft.precondition
+            key = store.save_case(case, from_draft=True)
             self.cancel()
             return key
 
@@ -349,6 +362,6 @@ class BrowserRecorder:
         with self._lock:
             if self.status() == "recording":
                 raise ValueError("Сначала остановите запись.")
-            for name in ("draft.json", "draft.tmp", "ready", "stop", "locator-request.json", "locator-request.tmp", "locator-result.json", "locator-result.tmp"):
+            for name in ("draft.json", "draft.tmp", "setup.json", "ready", "stop", "locator-request.json", "locator-request.tmp", "locator-result.json", "locator-result.tmp"):
                 (self.path / name).unlink(missing_ok=True)
             self.process = None

@@ -132,9 +132,10 @@ def test_recording_uses_only_the_entry_url_and_selected_precondition(client):
         "steps":[{"action":"goto","value":login,"title":"Войти"}]}).json()
     with patch("qa_app.recording.BrowserRecorder.start") as start:
         client.post("/api/recording/start",json={"url":DEMO}).raise_for_status()
-        assert start.call_args.args[0]==DEMO and start.call_args.kwargs=={"precondition":None}
+        assert start.call_args.args[0]==DEMO and start.call_args.kwargs=={"preconditions":[],"setup":[],"group":None}
         client.post("/api/recording/start",json={"url":DEMO,"precondition":before["id"]}).raise_for_status()
-        assert start.call_args.args[0]==login and start.call_args.kwargs=={"precondition":before["id"]}
+        assert start.call_args.args[0]==login
+        assert start.call_args.kwargs=={"preconditions":[before["id"]],"setup":[before["id"]],"group":None}
 
 
 def test_waits_are_project_specific_and_used_for_runs_and_recording(client):

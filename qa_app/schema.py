@@ -115,18 +115,62 @@ class NamedItem(Strict):
         return self
 
 
-class Scenario(Strict):
+class FolderCreate(NamedItem):
+    parent_id: Key | None = None
+
+
+class FolderMove(Strict):
+    tests: list[Key] = Field(min_length=1)
+    folder: Key | None
+
+
+class ScenarioFields(Strict):
     name: Short
     url: Annotated[str, Field(min_length=8, max_length=2048)]
     role: Literal["test", "precondition", "postcondition"] = "test"
     precondition: Key | None = None
     postcondition: Key | None = None
+    preconditions: list[Key] = Field(default_factory=list)
+    postconditions: list[Key] = Field(default_factory=list)
+    scope: Literal["selected", "all"] = "selected"
     group: Key | None = None
     tags: list[Tag] = Field(default_factory=list, max_length=8)
     steps: list[Step] = Field(min_length=1, max_length=150)
 
+    def resolve_edit(self, previous):
+        data = self.model_dump(exclude_unset=True)
+        if self.role == "test" and previous.role != "test" and self.scope == previous.scope:
+            data.pop("scope", None)
+        for role in ("precondition", "postcondition"):
+            plural = role + "s"
+            old_ids = getattr(previous, plural)
+            old_first = getattr(previous, role)
+            if plural in data:
+                # Older clients echo the array and edit only its singular alias.
+                if role in data and data[plural] == old_ids and data[role] != old_first:
+                    del data[plural]
+                else:
+                    data.pop(role, None)
+            elif role in data and data[role] == old_first:
+                data[plural] = old_ids
+        return Scenario.model_validate(data)
+
+
+class Scenario(ScenarioFields):
     @model_validator(mode="after")
     def validate_origin(self):
+        for role in ("precondition", "postcondition"):
+            ids = getattr(self, role + "s")
+            legacy = getattr(self, role)
+            ids = list(dict.fromkeys(ids or ([legacy] if legacy else [])))
+            if ids != getattr(self, role + "s"):
+                setattr(self, role + "s", ids)
+            if (ids[0] if ids else None) != legacy:
+                setattr(self, role, ids[0] if ids else None)
+        if self.role == "test" and self.scope == "all":
+            raise ValueError("Область действия указывается только у условий.")
+        if self.role != "test":
+            self.group = None
         self.tags = list(dict.fromkeys(t.strip() for t in self.tags if t.strip()))
         expected = origin(self.url)
         if any(s.action == "goto" and origin(s.value) != expected for s in self.steps):
@@ -137,8 +181,16 @@ class Scenario(Strict):
 
 
 class RunRequest(Strict):
-    tests: list[Key] = Field(min_length=1, max_length=20)
+    tests: list[Key] | None = Field(default=None, min_length=1, max_length=20)
+    folder: Key | None = None
     headed: bool | None = None
+
+    @model_validator(mode="after")
+    def check_selection(self):
+        if ("folder" in self.model_fields_set and "tests" in self.model_fields_set
+                or "folder" not in self.model_fields_set and self.tests is None):
+            raise ValueError("Выберите тесты или папку для запуска.")
+        return self
 
 
 class WaitSettings(Strict):
@@ -169,6 +221,14 @@ class BrowserSettings(WaitSettings):
 class RecordingRequest(Strict):
     url: Annotated[str, Field(min_length=8, max_length=2048)]
     precondition: Key | None = None
+    preconditions: list[Key] = Field(default_factory=list)
+    with_conditions: bool = False
+    group: Key | None = None
+
+
+class ConditionAssignment(Strict):
+    tests: list[Key] = Field(min_length=1)
+    assigned: bool = True
 
 
 class AllureTemplate(StrEnum):

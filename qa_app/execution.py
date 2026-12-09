@@ -238,6 +238,21 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
+def run_fixture(page, condition, records, *, before, initialize, project_dir, waits):
+    label = "Предусловие" if before else "Постусловие"
+    fixture = {"name": f"{label}: {condition.name}", "stage": "finished", "start": now(), "steps": []}
+    records.append(fixture)
+    try:
+        failure = sequence(page, condition, fixture["steps"], initialize=initialize,
+                           project_dir=project_dir, waits=waits, precondition=before)
+    except (BrowserError, AssertionError, RuntimeError) as exc:
+        failure = (None, step_error(exc, None))
+    fixture.update(stop=now(), status="failed" if failure else "passed")
+    if failure:
+        fixture["statusDetails"] = {"message": failure[1]}
+    return failure
+
+
 def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, video_on_failure=False,
             project_dir=None, waits=None):
     waits = waits or WaitSettings()
@@ -251,6 +266,9 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
             for item in selection:
                 key, case, before, *tail = item
                 after = tail[0] if tail else None
+                # Direct callers can still pass a single scenario per phase.
+                before = before if isinstance(before, (tuple, list)) else ([before] if before else [])
+                after = after if isinstance(after, (tuple, list)) else ([after] if after else [])
                 before_rows, after_rows, steps, attachments = [], [], [], []
                 uid = uuid4().hex
                 result = {"uuid": uid, "historyId": key, "testCaseId": key,
@@ -264,14 +282,12 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 screenshots = []
                 failed_phase = "test"
                 try:
-                    if before:
+                    for index, condition in enumerate(before):
                         failed_phase = "precondition"
-                        fixture = {"name": f"Предусловие: {before.name}", "stage": "finished",
-                                   "start": now(), "steps": []}
-                        before_rows.append(fixture)
-                        failure = sequence(page, before, fixture["steps"], initialize=True,
-                                           project_dir=project_dir, waits=waits, precondition=True)
-                        fixture.update(stop=now(), status="failed" if failure else "passed")
+                        failure = run_fixture(page, condition, before_rows, before=True, initialize=index == 0,
+                                              project_dir=project_dir, waits=waits)
+                        if failure:
+                            break
                     if not failure:
                         failed_phase = "test"
                         failure = sequence(page, case, steps, initialize=not before or page.url == "about:blank",
@@ -285,7 +301,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                         filename = uuid4().hex + "-attachment.png"
                         try:
                             page.screenshot(path=str(results / filename), timeout=2000)
-                            target = rows[-1].setdefault("attachments", []) if rows and rows[-1]["status"]=="failed" else attachments
+                            target = rows[-1].setdefault("attachments", []) if rows and rows[-1].get("status")=="failed" else attachments
                             target.append({"name":"Скриншот падения","type":"image/png","source":filename})
                             screenshots.append(filename)
                         except BrowserError:
@@ -293,15 +309,11 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                     try:
                         if failure:
                             failure_screenshot(before_rows[-1]["steps"] if failed_phase=="precondition" else steps)
-                        if after:
-                            fixture = {"name":f"Постусловие: {after.name}", "stage":"finished",
-                                       "start":now(), "steps":[]}
-                            after_rows.append(fixture)
-                            failed_after = sequence(page, after, fixture["steps"], initialize=page.url == "about:blank",
-                                                    project_dir=project_dir, waits=waits)
-                            fixture.update(stop=now(), status="failed" if failed_after else "passed")
+                        for condition in after:
+                            failed_after = run_fixture(page, condition, after_rows, before=False,
+                                                       initialize=page.url == "about:blank", project_dir=project_dir, waits=waits)
                             if failed_after:
-                                failure_screenshot(fixture["steps"])
+                                failure_screenshot(after_rows[-1]["steps"])
                                 if not failure:
                                     failure = failed_after
                     finally:

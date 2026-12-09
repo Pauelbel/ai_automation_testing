@@ -12,6 +12,10 @@ let recordingState="idle", recordingWorkflow=null, stopping=false, editorBusy=fa
 const editor=q('editor');
 editor.dataset.mode='case';
 let project=null, projects=[], lastProjectTab='tests';
+let folders=[], folderView='all', casePage=1, caseTotal=0, caseRead=0;
+let caseCounts={}, folderMenuOpen=window.innerWidth>660;
+const openFolders=new Set();
+const pageSize=50;
 const settingsTabs=new Set(['browsers','ollama','prompts']);
 const projectSettingsKey="qa-active-project";
 const manuals=setupManual();
@@ -19,7 +23,7 @@ const currentProject = () => projects.find(item=>item.id===project);
 const artifact = path => path+"?project="+encodeURIComponent(project);
 let standUrl='', recorderStarting=false, liveSteps=[], liveSignature='';
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
-let recordBefore=null;
+let recordBefore=[], recordWithConditions=false, recordGroup=null;
 const liveEdits=new Map(), liveDeleted=new Map();
 
 function setupSidebarResize(){
@@ -165,6 +169,120 @@ function selectField(values, value, change){
   x.value=value; x.addEventListener('change',()=>change(x.value)); return x;
 }
 const binPath='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7';
+const specialFolders={all:'Все сценарии',unfiled:'Без папки',conditions:'Условия проекта'};
+function folderLabel(id){
+  return specialFolders[id]||folders.find(folder=>folder.id===id)?.name||'Без папки';
+}
+function namedFolder(){
+  return Object.hasOwn(specialFolders,folderView)?null:folderView;
+}
+async function selectFolder(id){
+  folderView=id;casePage=1;caseTotal=0;selected.clear();
+  cases=cases.filter(item=>item.role!=='test');
+  location.hash='tests';paintProjects();paintCases();
+  await loadCases();
+}
+function newFolder(parent){
+  openAction({heading:parent?'Новая подпапка':'Новая папка',
+    description:parent?'В папке «'+folderLabel(parent)+'».':'В проекте «'+currentProject().name+'».',label:'Название папки',
+    run:async name=>{
+      const item=await api('/api/folders','POST',{name,parent_id:parent});
+      if(parent)openFolders.add(parent);
+      await loadFolders();await selectFolder(item.id);
+    }});
+}
+async function moveToFolder(ids,folder){
+  await api('/api/cases/move','POST',{tests:ids,folder});
+  ids.forEach(id=>selected.delete(id));
+  await loadCases();notice('Перемещено тестов: '+ids.length+'. Папка: '+folderLabel(folder||'unfiled')+'.');
+}
+function folderButton(id){
+  const b=button(folderLabel(id),async()=>{
+    await selectFolder(id);
+    if(folderView===id)q('project-list').querySelector('[data-folder="'+id+'"]')?.focus({preventScroll:true});
+  },'folder-link');
+  b.dataset.folder=id;
+  b.setAttribute('aria-pressed',String(folderView===id));
+  if(id==='all'||id==='conditions')return b;
+  b.addEventListener('dragover',event=>{
+    if(draggedCase?.role!=='test')return;
+    event.preventDefault();event.dataTransfer.dropEffect='move';b.classList.add('drop-target');
+  });
+  b.addEventListener('dragleave',()=>b.classList.remove('drop-target'));
+  b.addEventListener('drop',event=>{
+    if(draggedCase?.role!=='test')return;
+    event.preventDefault();const entry=draggedCase;endDrag();
+    work(()=>moveToFolder([entry.id],id==='unfiled'?null:id))();
+  });
+  return b;
+}
+function folderMenu(){
+  const details=el('details',null,'folder-menu');
+  details.open=folderMenuOpen;
+  details.addEventListener('toggle',()=>{if(details.isConnected)folderMenuOpen=details.open;});
+  details.append(el('summary','Папки и условия'));
+  const children=new Map();
+  for(const folder of folders){
+    if(!children.has(folder.parent_id))children.set(folder.parent_id,[]);
+    children.get(folder.parent_id).push(folder);
+  }
+  function branch(parent){
+    const list=el('ul');
+    for(const item of children.get(parent)||[]){
+      const li=el('li'), row=el('div',null,'folder-row');
+      if(children.has(item.id)){
+        const toggle=button(openFolders.has(item.id)?'▾':'▸',()=>{
+          openFolders.has(item.id)?openFolders.delete(item.id):openFolders.add(item.id);paintProjects();
+          q('project-list').querySelector('[data-toggle-folder="'+item.id+'"]')?.focus();
+        },'folder-toggle');
+        toggle.dataset.toggleFolder=item.id;toggle.setAttribute('aria-label','Подпапки «'+item.name+'»');
+        toggle.setAttribute('aria-expanded',String(openFolders.has(item.id)));row.append(toggle);
+      }
+      row.append(folderButton(item.id));li.append(row);
+      if(openFolders.has(item.id))li.append(branch(item.id));
+      list.append(li);
+    }
+    return list;
+  }
+  details.append(folderButton('all'),folderButton('unfiled'),branch(null),folderButton('conditions'),
+    button('Создать папку',()=>newFolder(null),'folder-create'));
+  if(namedFolder())details.append(button('Создать подпапку',()=>newFolder(namedFolder()),'folder-create'));
+  return details;
+}
+async function loadFolders(){
+  folders=await api('/api/folders');paintProjects();
+}
+q('delete-folder').addEventListener('click',()=>{
+  const id=namedFolder();
+  if(!id)return;
+  openAction({heading:'Удалить папку «'+folderLabel(id)+'»?',danger:true,
+    description:'Её тесты останутся в разделе «Без папки», а подпапки поднимутся на один уровень.',
+    run:async()=>{await api('/api/folders/'+id,'DELETE');await loadFolders();await selectFolder('unfiled');}});
+});
+function pageControls(root,page,total,go){
+  const pages=Math.max(1,Math.ceil(total/pageSize));root.replaceChildren();root.hidden=pages<=1;
+  if(root.hidden)return;
+  async function changePage(delta){
+    await go(page+delta);
+    const again=root.querySelector(delta>0?'.page-next':'.page-back');
+    (again&&!again.disabled?again:root.querySelector('.page-back:enabled,.page-next:enabled'))?.focus({preventScroll:true});
+  }
+  const back=button('Назад',()=>changePage(-1)), next=button('Далее',()=>changePage(1));
+  back.classList.add('page-back');next.classList.add('page-next');
+  back.disabled=page<=1;next.disabled=page>=pages;
+  const form=el('form',null,'row page-jump'), number=el('input'), jump=el('button','Перейти','subtle');
+  number.type='number';number.min='1';number.max=String(pages);number.value=String(page);number.required=true;
+  const pageLabel=label('Страница',number);pageLabel.className='inline';
+  form.append(pageLabel,el('span','из '+pages),jump);
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(number.valueAsNumber===page)return;
+    try{await go(number.valueAsNumber);root.querySelector('input')?.focus({preventScroll:true});}
+    catch(error){if(error.name!=='AbortError')notice(error.message,true);}
+  });
+  const range=el('span',((page-1)*pageSize+1)+'–'+Math.min(page*pageSize,total)+' из '+total+' тестов');
+  range.setAttribute('aria-live','polite');root.append(back,next,form,range);
+}
 function paintProjects(){
   const list=q('project-list');list.replaceChildren();
   for(const item of projects){
@@ -177,11 +295,14 @@ function paintProjects(){
     remove.setAttribute('aria-haspopup','dialog');
     const row=el('div',null,'project-row');
     row.append(b,remove);list.append(row);
+    if(project===item.id)list.append(folderMenu());
   }
 }
 async function activateProject(id){
   cancelDiscovery();q('ai-connection').reset();q('ai-provider').disabled=true;
   project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
+  folders=[];folderView='all';casePage=1;caseTotal=0;caseCounts={};caseRead++;openFolders.clear();
+  q('folder-operation').close();moveDialog.close();
   manuals.reset();
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
@@ -195,7 +316,7 @@ async function activateProject(id){
   if(id)localStorage.setItem(projectSettingsKey,id);else localStorage.removeItem(projectSettingsKey);
   paintTabs();
   if(id){
-    await Promise.all([loadCases(),loadProjectConfig(),recording()]);
+    await Promise.all([loadCases(),loadFolders(),loadProjectConfig(),recording()]);
     if(project===id){q('open-recorder').disabled=false;updateRecorderEntry();}
   }
 }
@@ -234,7 +355,6 @@ function paintTabs(){
   back.hidden=!item||!settings;
   back.href='#'+lastProjectTab;
   q('project-top').hidden=!item||settings;
-  q('tests-heading').hidden=target!=='tests';
   document.querySelectorAll('[data-settings]').forEach(x=>settings?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
   q('empty-workspace').hidden=Boolean(item);
   document.querySelectorAll('.view').forEach(x=>x.hidden=!item||x.id!==target);
@@ -249,6 +369,13 @@ function paintTabs(){
   if(target==='browsers') work(loadBrowserSettings)();
 }
 window.addEventListener('hashchange',paintTabs);
+q('project-top').addEventListener('click',event=>{
+  const current=event.target.closest('[data-tab][aria-current="page"]');
+  if(!current||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
+  // Following the current fragment again scrolls past the navigation to its section.
+  event.preventDefault();
+  if(location.hash!==current.hash)history.replaceState(history.state,'',current.href);
+});
 document.querySelector('.skip').addEventListener('click',event=>{
   event.preventDefault();
   q('workspace').focus();
@@ -268,8 +395,11 @@ function boxCheck(labelText){
 function selections(){
   q('bulk-actions').hidden=!selected.size;
   q('selected-count').textContent='Выбрано: '+selected.size;
-  q('start-run').disabled=launching||!selected.size;
+  q('run-selection-limit').hidden=selected.size<=20;
+  q('start-run').disabled=launching||!selected.size||selected.size>20;
   q('clear-selection').disabled=launching;
+  q('assign-selected').disabled=!cases.some(x=>x.role!=='test');
+  q('run-folder').disabled=launching||!caseTotal;
   const all=q('select-visible');
   if(all){
     const choices=[...q('cases').querySelectorAll('tbody input[type=checkbox]')];
@@ -277,18 +407,110 @@ function selections(){
     all.indeterminate=!all.checked&&choices.some(x=>x.checked);
   }
 }
+function assignedIds(entry,role){
+  return entry?.[role+'s']??(entry?.[role]?[entry[role]]:[]);
+}
+function effectiveConditions(entry,role){
+  const pool=cases.filter(item=>item.role===role);
+  const inherited=pool.filter(item=>item.scope==='all');
+  const assigned=assignedIds(entry,role).map(id=>pool.find(item=>item.id===id)).filter(item=>item&&item.scope!=='all');
+  return {inherited,assigned};
+}
+function conditionSummary(entry){
+  const root=q('case-condition-summary');root.replaceChildren();root.hidden=entry?.role!=='test';
+  if(root.hidden)return;
+  root.append(el('h3','Условия теста'));
+  for(const [role,title] of [['precondition','Предусловия'],['postcondition','Постусловия']]){
+    const {inherited}=effectiveConditions(entry,role);
+    const assigned=assignedIds(entry,role).map(id=>cases.find(item=>item.id===id)).filter(Boolean);
+    const group=el('div');group.append(el('strong',title));
+    group.append(el('p','От проекта: '+(inherited.map(x=>x.name).join(', ')||'нет')),
+      el('p','Назначены тесту: '+(assigned.map(x=>x.name+(x.scope==='all'?' (также от проекта)':'')).join(', ')||'нет')));
+    root.append(group);
+  }
+}
+let folderOperation=null;
+function assignmentOptions(){
+  const input=q('assign-condition'),remove=q('assign-mode').value==='remove',previous=input.value;
+  input.replaceChildren();
+  for(const [role,title] of [['precondition','Предусловия'],['postcondition','Постусловия']]){
+    const group=el('optgroup');group.label=title;
+    for(const item of cases.filter(x=>x.role===role&&(remove||x.scope!=='all'))){
+      group.append(option(item.id,item.name+(item.scope==='all'?' · от проекта':'')));
+    }
+    if(group.children.length)input.append(group);
+  }
+  if([...input.options].some(x=>x.value===previous))input.value=previous;
+  q('operation-submit').disabled=!input.options.length;
+}
+q('assign-mode').addEventListener('change',assignmentOptions);
+function openOperation(kind,ids){
+  if(!ids.length)return;
+  folderOperation={kind,ids};
+  const move=kind==='move';
+  q('operation-heading').textContent=move?'Переместить в папку':'Условия выбранных тестов';
+  q('operation-target').textContent='Выбрано тестов: '+ids.length;
+  q('folder-destination-label').hidden=!move;q('assignment-fields').hidden=move;
+  if(move){
+    const byId=new Map(folders.map(x=>[x.id,x]));
+    const paths=folders.map(x=>{
+      const names=[x.name];let parent=byId.get(x.parent_id);
+      while(parent){names.unshift(parent.name);parent=byId.get(parent.parent_id);}
+      return option(x.id,names.join(' / '));
+    });
+    q('folder-destination').replaceChildren(option('','Без папки'),...paths);
+  }else{
+    q('assign-mode').value=cases.some(x=>x.role!=='test'&&x.scope!=='all')?'add':'remove';
+    assignmentOptions();
+  }
+  q('operation-error').hidden=true;q('operation-submit').disabled=!move&&!q('assign-condition').options.length;
+  q('folder-operation').showModal();
+}
+q('move-selected').addEventListener('click',()=>openOperation('move',[...selected]));
+q('assign-selected').addEventListener('click',()=>openOperation('assign',[...selected]));
+q('operation-cancel').addEventListener('click',()=>q('folder-operation').close());
+q('operation-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const {kind,ids}=folderOperation;
+  const submit=q('operation-submit');submit.disabled=true;
+  try{
+    if(kind==='move')await moveToFolder(ids,q('folder-destination').value||null);
+    else{
+      await api('/api/conditions/'+q('assign-condition').value+'/assign','POST',{tests:ids,assigned:q('assign-mode').value==='add'});
+      await loadCases();notice('Назначения условий обновлены.');
+    }
+    q('folder-operation').close();
+  }catch(error){q('operation-error').textContent=error.message;q('operation-error').hidden=false;}
+  finally{submit.disabled=false;}
+});
+function conditionScope(entry){
+  const input=selectField({selected:'Для выбранных тестов',all:'Для всех тестов проекта'},entry.scope||'selected',
+    ()=>work(async()=>{
+      input.disabled=true;
+      try{const {id,...data}=entry;await api('/api/cases/'+id,'PUT',{...data,scope:input.value});await loadCases();}
+      finally{input.disabled=false;input.value=entry.scope||'selected';}
+    })());
+  input.className='case-condition';input.setAttribute('aria-label','Область действия для '+entry.name);return input;
+}
 function conditionField(entry,role,title){
   const select=el('select',null,'case-condition');
   select.setAttribute('aria-label',title+' для '+entry.name);
-  select.append(option('','Не выбрано'),...cases.filter(x=>x.role===role).map(x=>option(x.id,x.name)));
-  select.value=entry[role]||'';
-  select.disabled=select.options.length===1;
+  const {inherited,assigned}=effectiveConditions(entry,role);
+  const choices=cases.filter(x=>x.role===role&&x.scope!=='all');
+  if(assigned.length>1)select.append(option('multiple','Назначено: '+assigned.length));
+  else select.append(option('','Не выбрано'),...choices.map(x=>option(x.id,x.name)));
+  if(choices.length||inherited.length)select.append(option('manage','Назначить или снять…'));
+  select.value=assigned.length>1?'multiple':assigned[0]?.id||'';
+  select.disabled=!choices.length&&!inherited.length;
   select.addEventListener('change',work(async()=>{
+    if(select.value==='manage'){openOperation('assign',[entry.id]);select.value=assigned.length>1?'multiple':assigned[0]?.id||'';return;}
     const {id,...data}=entry, row=select.closest('tr');
     row.inert=true;
     try {
-      const updated=await api('/api/cases/'+id,'PUT',{...data,[role]:select.value||null});
-      Object.assign(entry,updated);
+      const ids=assignedIds(entry,role).filter(id=>inherited.some(x=>x.id===id));
+      if(select.value)ids.push(select.value);
+      const updated=await api('/api/cases/'+id,'PUT',{...data,[role]:ids[0]||null,[role+'s']:ids});
+      Object.assign(entry,updated);paintCases();
       notice(title+(updated[role]?' сохранено.':' снято.'));
     }catch(error){
       select.value=data[role]||'';throw error;
@@ -297,7 +519,8 @@ function conditionField(entry,role,title){
       if(select.isConnected)select.focus({preventScroll:true});
     }
   }));
-  return select;
+  if(!inherited.length)return select;
+  const wrap=el('div');wrap.append(select,el('small','От проекта: '+inherited.map(c=>c.name).join(', ')));return wrap;
 }
 const emptyTests='Тестов пока нет. Нажми «Записать тест».';
 const caseTables=[
@@ -310,7 +533,9 @@ let draggedCase=null;
 async function moveCase(entry,role,heading){
   if(!cases.includes(entry)||entry.role===role)return;
   const {id,...data}=entry;
-  await api('/api/cases/'+id,'PUT',{...data,role,precondition:null,postcondition:null});
+  await api('/api/cases/'+id,'PUT',{...data,role,precondition:null,postcondition:null,preconditions:[],postconditions:[],
+    scope:'selected',group:role==='test'?namedFolder():null});
+  selected.delete(id);
   await loadCases();
   notice('Сценарий перенесён в таблицу «'+heading+'».');
 }
@@ -327,12 +552,13 @@ function chooseTable(entry,target){
       return moveCase(entry,role,heading);
     }));
   }
+  if(!target&&entry.role==='test')destinations.append(button('В папку…',()=>{moveDialog.close();openOperation('move',[entry.id]);}));
   moveDialog.showModal();
 }
 q('move-cancel').addEventListener('click',()=>moveDialog.close());
 function endDrag(){
   draggedCase=null;
-  document.querySelectorAll('.case-grid.drop-target').forEach(grid=>grid.classList.remove('drop-target'));
+  document.querySelectorAll('.drop-target').forEach(grid=>grid.classList.remove('drop-target'));
 }
 function enableDrop(wrap,role,heading){
   wrap.addEventListener('dragover',event=>{
@@ -355,14 +581,20 @@ function enableDrop(wrap,role,heading){
 }
 function paintCases(){
   endDrag();
-  q('case-count').textContent=cases.length;
+  const total=Object.values(caseCounts).reduce((sum,count)=>sum+count,0);
+  q('case-count').textContent=total;
+  q('condition-tables').hidden=!['all','conditions'].includes(folderView);
+  q('folder-tests').hidden=folderView==='conditions';
+  q('folder-heading').textContent=folderView==='all'?'Тесты':folderLabel(folderView);
+  q('run-folder').hidden=['all','conditions'].includes(folderView);
+  q('delete-folder').hidden=!namedFolder();
   for(const [rootId,role,heading,empty] of caseTables){
     const visible=cases.filter(x=>x.role===role), runnable=role==='test';
     const ring=q(role+'-count');
-    ring.textContent=visible.length;
-    ring.style.setProperty('--share',(cases.length?100*visible.length/cases.length:0)+'%');
+    const count=caseCounts[role]||0;ring.textContent=count;
+    ring.style.setProperty('--share',(total?100*count/total:0)+'%');
     const root=q(rootId);root.replaceChildren();
-    const columns=['','Название',runnable?'Предусловие':'',runnable?'Постусловие':'','Шаги','Действия'];
+    const columns=['','Название',runnable?'Предусловие':'Область действия',runnable?'Постусловие':'','Шаги','Действия'];
     let all=null;
     if(runnable){
       all=boxCheck('Выбрать все видимые тесты');all.id='select-visible';all.disabled=!visible.length;
@@ -372,7 +604,8 @@ function paintCases(){
     enableDrop(wrap,role,heading);
     if(!visible.length){
       const cell=body.insertRow().insertCell();cell.colSpan=columns.length;
-      const note=el('div',empty,'empty');
+      const message=folderView==='conditions'?'Чтобы добавить условие, в меню перемещения теста выбери «'+heading+'».':empty;
+      const note=el('div',message,'empty');
       if(runnable)note.id='empty-tests';
       cell.append(note);
     }
@@ -412,7 +645,9 @@ function paintCases(){
       if(runnable){
         row.insertCell().append(conditionField(entry,'precondition','Предусловие'));
         row.insertCell().append(conditionField(entry,'postcondition','Постусловие'));
-      }else titleCell.colSpan=3;
+      }else{
+        const scope=row.insertCell();scope.colSpan=2;scope.append(conditionScope(entry));
+      }
       row.insertCell().textContent=entry.steps.length;
       const actions=el('div',null,'row case-row-actions');
       const editButton=button('Править',()=>edit(entry));editButton.setAttribute('aria-label','Править '+entry.name);
@@ -423,13 +658,21 @@ function paintCases(){
     }
     root.append(wrap);
   }
+  pageControls(q('case-pages'),casePage,caseTotal,async page=>{casePage=page;await loadCases();});
   updateRecorderEntry();
   selections();
 }
 async function loadCases(){
-  cases=await api('/api/cases');
-  await manuals.load();
-  selected=new Set([...selected].filter(id=>cases.some(x=>x.id===id&&x.role==='test')));
+  const read=++caseRead;
+  const folder=folderView==='conditions'?'all':folderView;
+  const [result,conditions]=await Promise.all([
+    api('/api/case-page?'+new URLSearchParams({folder,page:casePage,size:folderView==='conditions'?1:pageSize})),
+    api('/api/conditions')
+  ]);
+  if(read!==caseRead)return;
+  casePage=result.page;
+  cases=[...conditions,...(folderView==='conditions'?[]:result.items)];
+  caseCounts=result.counts;caseTotal=result.total;
   paintCases();
 }
 q('clear-selection').addEventListener('click',()=>{selected.clear();paintCases();q('select-visible')?.focus();});
@@ -459,14 +702,21 @@ function availableBefore(){
   return cases.filter(item=>item.role==='precondition');
 }
 q('choose-before').addEventListener('click',()=>{
-  q('before-choice').replaceChildren(...availableBefore().map(item=>new Option(item.name,item.id)));
+  const all=availableBefore(), inherited=all.filter(item=>item.scope==='all');
+  const choice=q('before-choice');
+  choice.replaceChildren(...all.filter(item=>item.scope!=='all').map(item=>option(item.id,item.name)));
+  choice.disabled=!choice.options.length;
+  if(!inherited.length&&choice.options.length)choice.options[0].selected=true;
+  choice.required=!inherited.length;
+  q('before-inherited').hidden=!inherited.length;
+  q('before-inherited').textContent='От проекта: '+inherited.map(item=>item.name).join(', ');
   q('record-before').showModal();
 });
 q('cancel-before').addEventListener('click',()=>q('record-before').close());
 q('record-before-form').addEventListener('submit',work(async()=>{
-  const before=availableBefore().find(item=>item.id===q('before-choice').value);
+  const before=[...q('before-choice').selectedOptions].map(item=>item.value);
   q('record-before').close();
-  if(!before||recordingState!=='idle')return;
+  if(recordingState!=='idle')return;
   await openRecording(before);
 }));
 q('open-recorder').addEventListener('click',work(()=>openRecording()));
@@ -475,15 +725,18 @@ async function openRecording(before=null){
     edit(recordingDraft,{draft:true});
     return;
   }
-  if(recordingState==='idle')recordBefore=before?.id||null;
+  if(recordingState==='idle'){
+    recordBefore=before||[];recordWithConditions=before!==null;recordGroup=namedFolder();
+  }
+  const firstBefore=recordWithConditions&&(availableBefore().find(item=>item.scope==='all')||availableBefore().find(item=>item.id===recordBefore[0]));
   active=null;steps=[];q('step-list').replaceChildren();
   q('case-name').value=recordingName||'Новый UI-тест';
-  q('case-url').value=recordingUrl||before?.url||standUrl||'';
+  q('case-url').value=recordingUrl||firstBefore?.url||standUrl||'';
   q('editor-notice').hidden=true;
   setEditorMode(recordingState==='idle'?'setup':'capture');
   editor.showModal();
   if(recordingState==='idle'){
-    if(standUrl||before)await startRecording();
+    if(standUrl||firstBefore)await startRecording();
     else q('case-url').focus();
   }else if(recordingState==='finished'&&recordingWorkflow==='draft'){
     await reviewRecording();
@@ -497,7 +750,7 @@ async function startRecording(){
   recordingUrl=q('case-url').value.trim();recordingName=q('case-name').value;
   recorderStarting=true;setEditorMode('capture');
   try{
-    await api('/api/recording/start','POST',{url:recordingUrl,precondition:recordBefore});
+    await api('/api/recording/start','POST',{url:recordingUrl,group:recordGroup,preconditions:recordBefore,with_conditions:recordWithConditions});
     await recording();
   }catch(error){
     if(error.name!=='AbortError'&&recordingState==='idle')setEditorMode('setup');
@@ -694,9 +947,11 @@ function edit(current, {draft=false}={}){
   q('case-name').value=current?.name??'';q('case-url').value=current?.url??demoUrl;
   steps=current?structuredClone(current.steps):[newStep()];
   setEditorMode(draft?'draft':'case');
+  conditionSummary(current);
   q('editor-notice').hidden=true;
   paintSteps(-1);
   if(!editor.open)editor.showModal();
+  if(!draft&&current?.id&&current.role==='test')work(()=>manuals.loadShortcut(current.id))();
   editor.querySelector('.editor-body').scrollTop=0;
   q('case-name').focus({preventScroll:true});
 }
@@ -722,8 +977,8 @@ q('edit-case').addEventListener('submit',work(async()=>{
   editorBusy=true;updateEditorControls();
   try {
     const saved=mode==='draft'?recordingDraft:cases.find(x=>x.id===active);
-    const data={name:q('case-name').value.trim(),url:q('case-url').value.trim(),role:saved?.role||'test',
-      precondition:saved?.precondition??null,postcondition:saved?.postcondition??null,tags:saved?.tags||[],group:saved?.group??null,steps};
+    const {id,...original}=saved||{};
+    const data={...original,name:q('case-name').value.trim(),url:q('case-url').value.trim(),steps};
     if(mode==='draft'){
       await api('/api/recording/save','POST',data);
     }else if(mode==='capture'){
@@ -740,7 +995,7 @@ q('edit-case').addEventListener('submit',work(async()=>{
 }));
 function confirmDeleteCase({id,name}){
   openAction({heading:'Удалить сценарий?',description:'«'+name+'». Старые прогоны и ручные тесты сохранятся.',danger:true,
-    run:async()=>{await api('/api/cases/'+id,'DELETE');editor.close();await loadCases();notice('Сценарий удалён.');}
+    run:async()=>{await api('/api/cases/'+id,'DELETE');selected.delete(id);editor.close();await loadCases();notice('Сценарий удалён.');}
   });
 }
 q('delete-case').addEventListener('click',()=>{
@@ -750,7 +1005,7 @@ q('delete-case').addEventListener('click',()=>{
 function resetLive(){
   paintInspector(null);
   liveEdits.clear();liveDeleted.clear();liveSteps=[];liveSignature='';liveStepDialog.close();
-  recordingDraft=null;recordBefore=null;recordingName=recordingUrl='';
+  recordingDraft=null;recordBefore=[];recordWithConditions=false;recordGroup=null;recordingName=recordingUrl='';
   q('live-code').hidden=true;q('live-code-output').textContent='';
   q('live-steps').replaceChildren();
 }
@@ -794,8 +1049,7 @@ function paintRecordingCode(items,url){
     return s;
   });
   try{
-    const precondition=recordingDraft?.precondition||recordBefore;
-    renderPython(output,items.length?scenarioCode({url,steps:previewSteps,precondition},{includeConditions:true}):'');
+    renderPython(output,items.length?scenarioCode({...recordingDraft,url,steps:previewSteps,preconditions:recordingDraft?.preconditions||recordBefore},{includeConditions:true}):'');
   }catch{
     output.textContent='Проверь действие и локатор в редакторе шагов.';
   }
@@ -1188,6 +1442,7 @@ function updateRecorderEntry(){
 }
 function setEditorMode(mode){
   editor.dataset.mode=mode;
+  q('case-condition-summary').hidden=true;
   const recordingTest=mode!=='case';
   q('edit-title').textContent=!recordingTest?'Редактор теста':
     ['draft','loading','unavailable'].includes(mode)?'Черновик теста':'Запись теста';
@@ -1202,7 +1457,7 @@ function updateEditorControls(){
   updateRecorderEntry();
   const mode=editor.dataset.mode, capture=mode==='capture', legacy=recordingWorkflow!=='draft';
   const busy=editorBusy||recorderStarting||stopping||mode==='loading';
-  q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy||Boolean(recordBefore&&!inspector);
+  q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy||(recordWithConditions&&!inspector);
   for(const control of toolButtons)control.disabled=busy||toolBusy;
   q('close-edit').disabled=busy;
   q('delete-case').hidden=mode!=='case'||!active;
@@ -1225,7 +1480,7 @@ function updateEditorControls(){
   else if(mode==='draft')message='Запись завершена. Чтобы начать новую запись, сохрани тест или удали черновик.';
   else if(mode==='unavailable')message='Не удалось открыть черновик.';
   else if(capture){
-    if(recordBefore&&!inspector&&!stopping)message='Выполняется предусловие «'+(cases.find(x=>x.id===recordBefore)?.name||'Вход')+'». Дождись начала записи.';
+    if(recordWithConditions&&!inspector&&!stopping)message='Выполняются предусловия. Дождись начала записи.';
     else if(recorderStarting&&recordingState==='idle')message='Открываю браузер стенда…';
     else if(stopping)message=saveAfterStop?'Завершаю запись и сохраняю тест…':'Останавливаю запись…';
     else if(recordingState==='finished')message='Запись остановлена.';
@@ -1274,7 +1529,8 @@ async function recording(){
     if(!toolBusy&&state.inspector)paintInspector(state.inspector);
     if(Array.isArray(captured)){
       liveSteps=captured.map(describeRecordedClick);
-      recordBefore=state.precondition||null;
+      recordBefore=assignedIds(state,'precondition');
+      recordWithConditions=state.with_conditions??Boolean(recordBefore.length);
       if(!recordingUrl)recordingUrl=state.url||captured.find(step=>step.action==='goto')?.value||'';
       if(editor.open&&editor.dataset.mode==='capture'){
         if(recordingUrl)q('case-url').value=recordingUrl;
@@ -1316,12 +1572,14 @@ function confirmDiscardDraft(){
 }
 q('discard-record').addEventListener('click',confirmDiscardDraft);
 q('discard-project-draft').addEventListener('click',confirmDiscardDraft);
-q('start-run').addEventListener('click',work(async()=>{
-  if(launching||!selected.size)return;
+async function startRun(selection){
+  if(launching)return;
   launching=true;selections();notice('Идёт прогон и сборка отчёта.');
-  try{const run=await api('/api/runs','POST',{tests:[...selected]});expandedRuns.add(run.id);if(location.hash==='#runs')await loadRuns();else location.hash='runs';notice(run.error||'Прогон завершён.',Boolean(run.error));}
+  try{const run=await api('/api/runs','POST',selection);expandedRuns.add(run.id);if(location.hash==='#runs')await loadRuns();else location.hash='runs';notice(run.error||'Прогон завершён.',Boolean(run.error));}
   finally{launching=false;selections();}
-}));
+}
+q('start-run').addEventListener('click',work(()=>startRun({tests:[...selected]})));
+q('run-folder').addEventListener('click',work(()=>startRun({folder:namedFolder()})));
 function screenshotImage(runId,source){
   const img=el('img',null,'capture');img.alt='Скриншот падения';img.loading='lazy';
   img.src=artifact('/api/runs/'+runId+'/screenshot/'+source);
@@ -1738,10 +1996,14 @@ function pyStep(s){
   return selector+'.'+s.action+'('+arg+')';
 }
 function scenarioCode(entry,{includeConditions=false}={}){
-  const before=includeConditions?cases.find(x=>x.id===entry.precondition):null;
-  const after=includeConditions?cases.find(x=>x.id===entry.postcondition):null;
+  const before=[],after=[];
+  if(includeConditions&&(!entry.role||entry.role==='test')){
+    const pre=effectiveConditions(entry,'precondition'),post=effectiveConditions(entry,'postcondition');
+    before.push(...pre.inherited,...pre.assigned);
+    after.push(...post.assigned,...post.inherited);
+  }
   const lines=['import os','from playwright.sync_api import expect','','','def test_recorded_scenario(page):'];
-  if([before,entry,after].some(item=>item?.steps.some(s=>s.password_token||s.has_password)))lines.unshift('from getpass import getpass');
+  if([...before,entry,...after].some(item=>item.steps.some(s=>s.password_token||s.has_password)))lines.unshift('from getpass import getpass');
   const emit=(scenario,indent,initialize)=>{
     if(initialize&&scenario.steps[0]?.action!=='goto')lines.push(indent+'page.goto('+pyString(scenario.url)+', wait_until="domcontentloaded")');
     scenario.steps.forEach(step=>{
@@ -1753,11 +2015,21 @@ function scenarioCode(entry,{includeConditions=false}={}){
       lines.push(indent+pyStep(step));
     });
   };
-  if(after)lines.push('    try:');
-  const indent=after?'        ':'    ';
-  if(before){lines.push(indent+'# Предусловие');emit(before,indent,true);lines.push('');}
-  emit(entry,indent,!before);
-  if(after){lines.push('    finally:','        # Постусловие');emit(after,'        ',false);}
+  if(after.length)lines.push('    try:');
+  const indent=after.length?'        ':'    ';
+  before.forEach((item,i)=>{lines.push(indent+'# Предусловие');emit(item,indent,i===0);lines.push('');});
+  emit(entry,indent,!before.length);
+  if(after.length){
+    lines.push('    finally:');
+    if(after.length>1)lines.push('        cleanup_errors = []');
+    for(const item of after){
+      lines.push('        # Постусловие');
+      if(after.length>1)lines.push('        try:');
+      emit(item,after.length>1?'            ':'        ',false);
+      if(after.length>1)lines.push('        except Exception as error:','            cleanup_errors.append(error)');
+    }
+    if(after.length>1)lines.push('        if cleanup_errors:','            raise cleanup_errors[0]');
+  }
   return lines.join('\n')+'\n';
 }
 const codeSource=q('code-source'), colors=q('code-colors');
@@ -1837,7 +2109,7 @@ q('edit-live-code').addEventListener('click',work(async()=>{
     await recording();
     if(recordingState!=='recording'||!editor.open)return;
     const items=retainedLive(liveSteps.map((s,i)=>({...s,ref:i+1})));
-    codeSession={entry:{url:recordingUrl,steps:items,precondition:recordBefore},mode:'live',resume};
+    codeSession={entry:{url:recordingUrl,steps:items,preconditions:recordBefore},mode:'live',resume};
     editPython();
   }finally{toolBusy=false;updateEditorControls();}
 }));
@@ -1866,8 +2138,8 @@ q('apply-code').addEventListener('click',async()=>{
       live:mode==='live',originals:mode==='live'?[]:entry.steps});
     if(mode==='saved'){
       const {id,...data}=entry;
-      const latest=(await api('/api/cases')).find(item=>item.id===id);
-      if(JSON.stringify(latest)!==JSON.stringify(entry))throw Error('Тест изменился. Скопируй правки и открой тест заново.');
+      const {id:latestId,...latest}=await api('/api/cases/'+id);
+      if(latestId!==id||JSON.stringify(latest)!==JSON.stringify(data))throw Error('Тест изменился. Скопируй правки и открой тест заново.');
       const saved=await api('/api/cases/'+id,'PUT',{...data,steps:result.steps});
       await loadCases();
       showCode(saved);

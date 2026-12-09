@@ -7,17 +7,19 @@ from threading import Lock
 from time import monotonic
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from playwright.sync_api import Error as BrowserError
+from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from . import manual, ollama
 from .passwords import PasswordError
 from .recording import parse_recording
-from .schema import CodeEdit
+from .schema import CodeEdit, ConditionAssignment, ScenarioFields
+from .schema import FolderCreate, FolderMove
 from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models, probe_model
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, LocatorLookup, ProjectConfig, PromptEdit, WaitSettings
@@ -110,14 +112,20 @@ def create_app(data_dir=None, channel=None):
             run_lock.release()
         return {"deleted": True}
 
+    @app.get("/api/folders")
     @app.get("/api/groups")
     def groups(store=Depends(get_store)):
         return store.groups()
 
+    @app.post("/api/folders", status_code=201)
     @app.post("/api/groups", status_code=201)
-    def create_group(payload: NamedItem, store=Depends(get_store)):
-        return store.save_group(payload.name)
+    def create_group(payload: FolderCreate, store=Depends(get_store)):
+        try:
+            return store.save_group(payload.name, payload.parent_id)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
+    @app.delete("/api/folders/{key}")
     @app.delete("/api/groups/{key}")
     def delete_group(key: Key, store=Depends(get_store)):
         try:
@@ -168,6 +176,33 @@ def create_app(data_dir=None, channel=None):
     def list_cases(store=Depends(get_store)):
         return store.all("cases")
 
+    @app.get("/api/case-page")
+    def case_page(folder: str = Query(default="unfiled", pattern=r"^(unfiled|all|[a-f0-9]{32})$"),
+                  page: int = Query(default=1, ge=1), size: int = Query(default=50, ge=1, le=100),
+                  store=Depends(get_store)):
+        try:
+            return store.case_page(folder, page, size)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from None
+
+    @app.get("/api/conditions")
+    def list_conditions(store=Depends(get_store)):
+        return store.conditions()
+
+    @app.get("/api/cases/{key}")
+    def get_case(key: Key, store=Depends(get_store)):
+        case = store.case(key)
+        if case is None:
+            raise HTTPException(404, "Сценарий не найден.")
+        return {"id": key, **case.model_dump()}
+
+    @app.post("/api/cases/move")
+    def move_cases(payload: FolderMove, store=Depends(get_store)):
+        try:
+            return {"moved": store.move_tests(payload.tests, payload.folder)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
     @app.post("/api/cases", status_code=201)
     def create_case(payload:Scenario, store=Depends(get_store)):
         try:
@@ -175,12 +210,22 @@ def create_app(data_dir=None, channel=None):
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
-    @app.put("/api/cases/{key}")
-    def edit_case(key:Key, payload:Scenario, store=Depends(get_store)):
+    @app.post("/api/conditions/{key}/assign")
+    def assign_condition(key: Key, payload: ConditionAssignment, store=Depends(get_store)):
         try:
-            return {"id":store.save_case(payload, key), **payload.model_dump()}
+            store.assign_condition(key, payload.tests, payload.assigned)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"updated": len(set(payload.tests))}
+
+    @app.put("/api/cases/{key}")
+    def edit_case(key:Key, payload:ScenarioFields, store=Depends(get_store)):
+        try:
+            return {"id":key, **store.edit_case(key, payload).model_dump()}
         except KeyError:
             raise HTTPException(404, "Тест не найден.") from None
+        except ValidationError as exc:
+            raise RequestValidationError(exc.errors()) from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -290,13 +335,12 @@ def create_app(data_dir=None, channel=None):
     @app.post("/api/recording/start")
     def begin_recording(payload:RecordingRequest, recorder=Depends(get_recorder), store=Depends(get_store)):
         try:
-            url = payload.url
-            if payload.precondition:
-                before = store.case(payload.precondition)
-                if not before or before.role != "precondition":
-                    raise ValueError("Предусловие не найдено в проекте.")
-                url = before.url
-            recorder.start(url, store.browser_settings(channel).browser, precondition=payload.precondition)
+            if payload.group and not store.folder_exists(payload.group):
+                raise ValueError("Папка не найдена в этом проекте.")
+            assigned = list(dict.fromkeys(payload.preconditions or ([payload.precondition] if payload.precondition else [])))
+            setup, entry_url = store.recording_setup(assigned) if assigned or payload.with_conditions else ([], None)
+            recorder.start(entry_url or payload.url, store.browser_settings(channel).browser,
+                           preconditions=assigned, setup=setup, group=payload.group)
             return {"status":"recording"}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -329,8 +373,7 @@ def create_app(data_dir=None, channel=None):
         try:
             case, _ = recorder.draft()
             case.name = payload.name
-            key = store.save_case(case)
-            recorder.cancel()
+            key = recorder.save(case, store)
             return {"id":key, **case.model_dump()}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -364,27 +407,23 @@ def create_app(data_dir=None, channel=None):
 
     @app.post("/api/runs", status_code=201)
     def start_run(payload:RunRequest, project=Depends(project_key), store=Depends(get_store)):
-        selection = []
-        for key in dict.fromkeys(payload.tests):
-            case = store.case(key)
-            if case is None or case.role != "test":
-                raise HTTPException(422, "Выберите тесты, а не предусловия.")
-            before = store.case(case.precondition) if case.precondition else None
-            after = store.case(case.postcondition) if case.postcondition else None
-            selection.append((key, case, before, after))
-        if sum(len(scenario.steps) for _, case, before, after in selection for scenario in (case, before, after) if scenario) > 160:
-            raise HTTPException(422, "Не больше 160 шагов в одном запуске. Разбейте прогон на части.")
-        template = report_template(store)
         if not run_lock.acquire(blocking=False):
             raise HTTPException(409, "Дождитесь окончания текущего прогона.")
-        key = uuid4().hex
-        run_dir = workspace.folder(project) / "runs" / key
-        prefs = store.browser_settings(channel)
-        headed = not prefs.headless if payload.headed is None else payload.headed
-        result = {"date":datetime.now(timezone.utc).isoformat(), "tests":[],
-                  "browser":BROWSERS[prefs.browser], "headless":not headed,
-                  "allure_template":template, "report":False, "error":None, "report_error":None}
         try:
+            try:
+                selection = store.run_selection(payload)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            if payload.tests and sum(len(s.steps) for _, case, before, after in selection for s in (case, *before, *after)) > 160:
+                raise HTTPException(422, "Не больше 160 шагов в одном запуске. Разбейте прогон на части.")
+            template = report_template(store)
+            key = uuid4().hex
+            run_dir = workspace.folder(project) / "runs" / key
+            prefs = store.browser_settings(channel)
+            headed = not prefs.headless if payload.headed is None else payload.headed
+            result = {"date":datetime.now(timezone.utc).isoformat(), "tests":[],
+                      "browser":BROWSERS[prefs.browser], "headless":not headed,
+                      "allure_template":template, "report":False, "error":None, "report_error":None}
             started = monotonic()
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, headed,
@@ -472,6 +511,10 @@ def create_app(data_dir=None, channel=None):
     @app.get("/api/manual")
     def list_manual(store=Depends(get_store)):
         return store.manuals()
+
+    @app.get("/api/manual/by-source/{source}")
+    def manual_for_source(source: Key, store=Depends(get_store)):
+        return store.manual_for_source(source)
 
     @app.post("/api/manual/generate/{source}")
     def generate_manual(source:Key, store=Depends(get_store)):

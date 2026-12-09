@@ -84,9 +84,9 @@ def test_full_browser_workflow(server):
                 expect(page.locator("#bulk-actions")).to_be_hidden()
                 recorder = page.locator("#project-top").get_by_role("button", name="Записать тест")
                 expect(page.locator("#project-top").get_by_role("button", name="Удалить проект")).to_have_count(0)
-                header = page.locator("#project-top .tests-heading")
+                header = page.locator("#tests-heading")
                 expect(header.get_by_role("heading",name="Автотесты")).to_be_visible()
-                assert header.bounding_box()["y"] < page.locator(".project-tabs").first.bounding_box()["y"]
+                assert header.bounding_box()["y"] > page.locator(".project-tabs").first.bounding_box()["y"]
                 expect(header.locator("#case-count")).to_have_text("3")
                 expect(header.locator(".case-ring")).to_have_text(["2","1","0"])
                 recorder.click()
@@ -163,6 +163,56 @@ def test_full_browser_workflow(server):
             assert len(files) == count
             histories = {json.loads(f.read_text(encoding="utf-8"))["historyId"] for f in files}
             assert len(histories) == count
+
+
+def test_project_fixtures_and_selected_fixtures_share_state_during_recording_and_failure_cleanup(server):
+    base, folder = server
+    url = base + "/demo"
+    click = {"title":"Включить", "action":"click", "locator":{"by":"role","value":"button","name":"Включить проверку"}}
+    enabled = {"title":"Проверить состояние", "action":"has_text", "locator":{"by":"role","value":"status"},
+               "value":"Проверка включена"}
+    wrong = dict(enabled, value="Несуществующее состояние")
+    with httpx.Client(base_url=base, trust_env=False, timeout=40) as client:
+        def create(name, role, step, **extra):
+            response = client.post("/api/cases", json={"name":name,"role":role,"url":url,"steps":[step],**extra})
+            response.raise_for_status()
+            return response.json()["id"]
+
+        shared = create("Общая подготовка", "precondition", click, scope="all")
+        selected = create("Личная подготовка", "precondition", enabled)
+        cleanup = create("Личная уборка", "postcondition", wrong)
+        final = create("Общая уборка", "postcondition", enabled, scope="all")
+        group = client.post("/api/groups", json={"name":"Записи"}).json()["id"]
+        prefs = client.get("/api/settings/browsers").json()
+        client.put("/api/settings/browsers", json={"browser":prefs["browser"],"assertion_timeout_s":1}).raise_for_status()
+        client.put("/api/project/config", json={"allure_template":"compact"}).raise_for_status()
+        client.post("/api/recording/start", json={"url":url,"group":group,"preconditions":[shared,selected],
+                    "with_conditions":True}).raise_for_status()
+        marker = folder / "recording-draft" / "test-captured"
+        for _ in range(120):
+            if marker.exists():
+                break
+            time.sleep(.1)
+        assert marker.exists()
+        client.post("/api/recording/stop").raise_for_status()
+        for _ in range(100):
+            if client.get("/api/recording").json()["status"] == "finished":
+                break
+            time.sleep(.1)
+        draft = client.get("/api/recording/draft").json()["case"]
+        assert [s["action"] for s in draft["steps"]] == ["click"]
+        assert draft["group"] == group and draft["preconditions"] == [shared, selected]
+        saved = client.post("/api/recording/save", json={**draft,"group":None}).json()
+        assert saved["group"] == group
+        broken = create("Падение", "test", wrong, preconditions=[shared,selected], postconditions=[final,cleanup])
+        response = client.post("/api/runs", json={"tests":[broken]})
+        response.raise_for_status()
+        result = response.json()["tests"][0]
+        assert [s["name"] for s in result["preconditions"]] == ["Предусловие: Общая подготовка", "Предусловие: Личная подготовка"]
+        assert [s["status"] for s in result["preconditions"]] == ["passed","passed"]
+        assert result["steps"][0]["status"] == "failed"
+        assert [s["name"] for s in result["postconditions"]] == ["Постусловие: Личная уборка", "Постусловие: Общая уборка"]
+        assert [s["status"] for s in result["postconditions"]] == ["failed","passed"]
 
 
 def test_real_codegen_writes_a_recording(server, monkeypatch):
@@ -325,6 +375,37 @@ def test_locator_tabs_keep_actions_and_counts_with_the_visible_list(server):
             expect(page.locator("#live-code-output")).to_contain_text("#rating")
 
 
+@pytest.mark.parametrize("width", [320, 390, 768, 1024, 1440])
+def test_project_navigation_stays_in_place(server, width):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False) as client:
+        case = client.post("/api/demo-case").raise_for_status().json()
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.goto(base)
+        tabs = page.get_by_role("navigation", name="Вкладки проекта")
+        def tab(key):
+            return tabs.locator(f'[data-tab="{key}"]')
+        expect(tab("tests")).to_have_attribute("aria-current", "page")
+        expect(page.locator("#test-count")).to_have_text("1")
+        def positions():
+            return tabs.get_by_role("link").evaluate_all(
+                "links => links.map(a => { const r = a.getBoundingClientRect(); return [r.x,r.y,r.width,r.height] })")
+        original = positions()
+        page.get_by_role("checkbox", name="Выбрать " + case["name"], exact=True).check()
+        expect(page.locator("#bulk-actions")).to_be_visible()
+        # Selecting a row may scroll a small viewport. Compare navigation from its original scroll position.
+        page.evaluate("window.scrollTo(0, 0)")
+        assert positions() == original
+        for key in ("project-main", "manual", "runs", "tests", "tests"):
+            tab(key).click()
+            expect(tab(key)).to_have_attribute("aria-current", "page")
+            expect(page.locator(f"#{key} .project-heading")).to_be_visible()
+            assert positions() == original
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        expect(page.locator("#bulk-actions")).to_be_visible()
+
+
 def test_project_tabs_keep_runs_separate(server):
     base, _ = server
     with httpx.Client(base_url=base, trust_env=False) as client:
@@ -349,6 +430,194 @@ def test_project_tabs_keep_runs_separate(server):
             expect(page.get_by_role("table", name="Тесты")).to_be_visible()
         finally:
             browser.close()
+
+
+def test_folder_workflow_with_paging_conditions_and_run(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False, timeout=30) as client:
+        url = base + "/demo"
+        def create(name, **kwargs):
+            return client.post("/api/cases", json={"name": name, "url": url,
+                "steps": [{"action":"goto", "title":name, "value":url}], **kwargs}).raise_for_status().json()
+        for index in range(51):
+            create(f"Страница {index}")
+        first, second = create("Форма"), create("Корзина")
+        shared = create("Общий вход", role="precondition", scope="all")
+        assigned = create("Подготовка заказа", role="precondition")
+        client.put("/api/project/config", json={"url":url, "allure_template":"compact"}).raise_for_status()
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+            page = browser.new_page(viewport={"width":1280, "height":900})
+            requested = []
+            page.on("request", lambda request: requested.append(request.url))
+            page.goto(base)
+            sidebar = page.locator(".sidebar")
+            page.get_by_role("checkbox", name="Выбрать все видимые тесты").check()
+            expect(page.locator("#run-selection-limit")).to_be_visible()
+            expect(page.locator("#start-run")).to_be_disabled()
+            expect(page.locator("#move-selected")).to_be_enabled()
+            expect(page.locator("#assign-selected")).to_be_enabled()
+            page.locator("#clear-selection").click()
+            page.locator("#case-pages").get_by_role("button", name="Далее").click()
+            expect(page.locator("#case-pages").get_by_label("Страница")).to_have_value("2")
+            expect(page.get_by_role("checkbox", name="Выбрать Страница 0", exact=True)).to_be_visible()
+            for action, name in [("Создать папку","Каталог"), ("Создать подпапку","Оформление")]:
+                sidebar.get_by_role("button", name=action, exact=True).click()
+                page.locator("#dialog-input").fill(name)
+                page.locator("#dialog-submit").click()
+                expect(page.locator("#folder-heading")).to_have_text(name)
+            folders = {f["name"]: f for f in client.get("/api/folders").json()}
+            target = folders["Оформление"]["id"]
+            assert folders["Оформление"]["parent_id"] == folders["Каталог"]["id"]
+            sidebar.get_by_role("button", name="Без папки", exact=True).click()
+            for item in (first, second):
+                page.get_by_role("checkbox", name="Выбрать " + item["name"], exact=True).check()
+            page.locator("#assign-selected").click()
+            page.locator("#assign-condition").select_option(assigned["id"])
+            page.locator("#operation-submit").click()
+            expect(page.locator("#folder-operation")).to_be_hidden()
+            page.locator("#move-selected").click()
+            page.locator("#folder-destination").select_option(target)
+            page.locator("#operation-submit").click()
+            expect(page.locator("#folder-operation")).to_be_hidden()
+            sidebar.get_by_role("button", name="Оформление", exact=True).click()
+            expect(page.locator("#cases tbody tr")).to_have_count(2)
+            page.get_by_role("button", name="Править Форма", exact=True).click()
+            expect(page.locator("#case-condition-summary")).to_contain_text("От проекта: Общий вход")
+            expect(page.locator("#case-condition-summary")).to_contain_text("Назначены тесту: Подготовка заказа")
+            page.locator("#editor").get_by_role("button", name="Закрыть", exact=True).click()
+            page.locator("#run-folder").click()
+            expect(page.locator("#runs")).to_be_visible(timeout=60_000)
+            run = client.get("/api/runs").json()[0]
+            assert {test["case_id"] for test in run["tests"]} == {first["id"], second["id"]}
+            assert all(test["status"] == "passed" for test in run["tests"])
+            page.get_by_role("link", name="Автотесты", exact=True).click()
+            row = page.locator("#cases tbody tr").filter(has_text="Корзина")
+            row.drag_to(sidebar.get_by_role("button", name="Каталог", exact=True))
+            expect(page.locator("#cases tbody tr")).to_have_count(1)
+            moved = client.get("/api/cases/" + second["id"]).json()
+            assert moved["group"] == folders["Каталог"]["id"] and moved["preconditions"] == [assigned["id"]]
+            assert shared["id"] not in moved["preconditions"]
+            assert base + "/api/cases" not in requested
+
+def test_recording_with_project_conditions_resumes_in_original_folder(server):
+    base, _ = server
+    url = base + "/demo"
+    with httpx.Client(base_url=base, trust_env=False, timeout=30) as client:
+        folder = client.post("/api/folders", json={"name":"Покупки"}).raise_for_status().json()
+        client.post("/api/cases", json={"name":"Включить режим", "role":"precondition", "scope":"all",
+            "url":url, "steps":[{"action":"click", "title":"Подготовить стенд",
+                "locator":{"by":"role", "value":"button", "name":"Включить проверку"}}]}).raise_for_status()
+        individual = client.post("/api/cases", json={"name":"Проверить режим", "role":"precondition",
+            "url":url, "steps":[{"action":"has_text", "title":"Проверить подготовку", "value":"Проверка включена",
+                "locator":{"by":"role","value":"status"}}]}).raise_for_status().json()
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+            page = browser.new_page()
+            page.goto(base)
+            page.get_by_role("button", name="Покупки", exact=True).click()
+            page.locator("#choose-before").click()
+            expect(page.locator("#before-inherited")).to_contain_text("Включить режим")
+            page.locator("#before-choice").select_option(individual["id"])
+            page.locator("#record-before-form").get_by_role("button", name="Начать запись").click()
+            expect(page.locator("#live-steps tbody tr")).to_have_count(1, timeout=20_000)
+            page.locator("#stop-record").click()
+            expect(page.get_by_role("dialog", name="Черновик теста")).to_be_visible(timeout=15_000)
+            page.reload()
+            page.get_by_role("button", name="Без папки", exact=True).click()
+            page.get_by_role("button", name="Открыть черновик", exact=True).click()
+            page.locator("#case-name").fill("Запись из папки")
+            page.locator("#save-edit").click()
+            expect(page.locator("#notice")).to_contain_text("Тест сохранён")
+            page.get_by_role("button", name="Покупки", exact=True).click()
+            expect(page.locator("#cases")).to_contain_text("Запись из папки")
+            items = client.get("/api/case-page", params={"folder":folder["id"]}).json()["items"]
+            assert len(items) == 1 and items[0]["preconditions"] == [individual["id"]]
+            assert [step["action"] for step in items[0]["steps"]] == ["click"]
+
+
+def test_jump_to_last_page_of_large_folder(server):
+    import sqlite3
+
+    base, directory = server
+    with httpx.Client(base_url=base, trust_env=False) as client:
+        folder = client.post("/api/folders", json={"name":"Каталог"}).raise_for_status().json()
+    url = base + "/demo"
+    template = {"url":url, "group":folder["id"], "role":"test",
+                "steps":[{"title":"Открыть","action":"goto","value":url}]}
+    with sqlite3.connect(directory / "index.sqlite3") as db:
+        db.execute("""WITH RECURSIVE numbers(n) AS (
+            SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<150000
+        ) INSERT INTO cases(id,content)
+          SELECT printf('%032x',n),json_set(?, '$.name', 'Case '||n) FROM numbers""", (json.dumps(template),))
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        requests = []
+        page.on("request",lambda request: requests.append(request.url))
+        page.goto(base)
+        page.locator(".sidebar").get_by_role("button",name="Каталог",exact=True).click()
+        pager = page.locator("#case-pages")
+        number = pager.get_by_label("Страница")
+        expect(number).to_have_attribute("max","3000")
+        number.fill("3000")
+        with page.expect_response(lambda response: "/api/case-page?" in response.url and "page=3000" in response.url) as loaded:
+            number.press("Enter")
+        assert len(loaded.value.json()["items"]) == 50
+        expect(page.locator("#cases tbody tr")).to_have_count(50)
+        expect(page.get_by_role("checkbox",name="Выбрать Case 1",exact=True)).to_be_visible()
+        expect(pager.get_by_role("button",name="Далее")).to_be_disabled()
+        assert base + "/api/cases" not in requests
+
+
+def test_keyboard_selection_across_pages_and_shared_assignment(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False) as client:
+        url = base + "/demo"
+        def create(name, **fields):
+            return client.post("/api/cases", json={"name":name, "url":url, **fields,
+                "steps":[{"title":"Открыть стенд","action":"goto","value":url}]}).raise_for_status().json()
+        condition = create("Вход", role="precondition", scope="all")
+        entries = [create(f"Проверка {i}") for i in range(51)]
+        chosen = [entries[0], entries[-1]]
+        client.post("/api/conditions/"+condition["id"]+"/assign",
+                    json={"tests":[x["id"] for x in chosen], "assigned":True}).raise_for_status()
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+            page = browser.new_page(viewport={"width":1024,"height":800})
+            page.goto(base)
+            pick = lambda entry: page.get_by_role("checkbox", name="Выбрать "+entry["name"], exact=True)
+            pick(chosen[1]).press("Space")
+            pager = page.locator("#case-pages")
+            pager.get_by_role("button",name="Далее").press("Enter")
+            expect(pager.get_by_role("button", name="Назад")).to_be_focused()
+            pick(chosen[0]).press("Space")
+            expect(page.locator("#selected-count")).to_have_text("Выбрано: 2")
+            pager.get_by_role("button",name="Назад").press("Enter")
+            expect(pick(chosen[1])).to_be_checked()
+            number = pager.get_by_label("Страница")
+            number.fill("3")
+            number.press("Enter")
+            assert not number.evaluate("field => field.validity.valid")
+            expect(pick(chosen[1])).to_be_checked()
+            number.fill("2")
+            number.press("Enter")
+            expect(pick(chosen[0])).to_be_checked()
+            expect(number).to_be_focused()
+            number.fill("1")
+            pager.get_by_role("button",name="Перейти").click()
+            expect(pick(chosen[1])).to_be_checked()
+            edit = page.get_by_role("button",name="Править "+chosen[1]["name"],exact=True)
+            edit.press("Enter")
+            card = page.locator("#case-condition-summary")
+            expect(card).to_contain_text("Назначены тесту: Вход (также от проекта)")
+            page.keyboard.press("Escape")
+            page.locator("#assign-selected").press("Enter")
+            expect(page.locator("#assign-mode")).to_have_value("remove")
+            page.locator("#operation-submit").press("Enter")
+            expect(page.locator("#folder-operation")).to_be_hidden()
+            edit.press("Enter")
+            expect(card).to_contain_text("От проекта: Вход")
+            expect(card).to_contain_text("Назначены тесту: нет")
+            for item in chosen:
+                assert client.get("/api/cases/"+item["id"]).json()["preconditions"] == []
+
 
 def test_sidebar_resizes_and_remembers_desktop_width(server):
     base, _ = server
@@ -1767,6 +2036,8 @@ def test_manual_case_preview_save_and_detach(server):
             client.put("/api/settings/ai",json={"base_url":f"http://127.0.0.1:{model.server_port}","model":"test"}).raise_for_status()
             client.put("/api/settings/prompts/manual",json={"text":"Наш стиль"}).raise_for_status()
             page=browser.new_page()
+            manual_reads=[]
+            page.on("request",lambda req: manual_reads.append(req.url) if req.method=="GET" else None)
             page.goto(base)
             page.get_by_role("button",name="Править "+case["name"]).click()
             page.get_by_role("button",name="Создать ручной тест",exact=True).click(timeout=3000)
@@ -1783,6 +2054,8 @@ def test_manual_case_preview_save_and_detach(server):
             page.locator("#case-manual").click()
             expect(dialog.get_by_label("Тестовые данные 1")).to_have_value("Изменено")
             assert len(calls)==1
+            assert base+"/api/manual/by-source/"+case["id"] in manual_reads
+            assert base+"/api/manual" not in manual_reads
             dialog.get_by_role("button",name="Сгенерировать заново").click()
             expect(dialog.get_by_label("Тестовые данные 1")).to_have_value("Пример")
             assert len(calls)==2
@@ -1790,6 +2063,7 @@ def test_manual_case_preview_save_and_detach(server):
             page.locator("#close-edit").click()
             page.get_by_role("link",name="Ручные тесты").click()
             page.get_by_text("Проверка режима",exact=True).click()
+            assert base+"/api/manual" in manual_reads
             expect(dialog.get_by_label("Тестовые данные 1")).to_have_value("Изменено")
             expect(dialog.get_by_label("Действие 2")).to_have_value("Проверить список")
             page.keyboard.press("Escape")
@@ -2043,6 +2317,14 @@ def test_delete_draft_from_header_requires_confirmation(server):
         remove=page.locator("#project-top").get_by_role("button",name="Удалить черновик")
         expect(remove).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth")==320
+        tabs = page.get_by_role("navigation", name="Вкладки проекта")
+        original = tabs.bounding_box()
+        for key in ("project-main", "manual", "runs", "tests"):
+            link = tabs.locator(f'[data-tab="{key}"]')
+            link.click()
+            expect(link).to_have_attribute("aria-current", "page")
+            assert tabs.bounding_box() == original
+            expect(remove).to_be_visible()
         remove.click()
         dialog=page.get_by_role("dialog",name="Удалить черновик?")
         dialog.get_by_role("button",name="Отмена").click()
@@ -2051,6 +2333,7 @@ def test_delete_draft_from_header_requires_confirmation(server):
         remove.click()
         dialog.get_by_role("button",name="Удалить",exact=True).click()
         expect(page.locator("#open-recorder")).to_have_text("Записать тест")
+        assert tabs.bounding_box() == original
         expect(remove).to_be_hidden()
         assert not draft.exists()
         page.locator("#open-recorder").click()
