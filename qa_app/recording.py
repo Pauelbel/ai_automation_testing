@@ -225,7 +225,7 @@ class BrowserRecorder:
         self._lock = RLock()
         self._check_lock = Lock()
 
-    def start(self, url, channel, *, precondition=None, preconditions=(), setup=None, group=None):
+    def start(self, url, channel, *, precondition=None, preconditions=(), setup=None, group=None, open_after_setup=False):
         origin(url)
         assigned = list(preconditions) or ([precondition] if precondition else [])
         with self._lock:
@@ -239,6 +239,7 @@ class BrowserRecorder:
             try:
                 (self.path / "setup.json").write_text(json.dumps({
                     "group": group, "preconditions": assigned, "setup": assigned if setup is None else setup,
+                    "open_after_setup": open_after_setup,
                 }), encoding="utf-8")
                 self.process = subprocess.Popen(
                     [sys.executable, "-m", "qa_app.capture_worker", str(self.path), url,

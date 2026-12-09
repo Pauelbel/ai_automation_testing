@@ -1,6 +1,7 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
+import json
 import os
 import re
 from threading import Lock
@@ -38,6 +39,8 @@ def create_app(data_dir=None, channel=None):
     workspace = Workspace(data)
     connections = ProjectConnections()
     run_lock = Lock()
+    progress_lock = Lock()
+    active_runs = {}
     channel = (channel if channel is not None else os.environ.get("QA_BROWSER", "msedge" if os.name == "nt" else ""))
     channel = channel or "chromium"
     if channel not in BROWSERS:
@@ -258,25 +261,35 @@ def create_app(data_dir=None, channel=None):
         ]})
         return create_case(payload, store)
 
-    def report_template(store):
+    def report_template(value):
         try:
-            return AllureTemplate(store.setting("allure_template"))
+            return AllureTemplate(value)
         except ValueError:
             return AllureTemplate.AWESOME
 
     @app.get("/api/project/config")
     def project_config(store=Depends(get_store)):
-        return {"url":store.setting("stand_url") or "", "allure_template":report_template(store)}
+        settings = store.settings("stand_url", "additional_urls", "allure_template")
+        primary = settings.get("stand_url", "")
+        additional = json.loads(settings.get("additional_urls", "[]"))
+        return {"url":primary, "additional_urls":[url for url in additional if url != primary],
+                "allure_template":report_template(settings.get("allure_template"))}
 
     @app.put("/api/project/config")
     def set_project_config(payload:ProjectConfig, store=Depends(get_store)):
         values = {}
-        if payload.url is not None:
-            try:
+        try:
+            for url in payload.additional_urls or []:
+                origin(url)
+            if payload.url is not None:
                 origin(payload.url)
-            except ValueError as exc:
-                raise HTTPException(422, str(exc)) from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        if payload.url is not None:
             values["stand_url"] = payload.url
+        if payload.additional_urls is not None:
+            values["additional_urls"] = json.dumps(list(dict.fromkeys(
+                url for url in payload.additional_urls if url != payload.url)))
         if payload.allure_template is not None:
             values["allure_template"] = payload.allure_template
         if not values:
@@ -347,8 +360,9 @@ def create_app(data_dir=None, channel=None):
                 raise ValueError("Папка не найдена в этом проекте.")
             assigned = list(dict.fromkeys(payload.preconditions or ([payload.precondition] if payload.precondition else [])))
             setup, entry_url = store.recording_setup(assigned) if assigned or payload.with_conditions else ([], None)
-            recorder.start(entry_url or payload.url, store.browser_settings(channel).browser,
-                           preconditions=assigned, setup=setup, group=payload.group)
+            url = payload.url if payload.open_after_setup else entry_url or payload.url
+            recorder.start(url, store.browser_settings(channel).browser, preconditions=assigned,
+                           setup=setup, group=payload.group, open_after_setup=payload.open_after_setup)
             return {"status":"recording"}
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -413,6 +427,11 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(503, "Не удалось удалить файлы прогона. Закройте открытые файлы и повторите удаление.") from None
         return {"deleted":True}
 
+    @app.get("/api/runs/progress")
+    def run_progress(project=Depends(project_key)):
+        with progress_lock:
+            return active_runs.get(project, {}).copy()
+
     @app.post("/api/runs", status_code=201)
     def start_run(payload:RunRequest, project=Depends(project_key), store=Depends(get_store)):
         if not run_lock.acquire(blocking=False):
@@ -424,7 +443,7 @@ def create_app(data_dir=None, channel=None):
                 raise HTTPException(422, str(exc)) from None
             if payload.tests and sum(len(s.steps) for _, case, before, after in selection for s in (case, *before, *after)) > 160:
                 raise HTTPException(422, "Не больше 160 шагов в одном запуске. Разбейте прогон на части.")
-            template = report_template(store)
+            template = report_template(store.setting("allure_template"))
             key = uuid4().hex
             run_dir = workspace.folder(project) / "runs" / key
             prefs = store.browser_settings(channel)
@@ -432,11 +451,25 @@ def create_app(data_dir=None, channel=None):
             result = {"date":datetime.now(timezone.utc).isoformat(), "tests":[],
                       "browser":BROWSERS[prefs.browser], "headless":not headed,
                       "allure_template":template, "report":False, "error":None, "report_error":None}
+            statuses = {case_id:"queued" for case_id, *_ in selection}
+            with progress_lock:
+                active_runs[project] = statuses
+            completed = []
+
+            def case_started(case_id):
+                with progress_lock:
+                    statuses[case_id] = "running"
+
+            def case_finished(summary):
+                completed.append(summary)
+                with progress_lock:
+                    statuses[summary["case_id"]] = summary["status"]
+
             started = monotonic()
             try:
                 result["tests"] = execute(run_dir, selection, prefs.browser, payload.headed,
                     project_dir=store.path.parent,
-                    waits=prefs,
+                    waits=prefs, on_case_start=case_started, on_case_finish=case_finished,
                     screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
                 if result["tests"] and "browser" in result["tests"][0]:
                     result["browser"] = ", ".join(dict.fromkeys(BROWSERS[t["browser"]] for t in result["tests"]))
@@ -444,6 +477,11 @@ def create_app(data_dir=None, channel=None):
                     result["headless"] = modes.pop() if len(modes) == 1 else None
             except (BrowserError, OSError):
                 result["error"] = "Прогон прерван. Проверьте установку браузера сценария и доступ к каталогу результатов."
+                for case_id, case, *_ in selection:
+                    if statuses[case_id] == "running":
+                        case_finished({"case_id":case_id, "name":case.name, "status":"failed",
+                                       "error":result["error"], "steps":[], "preconditions":[], "postconditions":[]})
+                result["tests"] = completed
             if result["tests"]:
                 try:
                     if template == AllureTemplate.COMPACT:
@@ -460,6 +498,8 @@ def create_app(data_dir=None, channel=None):
             store.save_run(key, result)
             return {"id":key, **result}
         finally:
+            with progress_lock:
+                active_runs.pop(project, None)
             run_lock.release()
 
     def report_path(key:Key, project=Depends(project_key)):

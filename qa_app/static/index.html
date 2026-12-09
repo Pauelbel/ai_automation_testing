@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=60">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=62">
 <script defer src="/static/manual.js?v=2"></script>
-<script defer src="/static/app.js?v=67"></script></head>
+<script defer src="/static/app.js?v=69"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -55,8 +55,9 @@
   <section id="project-main" class="view" aria-labelledby="project-main-title" hidden>
     <header class="project-heading"><h1 id="project-main-title">Параметры проекта</h1><p>Значения используются только в этом проекте.</p></header>
     <form id="project-config" class="panel model">
-      <label>URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
-      <small>Укажи стартовый адрес один раз. После входа запись продолжится на открытой странице.</small>
+      <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
+      <div id="additional-urls"></div>
+      <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
       <label>Шаблон отчёта
         <select id="allure-template" aria-describedby="allure-hint" disabled>
           <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>
@@ -251,12 +252,13 @@
   <dialog id="record-before" aria-labelledby="before-heading">
     <form id="record-before-form">
       <h2 id="before-heading">Записать с предусловием</h2>
-      <p>Сначала выполнятся общие предусловия проекта, затем выбранные. В запись попадут действия после подготовки.</p>
+      <p id="before-description">Сначала выполнятся общие предусловия проекта, затем выбранные. В запись попадут действия после подготовки.</p>
       <p id="before-inherited"></p>
       <fieldset id="before-fields">
         <legend>Дополнительные предусловия</legend>
         <div id="before-choice"></div>
       </fieldset>
+      <label id="record-url-choice" hidden>Стартовая страница <select id="record-url"></select></label>
       <div class="row dialog-actions">
         <button type="button" class="subtle" id="cancel-before">Отмена</button>
         <button type="submit">Начать запись</button>
@@ -267,7 +269,9 @@
     <form id="operation-form">
       <h2 id="operation-heading"></h2>
       <p id="operation-target"></p>
-      <label id="folder-destination-label">Папка <select id="folder-destination"></select></label>
+      <label id="folder-destination-label"><span id="folder-destination-title">Папка</span>
+        <select id="folder-destination" aria-labelledby="folder-destination-title"></select>
+      </label>
       <div id="assignment-fields">
         <label>Условие <select id="assign-condition"></select></label>
         <label>Действие <select id="assign-mode"><option value="add">Назначить</option><option value="remove">Снять назначение</option></select></label>

@@ -132,10 +132,27 @@ def test_recording_uses_only_the_entry_url_and_selected_precondition(client):
         "steps":[{"action":"goto","value":login,"title":"Войти"}]}).json()
     with patch("qa_app.recording.BrowserRecorder.start") as start:
         client.post("/api/recording/start",json={"url":DEMO}).raise_for_status()
-        assert start.call_args.args[0]==DEMO and start.call_args.kwargs=={"preconditions":[],"setup":[],"group":None}
+        assert start.call_args.args[0]==DEMO and start.call_args.kwargs=={"preconditions":[],"setup":[],"group":None,"open_after_setup":False}
         client.post("/api/recording/start",json={"url":DEMO,"precondition":before["id"]}).raise_for_status()
         assert start.call_args.args[0]==login
-        assert start.call_args.kwargs=={"preconditions":[before["id"]],"setup":[before["id"]],"group":None}
+        assert start.call_args.kwargs=={"preconditions":[before["id"]],"setup":[before["id"]],"group":None,"open_after_setup":False}
+
+
+def test_additional_stand_urls_are_scoped_and_updated_together(client):
+    config = "/api/project/config"
+    urls = [DEMO + "?env=stage", DEMO + "?env=dev"]
+    client.put(config, json={"url": DEMO}).raise_for_status()
+    client.put(config, json={"additional_urls": urls}).raise_for_status()
+    client.put(config, json={"allure_template": "compact"}).raise_for_status()
+    saved = client.get(config).json()
+    assert saved == {"url": DEMO, "additional_urls": urls, "allure_template": "compact"}
+    assert client.put(config, json={"url": urls[0], "additional_urls": ["file:///tmp"]}).status_code == 422
+    assert client.get(config).json() == saved
+    other = client.post("/api/projects", json={"name": "Другой"}).json()
+    assert not client.get(config, headers={"X-QA-Project": other["id"]}).json().get("additional_urls")
+    client.put(config, json={"additional_urls": []}).raise_for_status()
+    assert client.get(config).json()["url"] == DEMO
+    assert not client.get(config).json().get("additional_urls")
 
 
 def test_waits_are_project_specific_and_used_for_runs_and_recording(client):
@@ -163,23 +180,72 @@ def test_waits_are_project_specific_and_used_for_runs_and_recording(client):
         assert command.call_args.kwargs["locator_timeout_s"] == custom["locator_timeout_s"]
 
 
+def test_run_progress_and_latest_result_are_scoped_to_the_project(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    keys = [client.post("/api/demo-case").json()["id"] for _ in range(2)]
+    other = {"X-QA-Project": client.post("/api/projects", json={"name":"Другой"}).json()["id"]}
+    started, proceed = Event(), Event()
+    def execute(*args, on_case_start, on_case_finish, **kwargs):
+        on_case_start(keys[0])
+        started.set()
+        assert proceed.wait(5)
+        results = []
+        for key, status in zip(keys, ("passed", "failed")):
+            on_case_start(key)
+            item = {"case_id":key, "status":status}
+            on_case_finish(item)
+            results.append(item)
+        return results
+
+    with patch("qa_app.main.execute", side_effect=execute), patch("qa_app.main.render_report"), ThreadPoolExecutor() as pool:
+        pending = pool.submit(client.post, "/api/runs", json={"tests":keys})
+        try:
+            assert started.wait(5)
+            assert client.get("/api/runs/progress").json() == {keys[0]:"running", keys[1]:"queued"}
+            assert client.get("/api/runs/progress", headers=other).json() == {}
+        finally:
+            proceed.set()
+        run = pending.result().raise_for_status().json()
+    assert client.get("/api/runs/progress").json() == {}
+    assert client.get("/api/case-page").json()["last_statuses"] == dict(zip(keys, ("passed","failed")))
+    client.delete("/api/runs/" + run["id"]).raise_for_status()
+    assert client.get("/api/case-page").json()["last_statuses"] == {}
+
+
+def test_interrupted_run_keeps_finished_results_and_clears_queue(client):
+    keys = [client.post("/api/demo-case").json()["id"] for _ in range(3)]
+    def interrupted(*args, on_case_start, on_case_finish, **kwargs):
+        on_case_start(keys[0])
+        on_case_finish({"case_id":keys[0], "status":"passed"})
+        on_case_start(keys[1])
+        raise OSError("Browser closed")
+
+    with patch("qa_app.main.execute", side_effect=interrupted), patch("qa_app.main.render_report"):
+        run = client.post("/api/runs", json={"tests":keys}).raise_for_status().json()
+    assert run["error"] and [x["case_id"] for x in run["tests"]] == keys[:2]
+    assert client.get("/api/runs/progress").json() == {}
+    assert client.get("/api/case-page").json()["last_statuses"] == {keys[0]:"passed", keys[1]:"failed"}
+
+
 def test_report_template_is_scoped_and_saved_with_the_run(client):
     config = "/api/project/config"
     other = {"X-QA-Project":client.post("/api/projects",json={"name":"Второй"}).json()["id"]}
-    assert client.get(config).json() == {"url":"", "allure_template":"awesome"}
+    assert client.get(config).json() == {"url":"", "additional_urls":[], "allure_template":"awesome"}
     case = client.post("/api/demo-case").json()
     for template in ("allure2","classic","dashboard","awesome"):
         client.put(config,json={"allure_template":template}).raise_for_status()
-        assert client.put(config,json={"url":DEMO}).json() == {"url":DEMO,"allure_template":template}
+        assert client.put(config,json={"url":DEMO}).json() == {"url":DEMO,"additional_urls":[],"allure_template":template}
         with patch("qa_app.main.execute", return_value=[{"status":"passed"}]), \
              patch("qa_app.main.render_report") as render:
             run = client.post("/api/runs",json={"tests":[case["id"]]}).json()
         assert run["report"] and run["allure_template"] == template
         assert render.call_args.args[1] == template
     assert {r["allure_template"] for r in client.get("/api/runs").json()} == {"allure2","classic","dashboard","awesome"}
-    assert client.get(config,headers=other).json() == {"url":"", "allure_template":"awesome"}
+    assert client.get(config,headers=other).json() == {"url":"", "additional_urls":[], "allure_template":"awesome"}
     assert client.put(config,json={"url":DEMO+"/other", "allure_template":"--help"}).status_code == 422
-    assert client.get(config).json() == {"url":DEMO, "allure_template":"awesome"}
+    assert client.get(config).json() == {"url":DEMO, "additional_urls":[], "allure_template":"awesome"}
 
 
 def test_compact_report_is_self_contained_and_does_not_need_allure(client, tmp_path):

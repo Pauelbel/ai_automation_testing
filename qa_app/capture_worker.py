@@ -89,7 +89,7 @@ def service_browser_command(folder, page, select_tool, options):
         pass
 
 
-def capture(folder, url, channel, precondition=None, *, preconditions=None, setup=None, group=None):
+def capture(folder, url, channel, precondition=None, *, preconditions=None, setup=None, group=None, open_after_setup=False):
     # Only the original user-supplied URL is replayable. Redirects belong to the browser.
     start_url = url
     origin(start_url)
@@ -270,7 +270,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             page.expose_binding("__qaCapture", event)
             page.on("framenavigated", navigate)
             try:
-                if not setup:
+                if not setup or open_after_setup:
                     page.goto(url, wait_until="domcontentloaded")
                     add({"action":"goto", "title":"Открыть страницу", "value":start_url})
             except BrowserTimeout:

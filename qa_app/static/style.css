@@ -113,6 +113,10 @@ a { color: inherit }
 #project-config label + small { display: block; margin-bottom: 16px }
 #project-config label:first-child { margin-top: 0 }
 #project-config :is(input,select) { min-width: 0 }
+#additional-urls .row { align-items:end; margin-block:8px }
+#additional-urls label { flex:1 1 200px; margin:0; min-width:0 }
+#add-stand-url { margin-bottom:12px }
+#record-url { max-width:100%; min-width:0 }
 #ai-connection input:not([type=checkbox]), #ai-connection label { min-width: 0 }
 #ai-connection small { display: block; margin: 6px 0 12px }
 .api-model-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px }
@@ -232,6 +236,18 @@ td { padding: 8px 12px; border-top: 1px solid #e7e7e7 }
 .case-grid th:nth-child(6) { width: 192px }
 .case-title { display: flex; gap: 5px; align-items: center }
 .case-title .text-button { min-width: 0 }
+.case-title:has(.case-info) { align-items:flex-start }
+.case-info { min-width:0; display:grid; justify-items:start }
+.case-folder { min-height:24px; border:0; padding:0; max-width:100%; text-align:left; overflow-wrap:anywhere;
+  font-size:12px; font-weight:400; color:var(--muted); background:transparent; text-decoration:underline; text-underline-offset:2px }
+.case-status { flex:0 0 16px; height:26px; display:grid; place-items:center; font-size:19px; line-height:1; font-weight:650 }
+.case-status[data-state=passed] { color:#20743d }
+.case-status[data-state=failed] { color:#9c2031 }
+.case-status[data-state=queued] { color:var(--muted); font-size:16px }
+.case-status[data-state=running]::before { content:''; width:12px; height:12px; border:2px solid var(--line);
+  border-top-color:var(--ink); border-right-color:var(--ink); border-radius:50%; animation:case-spin .8s linear infinite }
+@keyframes case-spin { to { transform:rotate(1turn) } }
+@media(prefers-reduced-motion:reduce) { .case-status[data-state=running]::before { animation:none } }
 .case-grip { flex: 0 0 24px; min-height: 30px; padding: 0; font-size: 18px; background: transparent; color: var(--muted); cursor: grab }
 .case-grip:hover { background: var(--hover); color: var(--ink) }
 .case-grid tr[draggable=true] { cursor: grab }

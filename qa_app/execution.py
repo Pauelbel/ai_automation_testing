@@ -271,7 +271,7 @@ def run_fixture(page, condition, records, *, before, initialize, project_dir, wa
 
 
 def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, video_on_failure=False,
-            project_dir=None, waits=None):
+            project_dir=None, waits=None, on_case_start=None, on_case_finish=None):
     waits = waits or WaitSettings()
     results = run_dir / "allure-results"
     results.mkdir(parents=True)
@@ -283,6 +283,8 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
         try:
             for item in selection:
                 key, case, before, *tail = item
+                if on_case_start:
+                    on_case_start(key)
                 display = case.recording_display
                 engine = display.browser if display else channel
                 headless = display.headless if display and headed is None else (
@@ -378,6 +380,8 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                     before_id = uuid4().hex
                     write_json(results / (before_id + "-container.json"),
                                {"uuid":before_id, "children":[uid], "befores":before_rows, "afters":after_rows})
+                if on_case_finish:
+                    on_case_finish(summary)
         finally:
             if browser:
                 browser.close()

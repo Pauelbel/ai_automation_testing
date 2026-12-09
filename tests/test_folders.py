@@ -19,6 +19,10 @@ def test_existing_groups_become_folders_and_old_cases_stay_accessible(tmp_path):
         db.execute("INSERT INTO groups VALUES (?,?)", (folder, "Модуль"))
         db.executemany("INSERT INTO cases VALUES (?,?)", [
             (test, json.dumps(dict(scenario, group=folder))), (unfiled, json.dumps(scenario))])
+        db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, content TEXT NOT NULL)")
+        db.executemany("INSERT INTO runs VALUES (?,?)", [
+            (run, json.dumps({"tests":[{"case_id":test,"status":status}]}))
+            for run, status in [("e"*32, "failed"), ("d"*32, "passed")]])
     for _ in range(2):
         store = Store(path)
         assert store.groups() == [{"id": folder, "name": "Модуль", "parent_id": None}]
@@ -27,6 +31,10 @@ def test_existing_groups_become_folders_and_old_cases_stay_accessible(tmp_path):
         assert [item["id"] for item in page["items"]] == [unfiled]
         assert page["counts"]["test"] == 2
         assert page["items"][0]["role"] == "test" and page["items"][0]["group"] is None
+        assert page["last_statuses"] == {}
+        assert store.case_page(folder, 1, 1)["last_statuses"] == {test:"passed"}
+    store.delete_run("d"*32)
+    assert store.case_page(folder, 1, 1)["last_statuses"] == {test:"failed"}
 
 
 def test_folder_pagination_atomic_moves_and_project_isolation(tmp_path):

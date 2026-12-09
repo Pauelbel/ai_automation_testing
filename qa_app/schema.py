@@ -9,6 +9,7 @@ Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 Browser = Literal["msedge", "chrome", "chromium", "firefox"]
 WaitSeconds = Annotated[int, Field(ge=1, le=300, strict=True)]
 Tag = Annotated[str, Field(min_length=1, max_length=32)]
+StandUrl = Annotated[str, Field(min_length=8, max_length=2048)]
 
 
 def origin(url):
@@ -240,7 +241,8 @@ class BrowserSettings(WaitSettings):
 
 
 class RecordingRequest(Strict):
-    url: Annotated[str, Field(min_length=8, max_length=2048)]
+    url: StandUrl
+    open_after_setup: bool = False
     precondition: Key | None = None
     preconditions: list[Key] = Field(default_factory=list)
     with_conditions: bool = False
@@ -261,7 +263,8 @@ class AllureTemplate(StrEnum):
 
 
 class ProjectConfig(Strict):
-    url: Annotated[str, Field(min_length=8, max_length=2048)] | None = None
+    url: StandUrl | None = None
+    additional_urls: list[StandUrl] | None = None
     allure_template: AllureTemplate | None = None
 
 

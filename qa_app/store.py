@@ -65,6 +65,16 @@ class Store:
             if db.execute("PRAGMA user_version").fetchone()[0] == 0:
                 self._upgrade_manual_revisions(db)
                 db.execute("PRAGMA user_version=1")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                db.execute("""CREATE TABLE IF NOT EXISTS case_results (
+                    sequence INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                    case_id TEXT NOT NULL, status TEXT NOT NULL, UNIQUE(run_id,case_id))""")
+                db.execute("CREATE INDEX IF NOT EXISTS case_results_by_case ON case_results(case_id,sequence)")
+                db.execute("""INSERT OR IGNORE INTO case_results(run_id,case_id,status)
+                    SELECT runs.id, test.value->>'$.case_id', test.value->>'$.status'
+                    FROM runs, json_each(runs.content,'$.tests') AS test
+                    WHERE test.value->>'$.status' IN ('passed','failed') ORDER BY runs.rowid""")
+                db.execute("PRAGMA user_version=2")
 
     @contextmanager
     def connect(self):
@@ -153,7 +163,11 @@ class Store:
             rows = db.execute(f"SELECT id,content FROM cases {where} ORDER BY rowid DESC LIMIT ? OFFSET ?",
                               [*args, size, (page - 1) * size])
             items = [dict(Scenario.model_validate_json(raw).model_dump(), id=key) for key, raw in rows]
-            return {"items": items, "page": page, "size": size, "total": total, "counts": counts}
+            latest = db.execute("""SELECT case_id,status FROM case_results WHERE sequence IN (
+                SELECT (SELECT sequence FROM case_results WHERE case_id=entry.value ORDER BY sequence DESC LIMIT 1)
+                FROM json_each(?) AS entry)""", (json.dumps([item["id"] for item in items]),))
+            return {"items": items, "page": page, "size": size, "total": total, "counts": counts,
+                    "last_statuses": dict(latest)}
 
     def conditions(self):
         with self.connect() as db:
@@ -372,6 +386,9 @@ class Store:
     def save_run(self, key, content):
         with self.connect() as db:
             db.execute("INSERT INTO runs VALUES(?,?)", (key, json.dumps(content, ensure_ascii=False)))
+            db.executemany("INSERT INTO case_results(run_id,case_id,status) VALUES(?,?,?)",
+                           ((key, test["case_id"], test["status"]) for test in content["tests"]
+                            if test.get("case_id") and test["status"] in ("passed","failed")))
 
     def delete_run(self, key):
         if not re.fullmatch(r"[a-f0-9]{32}", key):
@@ -386,10 +403,13 @@ class Store:
             if folder.exists():
                 shutil.rmtree(folder)
 
-    def setting(self, key):
+    def settings(self, *keys):
+        placeholders = ",".join("?" for _ in keys)
         with self.connect() as db:
-            row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        return row[0] if row else None
+            return dict(db.execute(f"SELECT key,value FROM settings WHERE key IN ({placeholders})", keys))
+
+    def setting(self, key):
+        return self.settings(key).get(key)
 
     def browser_settings(self, channel):
         value = self.setting("browsers")

@@ -14,6 +14,7 @@ editor.dataset.mode='case';
 let project=null, projects=[], lastProjectTab='tests';
 let folders=[], folderView='all', casePage=1, caseTotal=0, caseRead=0;
 let caseCounts={}, draggedFolder=null;
+let folderPaths=new Map(), lastStatuses={}, liveStatuses={}, progressTimer, progressRead=0;
 const openFolders=new Set();
 const pageSize=50;
 const settingsTabs=new Set(['browsers','ollama','prompts']);
@@ -21,9 +22,9 @@ const projectSettingsKey="qa-active-project";
 const manuals=setupManual();
 const currentProject = () => projects.find(item=>item.id===project);
 const artifact = path => path+"?project="+encodeURIComponent(project);
-let standUrl='', recorderStarting=false, liveSteps=[], liveSignature='';
+let standUrls=[], recorderStarting=false, liveSteps=[], liveSignature='';
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
-let recordBefore=[], recordWithConditions=false, recordGroup=null;
+let recordBefore=[], recordWithConditions=false, recordGroup=null, openAfterSetup=false;
 const liveEdits=new Map(), liveDeleted=new Map();
 
 function setupSidebarResize(){
@@ -263,6 +264,7 @@ function confirmDeleteFolder(id){
       await api('/api/folders/'+id,'DELETE');
       openFolders.delete(id);await loadFolders();
       if(folderView===id)await selectFolder('all');
+      else await loadCases();
     }});
 }
 function folderTree(){
@@ -313,7 +315,14 @@ async function loadFolders(){
   const requested=project;
   const response=await api('/api/folders');
   if(project!==requested)return;
-  folders=response;paintProjects();
+  folders=response;
+  const byId=new Map(folders.map(folder=>[folder.id,folder]));
+  folderPaths=new Map(folders.map(folder=>{
+    const names=[folder.name];
+    for(let parent=byId.get(folder.parent_id);parent;parent=byId.get(parent.parent_id))names.unshift(parent.name);
+    return [folder.id,names.join(' / ')];
+  }));
+  paintProjects();paintCaseFolders();
 }
 function pageControls(root,page,total,go){
   const pages=Math.max(1,Math.ceil(total/pageSize));root.replaceChildren();root.hidden=pages<=1;
@@ -370,15 +379,17 @@ function paintProjects(){
 async function activateProject(id){
   cancelDiscovery();q('ai-connection').reset();q('ai-provider').disabled=true;
   project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
+  clearTimeout(progressTimer);progressRead++;lastStatuses={};liveStatuses={};folderPaths.clear();
   folders=[];folderView='all';casePage=1;caseTotal=0;caseCounts={};caseRead++;openFolders.clear();
   q('folder-operation').close();moveDialog.close();
   manuals.reset();
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
-  resetLive();standUrl='';recorderStarting=false;q('stand-url').value='';
+  resetLive();standUrls=[];recorderStarting=false;q('stand-url').value='';
+  q('additional-urls').replaceChildren();
   q('open-recorder').disabled=true;editor.dataset.mode='case';
-  q('stand-url').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
+  q('add-stand-url').disabled=q('stand-url').disabled=q('allure-template').disabled=q('save-project-config').disabled=true;
   editor.close();
   q('run-list').replaceChildren();
   q('run-filter').value='all';paintCases();paintProjects();
@@ -430,6 +441,7 @@ function paintTabs(){
   document.querySelectorAll('[data-tab]').forEach(x=>x.dataset.tab===target?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
   q('crumb').textContent=settings?'Настройки':(item?.name??'Проекты');
   if(!item)return;
+  if(target==='tests')work(refreshProgress)();
   if(target==='runs') work(loadRuns)();
   if(target==='manual') work(manuals.load)();
   if(target==='ollama') work(loadConnection)();
@@ -465,10 +477,11 @@ function selections(){
   q('bulk-actions').hidden=!selected.size;
   q('selected-count').textContent='Выбрано: '+selected.size;
   q('run-selection-limit').hidden=selected.size<=20;
-  q('start-run').disabled=launching||!selected.size||selected.size>20;
+  const runBusy=launching||Object.keys(liveStatuses).length>0;
+  q('start-run').disabled=runBusy||!selected.size||selected.size>20;
   q('clear-selection').disabled=launching;
   q('assign-selected').disabled=!cases.some(x=>x.role!=='test');
-  q('run-folder').disabled=launching||!caseTotal;
+  q('run-folder').disabled=runBusy||!caseTotal;
   const all=q('select-visible');
   if(all){
     const choices=[...q('cases').querySelectorAll('tbody input[type=checkbox]')];
@@ -534,13 +547,13 @@ function openOperation(kind,ids){
   q('operation-target').textContent='Выбрано тестов: '+ids.length;
   q('folder-destination-label').hidden=!move;q('assignment-fields').hidden=move;
   if(move){
-    const byId=new Map(folders.map(x=>[x.id,x]));
-    const paths=folders.map(x=>{
-      const names=[x.name];let parent=byId.get(x.parent_id);
-      while(parent){names.unshift(parent.name);parent=byId.get(parent.parent_id);}
-      return option(x.id,names.join(' / '));
-    });
+    const paths=[...folderPaths].map(([key,path])=>option(key,path));
     q('folder-destination').replaceChildren(option('','В корень проекта'),...paths);
+    const entry=ids.length===1&&cases.find(item=>item.id===ids[0]);
+    if(entry){
+      q('operation-target').textContent=entry.name;
+      q('folder-destination').value=entry.group||'';
+    }
   }else{
     q('assign-mode').value=cases.some(x=>x.role!=='test'&&x.scope!=='all')?'add':'remove';
     assignmentOptions();
@@ -661,6 +674,24 @@ function enableDrop(wrap,role,heading){
     else work(()=>moveCase(entry,role,heading))();
   });
 }
+function paintCaseFolders(){
+  for(const link of q('cases').querySelectorAll('.case-folder')){
+    const path=folderPaths.get(link.dataset.folder)||'В корне проекта';
+    link.textContent=path;link.title='Сменить папку: '+path;
+    link.setAttribute('aria-label','Сменить папку теста «'+link.dataset.name+'»: '+path);
+  }
+}
+const statusLabels={queued:'В очереди',running:'Выполняется',passed:'Пройден',failed:'Ошибка'};
+function paintCaseStatuses(){
+  for(const icon of q('cases').querySelectorAll('[data-case-status]')){
+    const id=icon.dataset.caseStatus, status=liveStatuses[id]||lastStatuses[id]||'';
+    if(icon.dataset.state===status)continue;
+    icon.dataset.state=status;icon.hidden=!status;
+    icon.textContent=({queued:'◷',passed:'✓',failed:'×'})[status]||'';
+    icon.title=statusLabels[status]||'';
+    icon.setAttribute('aria-label',icon.title);
+  }
+}
 function paintCases(){
   endDrag();
   const total=Object.values(caseCounts).reduce((sum,count)=>sum+count,0);
@@ -714,7 +745,17 @@ function paintCases(){
       grip.title='Перетащи в другую таблицу или нажми, чтобы выбрать её';
       const name=button(entry.name,()=>edit(entry),'text-button');name.title=entry.name;
       const titleCell=row.insertCell();
-      title.append(grip,name);titleCell.append(title);
+      title.append(grip);
+      if(runnable){
+        const icon=el('span',null,'case-status');
+        icon.dataset.caseStatus=entry.id;icon.setAttribute('role','img');
+        const info=el('div',null,'case-info');
+        const path=button('',()=>openOperation('move',[entry.id]),'case-folder');
+        path.dataset.folder=entry.group||'';path.dataset.name=entry.name;
+        path.setAttribute('aria-haspopup','dialog');
+        info.append(name,path);title.append(icon,info);
+      }else title.append(name);
+      titleCell.append(title);
       row.draggable=true;
       row.addEventListener('dragstart',event=>{
         draggedCase=entry;
@@ -740,6 +781,7 @@ function paintCases(){
     root.append(wrap);
   }
   pageControls(q('case-pages'),casePage,caseTotal,async page=>{casePage=page;await loadCases();});
+  paintCaseFolders();paintCaseStatuses();
   updateRecorderEntry();
   selections();
 }
@@ -753,6 +795,7 @@ async function loadCases(){
   casePage=result.page;
   cases=[...conditions,...result.items];
   caseCounts=result.counts;caseTotal=result.total;
+  lastStatuses=result.last_statuses||{};
   paintCases();
 }
 q('clear-selection').addEventListener('click',()=>{selected.clear();paintCases();q('select-visible')?.focus();});
@@ -761,28 +804,51 @@ function showTemplateHint(){
   q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint+' Выбор действует для новых прогонов.';
 }
 templateSelect.addEventListener('change',showTemplateHint);
+function addStandUrl(value=''){
+  const row=el('div',null,'row'), label=el('label','Дополнительный URL');
+  const input=el('input');input.type='url';input.maxLength=2048;input.value=value;
+  const remove=el('button','Удалить','subtle');remove.type='button';
+  remove.addEventListener('click',()=>{
+    const next=row.nextElementSibling?.querySelector('input') || q('add-stand-url');
+    row.remove();next.focus();
+  });
+  label.append(input);row.append(label,remove);q('additional-urls').append(row);
+  return input;
+}
+q('add-stand-url').addEventListener('click',()=>addStandUrl().focus());
 function paintProjectConfig(data){
-  standUrl=data.url;q('stand-url').value=standUrl;
-  q('stand-url').required=Boolean(standUrl);
+  standUrls=[data.url,...(data.additional_urls||[])].filter(Boolean);
+  q('stand-url').value=standUrls[0]||'';
+  q('stand-url').required=Boolean(standUrls.length);
+  q('additional-urls').replaceChildren();
+  standUrls.slice(1).forEach(addStandUrl);
   templateSelect.value=data.allure_template || 'awesome';
   showTemplateHint();
-  q('stand-url').disabled=templateSelect.disabled=q('save-project-config').disabled=false;
+  q('add-stand-url').disabled=q('stand-url').disabled=templateSelect.disabled=q('save-project-config').disabled=false;
   updateRecorderEntry();
 }
 async function loadProjectConfig(){
   paintProjectConfig(await api('/api/project/config'));
 }
 q('project-config').addEventListener('submit',work(async()=>{
-  const url=q('stand-url').value.trim() || undefined;
-  const data=await api('/api/project/config','PUT',{url,allure_template:templateSelect.value});
+  const urls=[...q('project-config').querySelectorAll('input[type=url]')].map(input=>input.value.trim()).filter(Boolean);
+  const [url,...additional_urls]=urls;
+  const data=await api('/api/project/config','PUT',{url,additional_urls,allure_template:templateSelect.value});
   paintProjectConfig(data);
   notice('Параметры проекта сохранены.');
 }));
 function availableBefore(){
   return cases.filter(item=>item.role==='precondition');
 }
-q('choose-before').addEventListener('click',()=>{
-  const all=availableBefore(), inherited=all.filter(item=>item.scope==='all');
+function chooseRecordingStart(withConditions){
+  const all=withConditions?availableBefore():[], inherited=all.filter(item=>item.scope==='all');
+  q('before-heading').textContent=withConditions?'Записать с предусловием':'Записать тест';
+  q('before-description').hidden=!withConditions;
+  const select=q('record-url');
+  select.replaceChildren(...standUrls.map(url=>new Option(url,url)));
+  if(withConditions)select.prepend(new Option('Продолжить на странице после предусловий',''));
+  select.selectedIndex=0;
+  q('record-url-choice').hidden=!standUrls.length;
   const choice=q('before-choice');
   const additional=all.filter(item=>item.scope!=='all');
   const submit=q('record-before-form').querySelector('[type=submit]');
@@ -793,37 +859,41 @@ q('choose-before').addEventListener('click',()=>{
     const itemLabel=el('label');itemLabel.append(name,check);return itemLabel;
   }));
   q('before-fields').hidden=!additional.length;
-  const syncSubmit=()=>{submit.disabled=!inherited.length&&!choice.querySelector(':checked');};
+  const syncSubmit=()=>{submit.disabled=withConditions&&!inherited.length&&!choice.querySelector(':checked');};
   choice.onchange=syncSubmit;syncSubmit();
   q('before-inherited').hidden=!inherited.length;
   q('before-inherited').textContent='От проекта: '+inherited.map(item=>item.name).join(', ');
+  q('record-before-form').onsubmit=work(async()=>{
+    const before=withConditions?[...choice.querySelectorAll('input:checked')].map(item=>item.value):null;
+    q('record-before').close();
+    if(recordingState==='idle')await openRecording(before,select.value);
+  });
   q('record-before').showModal();
-});
+}
+q('choose-before').addEventListener('click',()=>chooseRecordingStart(true));
 q('cancel-before').addEventListener('click',()=>q('record-before').close());
-q('record-before-form').addEventListener('submit',work(async()=>{
-  const before=[...q('before-choice').querySelectorAll('input:checked')].map(item=>item.value);
-  q('record-before').close();
-  if(recordingState!=='idle')return;
-  await openRecording(before);
+q('open-recorder').addEventListener('click',work(()=>{
+  if(recordingState==='idle'&&standUrls.length>1)chooseRecordingStart(false);
+  else return openRecording();
 }));
-q('open-recorder').addEventListener('click',work(()=>openRecording()));
-async function openRecording(before=null){
+async function openRecording(before=null,selectedUrl=''){
   if(recordingDraft){
     edit(recordingDraft,{draft:true});
     return;
   }
   if(recordingState==='idle'){
     recordBefore=before||[];recordWithConditions=before!==null;recordGroup=namedFolder();
+    openAfterSetup=recordWithConditions&&Boolean(selectedUrl);
   }
   const firstBefore=recordWithConditions&&(availableBefore().find(item=>item.scope==='all')||availableBefore().find(item=>item.id===recordBefore[0]));
   active=null;steps=[];q('step-list').replaceChildren();
   q('case-name').value=recordingName||'Новый UI-тест';
-  q('case-url').value=recordingUrl||firstBefore?.url||standUrl||'';
+  q('case-url').value=selectedUrl||recordingUrl||firstBefore?.url||standUrls[0]||'';
   q('editor-notice').hidden=true;
   setEditorMode(recordingState==='idle'?'setup':'capture');
   editor.showModal();
   if(recordingState==='idle'){
-    if(standUrl||firstBefore)await startRecording();
+    if(standUrls.length||firstBefore)await startRecording();
     else q('case-url').focus();
   }else if(recordingState==='finished'&&recordingWorkflow==='draft'){
     await reviewRecording();
@@ -837,7 +907,8 @@ async function startRecording(){
   recordingUrl=q('case-url').value.trim();recordingName=q('case-name').value;
   recorderStarting=true;setEditorMode('capture');
   try{
-    await api('/api/recording/start','POST',{url:recordingUrl,group:recordGroup,preconditions:recordBefore,with_conditions:recordWithConditions});
+    await api('/api/recording/start','POST',{url:recordingUrl,group:recordGroup,preconditions:recordBefore,
+      with_conditions:recordWithConditions,open_after_setup:openAfterSetup});
     await recording();
   }catch(error){
     if(error.name!=='AbortError'&&recordingState==='idle')setEditorMode('setup');
@@ -1124,7 +1195,7 @@ function describeRecordedClick(step){
   return {...step,title:step.title.replace('Нажать',role==='link'?'Нажать ссылку':'Нажать кнопку')};
 }
 function paintLiveCode(captured){
-  paintRecordingCode(retainedLive(captured),recordingUrl||standUrl||demoUrl);
+  paintRecordingCode(retainedLive(captured),recordingUrl||standUrls[0]||demoUrl);
 }
 function paintRecordingCode(items,url){
   const preview=q('live-code'), output=q('live-code-output');
@@ -1518,6 +1589,7 @@ q('check-picked').addEventListener('click',work(async()=>{
 function updateRecorderEntry(){
   const draft=recordingState==='finished', recording=recordingState==='recording';
   const trigger=q('open-recorder');
+  trigger.setAttribute('aria-controls',recordingState==='idle'&&standUrls.length>1?'record-before':'editor');
   q('choose-before').hidden=trigger.disabled||draft||recording||recorderStarting||!availableBefore().length;
   const label=draft?'Открыть черновик':recording?'Вернуться к записи':'Записать тест';
   if(trigger.textContent!==label)trigger.textContent=label;
@@ -1659,11 +1731,37 @@ function confirmDiscardDraft(){
 }
 q('discard-record').addEventListener('click',confirmDiscardDraft);
 q('discard-project-draft').addEventListener('click',confirmDiscardDraft);
+async function refreshProgress(reloadCases=false){
+  clearTimeout(progressTimer);
+  const read=++progressRead;
+  try{
+    const statuses=await api('/api/runs/progress');
+    if(read!==progressRead)return;
+    const finished=Object.keys(liveStatuses).length>0&&!Object.keys(statuses).length;
+    if(finished||reloadCases)await loadCases();
+    if(read!==progressRead)return;
+    liveStatuses=statuses;paintCaseStatuses();selections();
+  }finally{
+    if(read===progressRead&&(launching===project||Object.keys(liveStatuses).length)){
+      progressTimer=setTimeout(work(refreshProgress),500);
+    }
+  }
+}
 async function startRun(selection){
   if(launching)return;
-  launching=true;selections();notice('Идёт прогон и сборка отчёта.');
-  try{const run=await api('/api/runs','POST',selection);expandedRuns.add(run.id);if(location.hash==='#runs')await loadRuns();else location.hash='runs';notice(run.error||'Прогон завершён.',Boolean(run.error));}
-  finally{launching=false;selections();}
+  const owner=project;
+  launching=owner;selections();notice('Идёт прогон и сборка отчёта.');
+  const request=api('/api/runs','POST',selection);
+  work(refreshProgress)();
+  try{
+    const run=await request;
+    expandedRuns.add(run.id);
+    if(location.hash==='#runs')await loadRuns();
+    notice(run.error||'Прогон завершён.',Boolean(run.error));
+  }finally{
+    launching=false;selections();
+    if(project===owner)await refreshProgress(true);
+  }
 }
 q('start-run').addEventListener('click',work(()=>startRun({tests:[...selected]})));
 q('run-folder').addEventListener('click',work(()=>startRun({folder:namedFolder()})));
@@ -1704,6 +1802,7 @@ function confirmDeleteRun(run,date){
       expandedRuns.delete(run.id);
       runs=runs.filter(item=>item.id!==run.id);
       paintRuns();
+      await loadCases();
       notice('Прогон удалён.');
     }
   });
