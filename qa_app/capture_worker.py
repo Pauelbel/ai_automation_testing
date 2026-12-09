@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
@@ -15,6 +16,8 @@ from .passwords import PasswordError, seal
 from .locator_options import LiveOptions, highlight_target
 from .browsers import BROWSERS, launch_browser
 from .guided import GuidedRecorder
+from .manual import redact_inputs
+from .link_visit import has_other_pages
 
 SCRIPT = Path(__file__).with_name("capture.js").read_text(encoding="utf-8")
 
@@ -57,7 +60,7 @@ def highlight_locator(page, locator, *, timeout_s=0, cancelled=None):
     return {"matches": matches, "visible": visible, "highlighted": visible}
 
 
-def service_browser_command(folder, page, select_tool, options):
+def service_browser_command(folder, page, select_tool, options, guide=None):
     request = folder / "locator-request.json"
     try:
         job = json.loads(request.read_text(encoding="utf-8"))
@@ -68,9 +71,16 @@ def service_browser_command(folder, page, select_tool, options):
         return
     try:
         origin(page.url)
+        if guide:
+            if origin(page.url) != origin(guide.url) or has_other_pages(page):
+                raise ValueError("Вернитесь на страницу стенда перед редактированием.")
+            if "mode" not in job and guide.state["phase"] != "paused":
+                raise ValueError("Приостановите запись перед редактированием.")
         lookup = {"timeout_s":job.get("locator_timeout_s", 0), "cancelled":(folder / "stop").exists}
         if "replace_steps" in job:
-            result = select_tool("pause", replacement=job["replace_steps"])
+            result = select_tool("pause", replacement=job["replace_steps"], version=job.get("version"))
+        elif "edit_step" in job:
+            result = select_tool("pause", edit=job["edit_step"], version=job["edit_step"]["version"])
         elif "options" in job:
             result = options.collect(page, Locator.model_validate(job["options"]),
                                      step_title=job.get("step_title", ""), **lookup)
@@ -93,6 +103,22 @@ def service_browser_command(folder, page, select_tool, options):
             result = select_tool(RecorderTool(mode=job["mode"]).mode)
         else:
             result = highlight_locator(page, Locator.model_validate(job["locator"]), **lookup)
+        if guide and ("inspect" in job or "proposals" in job):
+            # Locator AI also sees DOM captions, rejected selectors and candidate branches.
+            inputs = sorted({*guide.setup_inputs,*guide.recorded_inputs}, key=len, reverse=True)
+            def scrub(value):
+                if isinstance(value, str):
+                    return redact_inputs(value, inputs)
+                if isinstance(value, dict):
+                    return {k:scrub(v) for k,v in value.items()}
+                if isinstance(value, list):
+                    return [scrub(v) for v in value]
+                return value
+            if "inspect" in job:
+                result = scrub(result)
+            else:
+                result["rejected"] = scrub(result["rejected"])
+                result["model_options"] = scrub([item["locator"] for item in result["options"]])
     except ValueError as exc:
         result = {"error":str(exc)}
     except BrowserError:
@@ -101,6 +127,33 @@ def service_browser_command(folder, page, select_tool, options):
         write_snapshot(folder / "locator-result.json", {"id":job["id"], **result})
     except PermissionError:
         pass
+
+
+def edit_recorded_step(steps, edit):
+    index = edit["index"]
+    if not 0 <= index < len(steps):
+        raise ValueError("Шаг недоступен.")
+    updated = list(steps)
+    if edit.get("delete"):
+        updated.pop(index)
+        if steps[index].action == "click" and index < len(updated) and updated[index].action == "link_destination":
+            updated.pop(index)
+        return updated
+    current = steps[index]
+    patch = {k:edit[k] for k in ("title","value","locator") if k in edit}
+    if "value" in patch and current.action not in {"has_text","has_value","has_url","link_destination"}:
+        raise ValueError("У этого шага нельзя изменить ожидаемое значение.")
+    updated[index] = Step.model_validate({**current.model_dump(), **patch})
+    if "locator" in patch:
+        # The external destination check and its click share one locator during replay.
+        pair = None
+        if current.action == "link_destination":
+            pair = index-1
+        elif current.action == "click" and index+1 < len(steps) and steps[index+1].action == "link_destination":
+            pair = index+1
+        if pair is not None:
+            updated[pair] = steps[pair].model_copy(update={"locator":updated[index].locator})
+    return updated
 
 
 def capture(folder, url, channel, precondition=None, *, preconditions=None, setup=None, group=None, open_after_setup=False,
@@ -121,6 +174,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
     options = LiveOptions()
     can_merge_fill = False
     guide = None
+    selection = None
     setup_inputs = set()
     document_status = 0
 
@@ -145,21 +199,63 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
         else:
             dirty = False
 
-    def select_tool(mode, *, replacement=None):
-        nonlocal can_merge_fill
-        if guided_case is not None:
-            raise ValueError("В режиме с ИИ шаги редактируются после остановки.")
-        if replacement is not None:
+    def read_selection(*, close=False):
+        nonlocal selection, dirty
+        if selection is None:
+            return
+        data = None
+        if inspector["tool"]:
+            try:
+                data = selection.evaluate("(result,close) => {if(close) window.__qaSetTool(null); return result.data}", close)
+            except BrowserError:
+                inspector.update(tool=None, locator=None)
+                guide.state["text"] = "Страница изменилась. Выберите инструмент заново или продолжите запись."
+                dirty = True
+        if data:
+            event({"page":page,"frame":page.main_frame}, data)
+        if close or data or not inspector["tool"]:
+            selection.dispose()
+            selection = None
+
+    def select_tool(mode, *, replacement=None, edit=None, version=None):
+        nonlocal can_merge_fill, selection
+        if replacement is not None or edit is not None:
             if not inspector["paused"]:
                 raise ValueError("Запись уже возобновлена. Откройте редактор заново.")
-            updated = Scenario(name="Запись", url=start_url, steps=replacement)
-            steps[:] = updated.steps
+            if guide and (version != inspector.get("version") or inspector["tool"]):
+                raise ValueError("Шаги или инструмент изменились. Откройте редактор заново.")
+            if edit is not None:
+                if not guide:
+                    raise ValueError("Шаг недоступен.")
+                replacement = edit_recorded_step(steps,edit)
+            updated = Scenario(name="Запись", url=start_url, steps=replacement).steps if replacement else []
+            if guide:
+                guide.revise(updated, edit=edit)
+                inspector["version"] = uuid4().hex
+            else:
+                steps[:] = updated
             can_merge_fill = False
             snapshot()
             return {"updated":True}
         tool = None if mode in {"pause","record"} else mode
+        if guide:
+            if mode != "record":
+                inspector["paused"] = True
+                guide.pause()
+            elif guide.state["phase"] == "paused":
+                guide.state.update(phase="observe", token=None, text="Рассматриваю страницу после паузы.")
+                inspector["version"] = uuid4().hex
+                options.token = options.generated_token = None
+            read_selection(close=True)
         page.hide_highlight()
-        page.evaluate("mode => window.__qaSetTool(mode)", tool)
+        if guide and tool:
+            selection = page.evaluate_handle("""mode => {
+                const result={};
+                window.__qaSetTool(mode,null,data => {result.data=data});
+                return result;
+            }""", tool)
+        else:
+            page.evaluate("mode => window.__qaSetTool(mode)", tool)
         inspector.update(tool=tool, locator=None)
         if not tool:
             inspector["paused"] = mode == "pause"
@@ -171,6 +267,10 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
     def add(data, coalesce=False):
         nonlocal skipped, dirty, can_merge_fill
         step = Step.model_validate(data)
+        if guide:
+            inspector["version"] = uuid4().hex
+            if step.action in {"fill","has_value"} and step.value:
+                guide.recorded_inputs.add(step.value)
         dirty = True
         if (coalesce and can_merge_fill and steps[-1].locator == step.locator
                 and steps[-1].input_origin == step.input_origin):
@@ -188,12 +288,14 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
         frame = source["frame"]
         if not isinstance(data, dict) or not isinstance(data.get("action"),str):
             return
-        if guided_case is not None or source["page"] != page or frame != page.main_frame:
+        if source["page"] != page or frame != page.main_frame:
             return
         try:
             origin(frame.url)
             action = data["action"]
             tool = inspector["tool"]
+            if guide and (not tool or origin(frame.url) != origin(guide.url)):
+                return
             if tool:
                 if action not in {tool,"cancel"} and not (tool=="has_value" and action in {"is_checked","is_unchecked"}):
                     return
@@ -203,6 +305,13 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     return
                 if action == "pick":
                     inspector["locator"] = Locator.model_validate(data.get("locator")).model_dump()
+                    return
+                if guide and guide.link_result is not None and not guide.resume_link_failure:
+                    guide.state["text"] = "Сначала подтвердите адрес открытой ссылки, затем добавьте проверку."
+                    return
+                if guide and any(redact_inputs(str(data[k]), guide.setup_inputs) != str(data[k])
+                                 for k in ("value","targetName","locator") if data.get(k)):
+                    guide.state["text"] = "Выберите элемент без данных входа из предусловия."
                     return
             elif inspector["paused"] or action not in {"click","fill","check","uncheck","select_option","press"}:
                 return
@@ -259,6 +368,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             return
         if guide:
             guide.revision += 1
+            if inspector["paused"]:
+                guide.last_link_address = None
         can_merge_fill = False
         if inspector["tool"] or inspector["locator"]:
             inspector.update(tool=None, locator=None)
@@ -323,6 +434,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     page.remove_listener("response", remember_setup_response)
                 guide = GuidedRecorder(page, store, guided_case, guide_url, steps, add, prefs, (folder / "stop").exists,
                                        setup_inputs=setup_inputs)
+                inspector["version"] = uuid4().hex
             page.on("framenavigated", navigate)
             try:
                 if not setup or open_after_setup:
@@ -341,7 +453,10 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             while connected and not page.is_closed() and not (folder / "stop").exists() and not error:
                 try:
                     page.wait_for_timeout(120)
-                    if guide and not (folder / "stop").exists():
+                    if guide:
+                        read_selection()
+                        service_browser_command(folder, page, select_tool, options, guide)
+                    if guide and not inspector["paused"] and not (folder / "stop").exists():
                         old = guide.state.copy()
                         try:
                             guide.tick()

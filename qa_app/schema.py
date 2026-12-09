@@ -77,6 +77,15 @@ class RecorderTool(Strict):
     mode: Literal["record", "pause", "pick", "visible", "has_text", "has_value"]
 
 
+class RecordedStepEdit(Strict):
+    version: Key
+    index: int = Field(ge=0, lt=150)
+    delete: bool = False
+    title: Short | None = None
+    locator: Locator | None = None
+    value: Annotated[str, Field(max_length=2048)] | None = None
+
+
 class Step(Strict):
     action: Literal["goto", "click", "fill", "press", "check", "uncheck", "select_option", "visible", "has_text",
                     "has_value", "is_checked", "is_unchecked", "link_destination", "nonempty_text", "has_url"]
@@ -114,6 +123,7 @@ class Step(Strict):
 
 
 class CodeEdit(Strict):
+    version: Key | None = None
     source: Annotated[str, Field(max_length=160_000)]
     url: Annotated[str, Field(min_length=8, max_length=2048)]
     originals: list[Step] = Field(default_factory=list, max_length=150)

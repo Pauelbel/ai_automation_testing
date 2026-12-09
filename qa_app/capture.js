@@ -89,7 +89,7 @@
     if(node.type==='password'||/pass(word|wd)?|парол|pwd/i.test(hints))return 'password';
     return null;
   }
-  function publish(action,node,value,secret) {
+  function publish(action,node,value,secret,send=emit) {
     try {
       const field=node.matches('input,textarea,select');
       const caption=clickCaption(node);
@@ -102,30 +102,31 @@
       const credential=action==='fill'&&(node.type==='email'||node.form?.querySelector('input[type=password]')!=null||
         /username|login|логин|email|e-mail/i.test([node.name,node.id,node.autocomplete,targetName].join(' ')));
       const optionLabel=action==='select_option'?clean(node.selectedOptions[0]?.label).slice(0,55):undefined;
-      emit({action,locator:locator(node,caption),value,secret,credential,targetName,targetRole:clickRole(node),optionLabel});
+      send({action,locator:locator(node,caption),value,secret,credential,targetName,targetRole:clickRole(node),optionLabel});
     }catch { /* non-HTML or disappearing elements */ }
   }
   const controls='button,a[href],input,textarea,select,label,[role="button"],[role="link"]';
   const toolNames={pick:'Локатор', visible:'Видимость', has_text:'Текст', has_value:'Значение'};
-  let tool=null, overlay, border, tip, hovered, pressed, guidedPick;
+  let tool=null, overlay, border, tip, hovered, pressed, guidedPick, toolResult;
   const targetSize=new ResizeObserver(refreshPreview);
-  function setTool(mode, onPick=null) {
+  function setTool(mode, onPick=null, onResult=null) {
     targetSize.disconnect();
     overlay?.remove();
     hovered=pressed=null;
     guidedPick=onPick;
+    toolResult=onResult;
     tool=Object.hasOwn(toolNames,mode)?mode:null;
     if(!tool)return;
     overlay=document.createElement('qa-picker-overlay');
     overlay.style.cssText='all:initial!important;display:block!important;position:fixed!important;inset:0!important;width:100%!important;height:100%!important;pointer-events:none!important;z-index:2147483647!important';
-    if(guidedPick)overlay.style.setProperty('pointer-events','auto','important');
+    if(guidedPick||toolResult)overlay.style.setProperty('pointer-events','auto','important');
     const root=overlay.attachShadow({mode:'closed'});
     border=document.createElement('div');
     border.style.cssText='position:fixed;box-sizing:border-box;border:3px solid #ffd400;box-shadow:0 0 0 1px #544600;border-radius:4px;pointer-events:none';
     tip=document.createElement('div');
     tip.style.cssText='position:fixed;left:12px;top:12px;max-width:min(480px,85vw);padding:6px 10px;border-radius:6px;background:#252525;color:white;font:13px/1.4 system-ui;overflow-wrap:anywhere;pointer-events:none';
     root.append(border,tip);
-    (guidedPick && document.querySelector('dialog:modal') || document.documentElement).append(overlay);
+    ((guidedPick||toolResult) && document.querySelector('dialog:modal') || document.documentElement).append(overlay);
     if(overlay.showPopover){
       overlay.popover='manual';
       overlay.showPopover();
@@ -144,10 +145,10 @@
     },true);
   }
   for(const type of ['dblclick','auxclick','contextmenu','dragstart','keyup']){
-    window.addEventListener(type,event=>{if(guidedPick)consume(event);},true);
+    window.addEventListener(type,event=>{if(guidedPick||toolResult)consume(event);},true);
   }
   function pickTarget(event){
-    if(!guidedPick)return target(event.target);
+    if(!guidedPick&&!toolResult)return target(event.target);
     const node=document.elementsFromPoint(event.clientX,event.clientY).find(el=>el!==overlay);
     return node && !node.matches('iframe,frame,html,body') ? target(node) : null;
   }
@@ -206,7 +207,7 @@
     consume(e);
     if(e.key==='Escape'){
       if(guidedPick)guidedPick(null);
-      else {setTool(null);emit({action:'cancel'});}
+      else {const send=toolResult||emit;setTool(null);send({action:'cancel'});}
     }
   },true);
   window.addEventListener('click',e=>{
@@ -214,6 +215,7 @@
     consume(e);
     const node=pickTarget(e);
     if(guidedPick){if(node)guidedPick(node.control||node);return;}
+    if(!node)return;
     let action=tool,value;
     if(tool==='has_text'){
       value=(node.textContent||'').trim().replace(/\s+/g,' ');
@@ -234,8 +236,9 @@
       else value=node.value;
       if(value?.length>2048){tip.textContent='Значение длиннее 2048 символов · Esc';return;}
     }
+    const send=toolResult||emit;
     setTool(null);
-    publish(action,node,value);
+    publish(action,node,value,undefined,send);
   },true);
   function input(e) {
     if(tool||!e.isTrusted||!(e.target instanceof Element))return;

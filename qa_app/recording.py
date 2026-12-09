@@ -313,8 +313,6 @@ class BrowserRecorder:
         try:
             if self.status() != "recording":
                 raise ValueError("Запись не идёт. Откройте браузер записи.")
-            if self.guided:
-                raise ValueError("Подтвердите шаг в окне стенда. Редактор откроется после остановки.")
             request_id = uuid4().hex
             request = self.path / "locator-request.json"
             response = self.path / "locator-result.json"
@@ -362,7 +360,7 @@ class BrowserRecorder:
                         [raw["precondition"]] if raw.get("precondition") else []),
                     "with_conditions":raw.get("with_conditions", bool(raw.get("precondition")))}
 
-    def edit_code(self, source):
+    def edit_code(self, source, *, version=None):
         with self._lock:
             if self.status() != "recording":
                 raise ValueError("Запись закончилась. Откройте черновик.")
@@ -373,8 +371,10 @@ class BrowserRecorder:
                 raise ValueError("Не удалось прочитать текущие шаги записи.") from None
             if not raw["inspector"]["paused"]:
                 raise ValueError("Для редактирования приостановите запись.")
+            if self.guided and raw["inspector"].get("version") != version:
+                raise ValueError("Шаги изменились. Откройте редактор заново.")
             case = parse_recording(source, raw["url"], raw["name"], project_dir=self.path.parent, originals=originals)
-            return self.browser_command(replace_steps=[step.model_dump() for step in case.steps])
+            return self.browser_command(replace_steps=[step.model_dump() for step in case.steps], version=version)
 
     def guided_outcome(self):
         try:

@@ -20,7 +20,7 @@ from . import manual, ollama
 from .passwords import PasswordError
 from .guided import case_for_model
 from .recording import parse_recording
-from .schema import CodeEdit, ConditionAssignment, ScenarioFields
+from .schema import CodeEdit, ConditionAssignment, RecordedStepEdit, ScenarioFields
 from .schema import FolderCreate, FolderMove, FolderPlacement
 from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models, probe_model
 from .prompts import PROMPTS, prompt_info, system_prompt
@@ -175,7 +175,7 @@ def create_app(data_dir=None, channel=None):
     def preview_steps(payload:CodeEdit, recorder=Depends(get_recorder), store=Depends(get_store)):
         try:
             if payload.live:
-                return recorder.edit_code(payload.source)
+                return recorder.edit_code(payload.source, version=payload.version)
             parsed = parse_recording(payload.source, payload.url, "Редактор", project_dir=store.path.parent,
                                      originals=payload.originals)
             return {"steps":parsed.steps}
@@ -337,7 +337,7 @@ def create_app(data_dir=None, channel=None):
         if len(checked["options"]) < 2 and (choices or "search" not in context):
             context = browser_command(recorder, inspect=payload.token)
             context["failedAttempts"] = checked["rejected"]
-            context["alreadyVerified"] = [item["locator"] for item in checked["options"]]
+            context["alreadyVerified"] = checked.get("model_options", [item["locator"] for item in checked["options"]])
             try:
                 more = ollama.locators_from_dom(connection.model, context, prompt=prompt, connection=connection)
             except RuntimeError as exc:
@@ -355,6 +355,10 @@ def create_app(data_dir=None, channel=None):
     @app.post("/api/recording/tool")
     def select_tool(payload:RecorderTool, recorder=Depends(get_recorder)):
         return browser_command(recorder,mode=payload.mode)
+
+    @app.post("/api/recording/edit-step")
+    def edit_recorded_step(payload:RecordedStepEdit, recorder=Depends(get_recorder)):
+        return browser_command(recorder, edit_step=payload.model_dump(exclude_none=True))
 
     def browser_command(recorder, **command):
         try:

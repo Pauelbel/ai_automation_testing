@@ -3,7 +3,28 @@ import pytest
 from unittest.mock import patch
 
 from qa_app.ai_provider import Connection
-from qa_app.guided import case_for_model, expected_checks, propose, Proposal, table_rows
+from qa_app.capture_worker import edit_recorded_step
+from qa_app.guided import GuidedRecorder, case_for_model, expected_checks, propose, Proposal, table_rows
+from qa_app.schema import Step, WaitSettings
+
+
+def test_editing_link_keeps_destination_attached_and_deleting_it_preserves_row_boundary():
+    click = Step(action="click", title="Соцсеть", locator={"by":"css","value":"#profile"})
+    check = Step(action="link_destination", title="Адрес", value="https://example.org/",
+                 locator=click.locator)
+    label = Step(action="visible",title="Заголовок",locator={"by":"css","value":"h1"})
+    steps = [click,check,label,label]
+    guide = GuidedRecorder(None,None,"Проверить",None,steps,None,WaitSettings(),lambda:False)
+    guide.row_start = 3
+    edit = {"index":0,"locator":{"by":"test_id","value":"profile"}}
+    guide.revise(edit_recorded_step(steps,edit),edit)
+    assert steps[0].locator == steps[1].locator and steps[0].locator.by == "test_id"
+    assert guide.row_start == 3
+    delete = {"index":0,"delete":True}
+    guide.revise(edit_recorded_step(steps,delete),delete)
+    assert steps == [label,label] and guide.row_start == 1
+    guide.revise(edit_recorded_step(steps,delete),delete)
+    assert steps == [label] and guide.row_start == 0
 
 
 def test_case_rejects_credentials_before_contacting_provider():

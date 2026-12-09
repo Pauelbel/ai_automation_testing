@@ -1,5 +1,6 @@
 """One proposal per observation, one user approval per browser operation."""
 import json
+from difflib import SequenceMatcher
 import re
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -174,6 +175,7 @@ class GuidedRecorder:
         self.cancelled = cancelled
         # Values used for setup can reappear in post-login captions. Keep them only in memory.
         self.setup_inputs = sorted(setup_inputs, key=len, reverse=True)
+        self.recorded_inputs = set()
         self.state = {"phase":"observe", "number":1, "text":"Рассматриваю страницу."}
         self.document = self.frame = self.panel = self.node = None
         self.revision = 0
@@ -186,6 +188,40 @@ class GuidedRecorder:
         self.last_link_address = None
         self.rows = table_rows(case)
         self.row_index = self.row_start = 0
+        self.edited = self.resume_link_failure = False
+
+    def pause(self):
+        if self.state["phase"] == "paused":
+            return
+        self.resume_link_failure = self.state["phase"] == "link_failed"
+        self.reply = SimpleQueue()
+        self.state.update(phase="paused", token=None, text="Запись с ИИ на паузе. Для нового предложения нажмите «Продолжить».")
+        self.page.hide_highlight()
+        self.page.locator(f'iframe[data-qa-guide="{self.panel_id}"]').evaluate_all("els => els.forEach(el => el.remove())")
+        self.release()
+
+    def revise(self, updated, edit=None):
+        # Keep the current table row's boundary when earlier steps move or are deleted.
+        if edit is not None:
+            if edit.get("delete") and edit["index"] < self.row_start:
+                self.row_start -= min(len(self.steps)-len(updated), self.row_start-edit["index"])
+        elif self.row_start:
+            diff = SequenceMatcher(None, [s.model_dump_json() for s in self.steps],
+                                   [s.model_dump_json() for s in updated], autojunk=False)
+            for _, start, end, new_start, new_end in diff.get_opcodes():
+                if start < self.row_start <= end:
+                    self.row_start = new_end if end == self.row_start else min(new_end, new_start+self.row_start-start)
+                    break
+        if self.link_result and not self.resume_link_failure:
+            if not (updated and updated[-1].action == "click" and updated[-1].locator == self.step.locator):
+                self.link_result = None
+        previous_click = next((s for s in reversed(self.steps) if s.action not in CHECKS), None)
+        latest_click = next((s for s in reversed(updated) if s.action not in CHECKS), None)
+        if previous_click != latest_click:
+            self.last_link_address = None
+        self.edited = True
+        self.recorded_inputs.update(s.value for s in updated if s.value and s.action in {"fill","has_value"})
+        self.steps[:] = updated
 
     def summary(self):
         state = {k:self.state[k] for k in ("phase", "number", "text")}
@@ -230,7 +266,8 @@ class GuidedRecorder:
                     return  # A same-stand redirect replaced the document before any proposal.
                 raise ValueError("На странице не появились видимые элементы для следующего шага.") from None
             elements = self.document.evaluate("doc => doc.scan()")
-        inputs = [*self.setup_inputs, *(s.value for s in self.steps if s.action == "fill" and s.value)]
+        inputs = sorted({*self.setup_inputs,*self.recorded_inputs,
+                         *(s.value for s in self.steps if s.action == "fill" and s.value)}, key=len, reverse=True)
         for item in elements:
             item["label"] = clean(item["label"], inputs)
             for key in ("kind","host"):
@@ -240,6 +277,8 @@ class GuidedRecorder:
                     **({"expected":clean(s.value, inputs)} if s.action == "has_text" else {})}
                    for s in self.steps if s.action != "goto"]
         context = {"case":redact_inputs(self.case, self.setup_inputs), "history":history, "elements":elements}
+        if self.edited:
+            context["editor_note"] = "Пользователь редактировал черновик. Правки не исполнялись на странице. Учитывай текущее состояние элементов."
         if self.last_link_address:
             context["last_link_address_available"] = True
         if self.rows:
@@ -269,6 +308,10 @@ class GuidedRecorder:
         frame.wait_for_url("about:srcdoc", timeout=3000)
         self.panel = frame.evaluate_handle(PANEL)
         self.state.update(number=len(history)+1)
+        if self.resume_link_failure:
+            self.resume_link_failure = False
+            self.show("link_failed", self.link_failures[-1], uuid4().hex)
+            return
         if self.link_result is not None:
             self.step = Step(action="link_destination", title="Проверить адрес ссылки · " + self.expected_link[:145],
                              locator=self.step.locator, value=self.expected_link)
@@ -284,13 +327,14 @@ class GuidedRecorder:
             return
         self.show("thinking", "Модель выбирает следующий шаг…")
 
+        reply = self.reply
         def request():
             try:
-                self.reply.put(propose(self.store, context))
+                reply.put(propose(self.store, context))
             except RuntimeError as exc:
-                self.reply.put(str(exc))
+                reply.put(str(exc))
             except Exception:
-                self.reply.put("Не удалось разобрать ответ модели.")
+                reply.put("Не удалось разобрать ответ модели.")
 
         Thread(target=request, daemon=True).start()
 
@@ -490,7 +534,9 @@ class GuidedRecorder:
                 if self.link_failures:
                     self.stop("Проверки ссылок с ошибками. " + " ".join(self.link_failures))
                 else:
-                    self.show("done", "Кейс пройден. Черновик готов к просмотру.")
+                    message = ("Запись завершена. Проверьте отредактированные шаги при запуске сценария."
+                               if self.edited else "Кейс пройден. Черновик готов к просмотру.")
+                    self.show("done", message)
                 return
             if len(self.steps) >= 150:
                 raise ValueError("Достигнут лимит в 150 шагов.")

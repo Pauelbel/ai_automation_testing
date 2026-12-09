@@ -108,6 +108,36 @@ def test_internal_link_verifies_expected_address_after_separate_confirmation(rec
             assert [s.action for s in steps] == ["click","has_url"]
 
 
+def test_paused_request_cannot_replace_next_proposal(monkeypatch):
+    started, release_old, sent_old = (threading.Event() for _ in range(3))
+    def proposal(store, context):
+        if not started.is_set():
+            started.set()
+            release_old.wait(8)
+            sent_old.set()
+            return Proposal(action="blocked",target=None,value=None,reason="Устаревший ответ")
+        return Proposal(action="visible",target=context["elements"][0]["id"],value=None,reason="")
+    monkeypatch.setattr("qa_app.guided.propose",proposal)
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page=browser.new_page()
+        page.add_init_script(SCRIPT)
+        page.route("**/stand",lambda route:route.fulfill(content_type="text/html",body="<button>Next</button>"))
+        page.goto("http://stand.test/stand")
+        guide=GuidedRecorder(page,None,"Проверить кнопку",page.url,[],None,WaitSettings(),lambda:False)
+        guide.tick()
+        assert started.wait(3)
+        guide.pause()
+        release_old.set()
+        assert sent_old.wait(3)
+        guide.state.update(phase="observe")
+        guide.tick()
+        deadline=time.monotonic()+5
+        while guide.state["phase"]=="thinking" and time.monotonic()<deadline:
+            guide.tick()
+            page.wait_for_timeout(20)
+        assert guide.state["phase"]=="pending" and guide.step.action=="visible"
+
+
 @pytest.fixture
 def recording_site(tmp_path, monkeypatch):
     channel = "msedge" if os.name == "nt" else "chromium"
@@ -158,9 +188,19 @@ def recording_site(tmp_path, monkeypatch):
     def model(payload:dict):
         context = json.loads(payload["messages"][1]["content"])
         requests.append(context)
+        if "basicLocators" in context:
+            options = [dict(by=by,value=value,name="",scope="",reason="Проверенный вариант")
+                       for by,value in [("id","city"),("placeholder","Город"),("css","input#city")]]
+            return {"choices":[{"message":{"content":json.dumps({"locators":options})}}]}
         sequence = [("fill","Город","Тула"), ("click","Назад",None),
                     ("has_text","Готово","Готово"), ("done",None,None)]
-        action, label, value = sequence[len(context["history"])]
+        if context["case"].startswith("Заполнить город"):
+            actions = [s["action"] for s in context["history"]]
+            index = 0 if "fill" not in actions else 1 if "click" not in actions else 2 if "has_text" not in actions else 3
+            sequence[1] = ("click","Открыть",None)
+        else:
+            index = len(context["history"])
+        action, label, value = sequence[index]
         target = next((el["id"] for el in context["elements"] if el["label"] == label), None)
         response = dict(action=action, target=target, value=value, reason="")
         return {"choices":[{"message":{"content":json.dumps(response)}}]}
@@ -184,6 +224,77 @@ def recording_site(tmp_path, monkeypatch):
                 client.post("/api/recording/stop")
                 server.should_exit = True
                 thread.join(10)
+
+
+def test_guided_live_editor_and_tools(recording_site):
+    base, port, client, requests = recording_site
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        editor = browser.new_page()
+        editor.goto(base)
+        editor.get_by_role("button",name="По шагам с ИИ").click()
+        editor.get_by_label("Текстовый тест-кейс").fill("Заполнить город, открыть окно и проверить текст Готово.")
+        editor.get_by_role("button",name="Начать запись",exact=True).click()
+        expect(editor.locator("#record-state")).to_contain_text("Подтвердите",timeout=15000)
+        site = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0].pages[0]
+        panel = site.frame_locator('iframe[title="По шагам с ИИ"]')
+        yes = panel.get_by_role("button",name="Да",exact=True)
+        yes.click()
+        expect(panel.get_by_role("status")).to_contain_text("Открыть")
+        site.locator("#city").evaluate("input => input.title=input.value")
+        editor.get_by_role("button",name="Править шаг 2").click()
+        expect(site.locator('iframe[title="По шагам с ИИ"]')).to_have_count(0)
+        expect(site.locator("dialog")).to_be_hidden()
+        dialog = editor.locator("#live-step-dialog")
+        old_version=client.get("/api/recording").json()["inspector"]["version"]
+        dialog.get_by_label("Название шага").fill("Ввести город")
+        dialog.get_by_role("tab",name="ИИ",exact=True).click()
+        expect(dialog.get_by_role("radiogroup",name="Локаторы от ИИ").get_by_role("radio").first).to_be_visible()
+        contexts=[ctx for ctx in requests if "basicLocators" in ctx]
+        assert contexts and contexts[0]["target"]["title"]=="[данные]"
+        assert "Тула" not in json.dumps(contexts,ensure_ascii=False)
+        dialog.get_by_role("tab",name="Ручной").click()
+        dialog.get_by_label("Ручной локатор").fill("input#city")
+        dialog.get_by_role("button",name="Проверить локатор").click()
+        expect(dialog.locator("#live-step-result")).to_contain_text("подсвечен")
+        editor.locator("#apply-live-step").click()
+        expect(dialog).to_be_hidden()
+        stale=client.post("/api/recording/edit-step",json={"index":1,"version":old_version,"delete":True})
+        assert stale.status_code==409
+        for mode, selector in [("pick","#open"),("visible","#open"),("has_text","#wrong"),("has_value","#city")]:
+            editor.locator(f'button[data-tool="{mode}"]').click()
+            site.locator("qa-picker-overlay").wait_for(state="attached")
+            box = site.locator(selector).bounding_box()
+            site.mouse.click(box["x"]+5,box["y"]+5)
+            site.locator("qa-picker-overlay").wait_for(state="detached")
+            if mode=="pick":
+                expect(editor.locator("#picked-locator")).to_contain_text("#open")
+        expect(site.locator("dialog")).to_be_hidden()
+        expect(editor.locator("#live-steps tbody tr")).to_have_count(5)
+        editor.get_by_role("button",name="Удалить шаг 4").click()
+        editor.locator("#dialog-submit").click()
+        expect(editor.locator("#live-steps tbody tr")).to_have_count(4)
+        editor.locator("#edit-live-code").click()
+        source=editor.locator("#code-source")
+        expect(source).to_be_visible()
+        assert "stored_value(2)" in source.input_value() and "never-export-this" not in source.input_value()
+        source.fill(source.input_value().replace("# Ввести город","# Город заказа"))
+        editor.locator("#apply-code").click()
+        expect(editor.locator("#live-steps")).to_contain_text("Город заказа")
+        editor.get_by_role("button",name="Продолжить",exact=True).click()
+        expect(panel.get_by_role("status")).to_contain_text("Открыть")
+        expect(site.locator("dialog")).to_be_hidden()
+        yes.click()
+        expect(panel.get_by_role("status")).to_contain_text("Готово")
+        yes.click()
+        expect(editor.locator("#record-state")).to_contain_text("Запись завершена")
+        draft=client.get("/api/recording/draft").json()["case"]
+        assert [s["action"] for s in draft["steps"]] == ["goto","fill","visible","has_value","click","has_text"]
+        assert draft["steps"][1]["locator"]["value"]=="input#city" and draft["steps"][1]["value"]=="Тула"
+        assert any(any(s["title"]=="Город заказа" for s in ctx.get("history",[])) for ctx in requests)
+        editor.get_by_role("button",name="Сохранить тест",exact=True).click()
+        expect(editor.locator("#editor")).to_be_hidden()
+        key=client.get("/api/cases").json()[0]["id"]
+        assert client.post("/api/runs",json={"tests":[key],"headed":False}).json()["tests"][0]["status"]=="passed"
 
 
 @pytest.mark.parametrize("change", [None, "replace", "duplicate", "navigate", "modal", "during_click"])

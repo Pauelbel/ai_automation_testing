@@ -1270,14 +1270,35 @@ function iconButton(label,path,fn,cls){
   control.setAttribute('aria-label',label);control.title=label;
   return control;
 }
-function deleteLiveStep(i,number){
+async function pauseForStep(i){
+  if(!guidedState)return null;
+  const version=inspector?.version;
+  if(toolBusy||!version)throw Error('Дождись состояния записи.');
+  toolBusy=true;updateEditorControls();
+  try{
+    const result=await api('/api/recording/tool','POST',{mode:'pause'});
+    paintInspector(result.inspector);
+    await recording();
+    if(recordingState!=='recording'||result.inspector.version!==version||!liveSteps[i])
+      throw Error('Шаги изменились. Выбери шаг заново.');
+    return version;
+  }finally{toolBusy=false;updateEditorControls();}
+}
+async function deleteLiveStep(i,number){
   const raw=liveSteps[i], owner=project;
   if(!raw||recordingState!=='recording'||isLiveDeleted(raw,i))return;
-  openAction({heading:'Удалить шаг '+number+'?',description:'Шаг будет исключён из записи без возможности восстановления.',danger:true,
-    run:()=>{
+  const version=await pauseForStep(i);
+  const paired=version&&raw.action==='click'&&liveSteps[i+1]?.action==='link_destination';
+  openAction({heading:'Удалить шаг '+number+'?',description:paired?'Из записи будут удалены клик и связанная с ним проверка адреса перехода.':'Шаг будет исключён из записи без возможности восстановления.',danger:true,
+    run:async()=>{
       if(project!==owner||recordingState!=='recording')throw Error('Запись завершилась. Удали шаг в редакторе записи.');
       const current=liveSteps[i];
       if(!current||current.action!==raw.action||!sameLocator(current.locator,raw.locator))throw Error('Шаг изменился. Открой его заново.');
+      if(version){
+        await api('/api/recording/edit-step','POST',{version,index:i,delete:true});
+        await recording();
+        return;
+      }
       liveDeleted.set(i,{action:current.action,locator:current.locator});liveEdits.delete(i);
       paintLive(liveSteps,true);
     }
@@ -1512,8 +1533,9 @@ function liveLocatorChoices(root,original,active,title){
     return answer.locator;
   };
 }
-function openLiveStep(i,number){
+async function openLiveStep(i,number){
   const raw=liveSteps[i];if(!raw||recordingState!=='recording')return;
+  const version=await pauseForStep(i);
   liveDialogIndex=i;
   const s={...raw,...livePatch(raw,i)}, root=q('live-step-body');
   const apply=q('apply-live-step'), result=q('live-step-result');
@@ -1523,9 +1545,9 @@ function openLiveStep(i,number){
   root.append(label('Название шага',input));
   const active=()=>liveStepDialog.open&&input.isConnected&&recordingState==='recording';
   let expected;
-  if(['has_text','has_value'].includes(s.action)){
+  if(['has_text','has_value','has_url','link_destination'].includes(s.action)){
     expected=wrappingField();expected.value=s.value;expected.maxLength=2048;
-    root.append(label(s.action==='has_text'?'Ожидаемый текст':'Ожидаемое значение',expected));
+    root.append(label(({has_text:'Ожидаемый текст',has_value:'Ожидаемое значение'})[s.action]||'Ожидаемый адрес',expected));
   }
   liveStepDialog.showModal();root.scrollTop=0;input.focus();
   const resolve=s.locator?liveLocatorChoices(root,s.locator,active,input):null;
@@ -1541,8 +1563,14 @@ function openLiveStep(i,number){
       const patch={title:input.value.trim()||raw.title};
       if(locator)patch.locator=locator;
       if(expected)patch.value=expected.value;
-      updateLive(current,i,patch);
-      paintLive(liveSteps,true);liveStepDialog.close();
+      if(version){
+        await api('/api/recording/edit-step','POST',{version,index:i,...patch});
+        await recording();
+      }else{
+        updateLive(current,i,patch);
+        paintLive(liveSteps,true);
+      }
+      liveStepDialog.close();
     }catch(error){if(active())result.textContent=error.message;}
     finally{if(active())apply.disabled=false;}
   };
@@ -1559,10 +1587,10 @@ function paintLive(captured,force=false){
   if(!force&&liveSignature===signature)return;
   liveSignature=signature;
   const root=q('live-steps');
+  root.classList.toggle('guided-steps',Boolean(guidedState));
   paintLiveCode(captured);
   if(!retainedLive(captured).length){root.replaceChildren(el('p',captured.length?'В записи нет шагов.':'Жду действий в браузере.','case-section-note'));return;}
-  const columns=['№','Шаг','Локатор'];
-  if(!guidedState)columns.push('Действие');
+  const columns=['№','Шаг','Локатор','Действие'];
   const {wrap,body}=table(columns,'Шаги записи');
   let number=0;
   for(const [i,raw] of captured.entries()){
@@ -1573,7 +1601,6 @@ function paintLive(captured,force=false){
     row.insertCell().append(name);
     const code=el('code',locatorText(s.locator));code.title=code.textContent;
     row.insertCell().append(code);
-    if(guidedState)continue;
     const edit=iconButton('Править шаг '+index,'M12 20h9M4 20l4-.8L20 7l-4-4L4 15zM13 6l4 4',()=>openLiveStep(i,index),'subtle');
     edit.dataset.liveEdit=String(i);
     const remove=iconButton('Удалить шаг '+index,binPath,()=>deleteLiveStep(i,index),'subtle live-remove');
@@ -1671,7 +1698,6 @@ function updateEditorControls(){
   const mode=editor.dataset.mode, capture=mode==='capture', legacy=recordingWorkflow!=='draft';
   const busy=editorBusy||recorderStarting||stopping||mode==='loading';
   q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy||(recordWithConditions&&!inspector);
-  if(guidedState)q('capture-tools').hidden=true;
   for(const control of toolButtons)control.disabled=busy||toolBusy;
   q('close-edit').disabled=busy;
   q('delete-case').hidden=mode!=='case'||!active;
@@ -1683,9 +1709,8 @@ function updateEditorControls(){
   q('stop-record').hidden=!capture;
   q('stop-record').disabled=!capture||recordingState!=='recording'||legacy||busy;
   q('edit-live-code').disabled=busy||toolBusy||(capture&&(!inspector||recordingState!=='recording'));
-  if(capture&&guidedState)q('edit-live-code').disabled=true;
   const save=q('save-edit');
-  save.hidden=mode==='setup'||(capture&&Boolean(guidedState));
+  save.hidden=mode==='setup';
   save.disabled=busy||mode==='unavailable'||(mode==='draft'&&!steps.length)||
     (capture&&(legacy?recordingState!=='finished':recordingState!=='recording'||!retainedLive(liveSteps).length));
   const status=q('record-state');
@@ -2377,7 +2402,7 @@ q('edit-live-code').addEventListener('click',work(async()=>{
     await recording();
     if(recordingState!=='recording'||!editor.open)return;
     const items=retainedLive(liveSteps.map((s,i)=>({...s,ref:i+1})));
-    codeSession={entry:{url:recordingUrl,steps:items,preconditions:recordBefore},mode:'live',resume};
+    codeSession={entry:{url:recordingUrl,steps:items,preconditions:recordBefore},mode:'live',resume,version:result.inspector.version};
     editPython();
   }finally{toolBusy=false;updateEditorControls();}
 }));
@@ -2403,7 +2428,7 @@ q('apply-code').addEventListener('click',async()=>{
   apply.disabled=q('close-code').disabled=codeSource.readOnly=true;error.hidden=true;
   try{
     const result=await api('/api/code/steps','POST',{source:codeSource.value,url:entry.url,
-      live:mode==='live',originals:mode==='live'?[]:entry.steps});
+      live:mode==='live',version:mode==='live'?codeSession.version:undefined,originals:mode==='live'?[]:entry.steps});
     if(mode==='saved'){
       const {id,...data}=entry;
       const {id:latestId,...latest}=await api('/api/cases/'+id);

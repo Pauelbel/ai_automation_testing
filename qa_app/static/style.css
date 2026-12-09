@@ -80,6 +80,7 @@ a { color: inherit }
 .live-steps table { table-layout: fixed; background: white }
 .live-steps th:first-child { width: 37px }
 .live-steps th:nth-child(3) { width: 35% }
+.guided-steps th:nth-child(3) { width: 51% }
 .live-steps th:nth-child(3):last-child { width: 58% }
 .live-steps th:nth-child(4) { width: 86px }
 .live-steps td { padding-block: 5px; vertical-align: top }
