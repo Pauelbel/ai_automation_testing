@@ -243,12 +243,51 @@ def search_nodes(page, original, step_title, matches=None):
     return hint, targets, result["rank"]
 
 
-def match_state(page, locator, targets):
-    return locate(page, locator).evaluate_all(
-        """(nodes, targets) => ({count:nodes.length,
-          index:nodes.length===1 && nodes[0].isConnected ? targets.indexOf(nodes[0]) : -1})""",
-        targets,
-    )
+BRANCH_CONTEXT = r"""node => {
+  const container = 'article,li,tr,section,fieldset,form,dialog,.card,[role=article],[role=row],[role=listitem],[role=group]';
+  const headings = 'h1,h2,h3,h4,h5,h6,[role=heading],legend,th[scope=row],[role=rowheader]';
+  const path = [];
+  for(let el=node; el && el!==document.body && path.length<8; el=el.parentElement){
+    const part = {tag:el.localName};
+    for(const key of ['role','id','class','data-testid','data-qa','data-test','aria-label']){
+      const value=el.getAttribute(key);
+      if(value)part[key]=value.slice(0,100);
+    }
+    path.unshift(part);
+    if(el===node)continue;
+    const scoped = el.matches(container);
+    const header = scoped ? el.querySelector(headings) :
+      el.querySelector(':scope > :is('+headings+')');
+    if(!scoped && !header)continue;
+    const branch = {path};
+    if(header && (!scoped || header.closest(container)===el) && header.checkVisibility() &&
+       !header.closest('[hidden],[aria-hidden=true],[contenteditable]') &&
+       !header.querySelector('input,textarea,select,[contenteditable]')){
+      branch.heading=(header.innerText || '').trim().replace(/\s+/g,' ').slice(0,100);
+    }
+    return branch;
+  }
+  return {path};
+}"""
+
+
+def match_state(page, locator, targets, *, compare=False):
+    return locate(page, locator).evaluate_all("""(nodes, {targets, compare}) => {
+        const state = {count:nodes.length,
+            index:nodes.length===1 && nodes[0].isConnected ? targets.indexOf(nodes[0]) : -1};
+        if(compare && nodes.length>1){
+            const describe = (""" + BRANCH_CONTEXT + """);
+            const visible = n=>n.checkVisibility({visibilityProperty:true}) && n.getClientRects().length;
+            const target = targets.find(n=>nodes.includes(n) && visible(n));
+            const sample = target ? [target] : [];
+            for(const node of nodes){
+                if(node!==target && visible(node))sample.push(node);
+                if(sample.length===4)break;
+            }
+            state.matchingBranches=sample.map(n=>({...describe(n),candidateIndex:targets.indexOf(n)}));
+        }
+        return state;
+    }""", {"targets":targets, "compare":compare})
 
 
 class LiveOptions:
@@ -284,6 +323,7 @@ class LiveOptions:
         self.search = {}
         self.options = []
         self.original = original
+        self.step_title = step_title
         self.token = None
         self.generated = []
         self.generated_token = None
@@ -312,7 +352,7 @@ class LiveOptions:
 
     @staticmethod
     def _public(items):
-        return [{k:v for k,v in item.items() if k != "_target"} for item in items]
+        return [{k:v for k,v in item.items() if not k.startswith("_")} for item in items]
 
     def _basic_options(self, page, index):
         original = self.original
@@ -336,7 +376,7 @@ class LiveOptions:
             except BrowserError:
                 continue
             items.append({"locator":locator.model_dump(exclude_none=True), "reason":reason,
-                          "matches":state["count"], "_target":index})
+                          "matches":state["count"], "_target":index, "_from_dom":locator is not original})
             if len(items) == 5 or len(self.targets) > 1:
                 break
         return items
@@ -345,11 +385,25 @@ class LiveOptions:
         if not self.token or token != self.token or not any(t.is_visible() for t in self.targets):
             raise ValueError("Элемент изменился. Обнови варианты.")
         if self.search:
-            context = {"search":self.search, "candidates":[t.evaluate(ELEMENT_INFO) for t in self.targets if t.is_visible()]}
+            candidates = []
+            for index, target in enumerate(self.targets):
+                if target.is_visible():
+                    item = target.evaluate(ELEMENT_INFO)
+                    item["candidateIndex"] = index
+                    if len(self.targets) > 1:
+                        item["branch"] = target.evaluate(BRANCH_CONTEXT)
+                    candidates.append(item)
+            context = {"search":self.search, "candidates":candidates}
             if self.options and len(self.targets) == 1:
                 context.update(self.targets[0].evaluate(DOM_CONTEXT))
         else:
             context = self.targets[0].evaluate(DOM_CONTEXT)
+            context["target"]["label"] = self.targets[0].evaluate(ELEMENT_INFO)["label"]
+        context["stepTitle"] = self.step_title
+        # A user-entered CSS expression can contain arbitrary attribute values.
+        # Share CSS derived from the recorder's selector metadata.
+        context["basicLocators"] = [item["locator"] for item in self.options
+                                    if item["_from_dom"] or item["locator"]["by"] != "css"]
         if self.original.within:
             context["recordedScope"] = self.original.within.model_dump(exclude_none=True)
         return context
@@ -371,9 +425,12 @@ class LiveOptions:
                 if self.loses_scope(locator):
                     rejected.append({"locator":proposal["locator"], "needsRecordedScope":True})
                     continue
-                state = match_state(page, locator, self.targets)
+                state = match_state(page, locator, self.targets, compare=True)
                 if state["index"] < 0 or not self.targets[state["index"]].is_visible():
-                    rejected.append({"locator":proposal["locator"], "matches":state["count"], "sameTarget":False})
+                    failure = {"locator":proposal["locator"], "matches":state["count"], "sameTarget":False}
+                    if "matchingBranches" in state:
+                        failure["matchingBranches"] = state["matchingBranches"]
+                    rejected.append(failure)
                     continue
             except (BrowserError, ValueError):
                 rejected.append({"locator":proposal["locator"], "invalid":True})

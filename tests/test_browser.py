@@ -1362,6 +1362,31 @@ def test_locator_check_paints_yellow_border_over_modal():
             browser.close()
 
 
+def test_ai_receives_relevant_branches_for_ambiguous_matches():
+    from qa_app.locator_options import LiveOptions
+    from qa_app.schema import Locator
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        page.set_content("""<article><h2>Черновики</h2><button data-testid="first">Удалить</button></article>
+          <table><tr><th scope="row">Отправленные</th><td><button>Удалить</button></td></tr></table>
+          <article><h2>Посторонняя карточка</h2><input value="private"></article>""")
+        options = LiveOptions()
+        batch = options.collect(page, Locator(by="test_id", value="first"), step_title="Удалить черновик")
+        context = options.inspect(batch["token"])
+        assert context["stepTitle"] == "Удалить черновик"
+        assert any(item["value"]=="first" for item in context["basicLocators"])
+        broad = {"locator":{"by":"role","value":"button","name":"Удалить"}}
+        rejection = options.verify_proposals(page, batch["token"], [broad])["rejected"][0]
+        branches = rejection["matchingBranches"]
+        assert [(b["heading"], b["candidateIndex"]) for b in branches] == [("Черновики",0),("Отправленные",-1)]
+        assert "private" not in str(branches) and "Посторонняя карточка" not in str(branches)
+        scoped = {**broad["locator"], "within":{"by":"css","value":'article:has(h2:text-is("Черновики"))'}}
+        refined = options.verify_proposals(page, batch["token"], [{"locator":scoped}])
+        assert options.resolve(page, refined["token"], 0) == scoped
+        batch = options.collect(page, Locator.model_validate(broad["locator"]))
+        assert [c["branch"]["heading"] for c in options.inspect(batch["token"])["candidates"]] == ["Черновики","Отправленные"]
+
+
 def test_locator_stability_prefers_semantics_and_accepts_anchored_xpath():
     from qa_app.locator_options import LiveOptions
     from qa_app.schema import Locator
