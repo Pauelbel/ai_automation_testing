@@ -119,6 +119,11 @@ class FolderCreate(NamedItem):
     parent_id: Key | None = None
 
 
+class FolderPlacement(Strict):
+    parent_id: Key | None
+    before_id: Key | None = None
+
+
 class FolderMove(Strict):
     tests: list[Key] = Field(min_length=1)
     folder: Key | None

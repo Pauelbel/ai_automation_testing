@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=57">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=58">
 <script defer src="/static/manual.js?v=2"></script>
-<script defer src="/static/app.js?v=65"></script></head>
+<script defer src="/static/app.js?v=66"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -107,7 +107,6 @@
         <h2 id="folder-heading">Тесты</h2>
         <div class="row">
           <button id="run-folder" type="button" hidden>Запустить папку</button>
-          <button id="delete-folder" type="button" class="subtle" hidden>Удалить папку</button>
         </div>
       </div>
       <div id="case-pages" class="row page-controls" aria-label="Страницы автотестов"></div>
@@ -254,7 +253,10 @@
       <h2 id="before-heading">Записать с предусловием</h2>
       <p>Сначала выполнятся общие предусловия проекта, затем выбранные. В запись попадут действия после подготовки.</p>
       <p id="before-inherited"></p>
-      <label>Дополнительные предусловия <select id="before-choice" multiple size="4"></select></label>
+      <fieldset id="before-fields">
+        <legend>Дополнительные предусловия</legend>
+        <div id="before-choice"></div>
+      </fieldset>
       <div class="row dialog-actions">
         <button type="button" class="subtle" id="cancel-before">Отмена</button>
         <button type="submit">Начать запись</button>

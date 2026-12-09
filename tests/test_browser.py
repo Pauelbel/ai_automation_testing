@@ -468,7 +468,7 @@ def test_folder_workflow_with_paging_conditions_and_run(server):
             folders = {f["name"]: f for f in client.get("/api/folders").json()}
             target = folders["Оформление"]["id"]
             assert folders["Оформление"]["parent_id"] == folders["Каталог"]["id"]
-            sidebar.get_by_role("button", name="Без папки", exact=True).click()
+            sidebar.locator(".project-item[aria-pressed=true]").click()
             for item in (first, second):
                 page.get_by_role("checkbox", name="Выбрать " + item["name"], exact=True).check()
             page.locator("#assign-selected").click()
@@ -516,13 +516,13 @@ def test_recording_with_project_conditions_resumes_in_original_folder(server):
             page.get_by_role("button", name="Покупки", exact=True).click()
             page.locator("#choose-before").click()
             expect(page.locator("#before-inherited")).to_contain_text("Включить режим")
-            page.locator("#before-choice").select_option(individual["id"])
+            page.locator("#before-choice").get_by_role("checkbox",name="Проверить режим").check()
             page.locator("#record-before-form").get_by_role("button", name="Начать запись").click()
             expect(page.locator("#live-steps tbody tr")).to_have_count(1, timeout=20_000)
             page.locator("#stop-record").click()
             expect(page.get_by_role("dialog", name="Черновик теста")).to_be_visible(timeout=15_000)
             page.reload()
-            page.get_by_role("button", name="Без папки", exact=True).click()
+            page.locator("#project-list .project-item[aria-pressed=true]").click()
             page.get_by_role("button", name="Открыть черновик", exact=True).click()
             page.locator("#case-name").fill("Запись из папки")
             page.locator("#save-edit").click()
@@ -997,7 +997,7 @@ def test_record_login_redirect_and_replay_with_new_sessions(request, monkeypatch
                 expect(page.locator("#code-hint")).to_contain_text("Изменения сохранены")
                 page.locator("#close-code").click()
                 page.get_by_role("button",name="Записать с предусловием").click()
-                expect(page.locator("#before-choice")).to_have_value(before["id"])
+                expect(page.locator("#before-choice input:checked")).to_have_value(before["id"])
                 page.get_by_role("button",name="Начать запись",exact=True).click()
                 expect(page.locator("#live-steps")).to_contain_text("Включить проверку",timeout=15000)
                 expect(page.locator("#live-steps tbody tr")).to_have_count(1)
@@ -2503,3 +2503,83 @@ def test_failure_media_switches_and_single_run_report(server):
         assert client.get(f"/api/runs/{first['id']}/video/{first['tests'][0]['video']}").status_code==404
         assert client.get(f"/api/runs/{latest['id']}/report").content==latest_html.content
         assert client.get(f"/api/runs/{latest['id']}/screenshot/{failed['screenshot']}").status_code==200
+
+
+
+def test_tree_moves_folder_and_children_only_inside_its_project(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False, timeout=30) as client:
+        def make_folder(name, parent=None):
+            return client.post("/api/folders", json={"name": name, "parent_id": parent}).raise_for_status().json()["id"]
+        source, target, anchor = [make_folder(name) for name in ("Исходная ветка","Готово","Последняя")]
+        child = make_folder("Дочерняя папка", source)
+        other = client.post("/api/projects", json={"name":"Чужой проект"}).raise_for_status().json()
+        for name, fields in [("Тест ветки", {"group": child}), ("Общая подготовка", {"role":"precondition","scope":"all"})]:
+            url=base+"/demo"
+            client.post("/api/cases", json={"name":name,"url":url,
+                "steps":[{"action":"goto","title":"Открыть","value":url}], **fields}).raise_for_status()
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+            page=browser.new_page(viewport={"width":1280,"height":900})
+            page.goto(base)
+            sidebar=page.locator("#project-list")
+            own=sidebar.locator(".project-item").filter(has_not_text="Чужой проект")
+            start=sidebar.get_by_role("button",name="Исходная ветка",exact=True)
+            goal=sidebar.get_by_role("button",name="Готово",exact=True)
+            for absent in ("Все сценарии","Без папки","Условия проекта","Папки и условия"):
+                expect(sidebar.get_by_text(absent,exact=True)).to_have_count(0)
+            other_button=sidebar.get_by_role("button",name=other["name"],exact=True)
+            start.drag_to(other_button)
+            assert next(x for x in client.get("/api/folders").json() if x["id"]==source)["parent_id"] is None
+            start.drag_to(goal)
+            expect(page.locator("#notice")).to_contain_text("Папка перемещена")
+            assert next(x for x in client.get("/api/folders").json() if x["id"]==source)["parent_id"]==target
+            page.reload()
+            sidebar.get_by_role("button",name="Подпапки «Готово»",exact=True).click()
+            sidebar.get_by_role("button",name="Подпапки «Исходная ветка»",exact=True).click()
+            sidebar.get_by_role("button",name="Дочерняя папка",exact=True).click()
+            expect(page.locator("#cases")).to_contain_text("Тест ветки")
+            expect(page.locator("#before-cases")).to_contain_text("Общая подготовка")
+            start.drag_to(own)
+            expect(page.locator("#notice")).to_contain_text("Папка перемещена")
+            third=sidebar.get_by_role("button",name="Последняя",exact=True)
+            start.drag_to(third,target_position={"x":20,"y":2})
+            expect(page.locator("#notice")).to_contain_text("Папка перемещена")
+            roots=[x["id"] for x in client.get("/api/folders").json() if x["parent_id"] is None]
+            assert roots==[target,source,anchor]
+            own.click()
+            expect(page.locator("#cases")).to_contain_text("Тест ветки")
+            sidebar.get_by_role("button",name="Удалить папку «Исходная ветка»",exact=True).click()
+            page.locator("#dialog-submit").click()
+            expect(start).to_have_count(0)
+            expect(sidebar.get_by_role("button",name="Дочерняя папка",exact=True)).to_be_visible()
+
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_recording_condition_picker_has_aligned_buttons_and_no_extra_scroll(server,width):
+    base, _ = server
+    with httpx.Client(base_url=base,trust_env=False) as client:
+        for name in ("Вход", "Очень длинное дополнительное предусловие для проверки переноса текста"):
+            url=base+"/demo"
+            client.post("/api/cases",json={"name":name,"role":"precondition","url":url,
+                "steps":[{"action":"goto","title":"Открыть","value":url}]}).raise_for_status()
+        with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+            page=browser.new_page(viewport={"width":width,"height":720})
+            page.goto(base)
+            primary,arrow=page.locator("#open-recorder"),page.locator("#choose-before")
+            expect(arrow).to_be_visible()
+            a,b=primary.bounding_box(),arrow.bounding_box()
+            assert a["y"]==pytest.approx(b["y"]) and a["height"]==pytest.approx(b["height"])
+            assert a["x"]+a["width"]==pytest.approx(b["x"])
+            arrow.click()
+            dialog=page.locator("#record-before")
+            expect(dialog).to_be_visible()
+            assert dialog.evaluate("x => x.scrollWidth===x.clientWidth && x.scrollHeight===x.clientHeight")
+            checks=dialog.get_by_role("checkbox")
+            expect(checks).to_have_count(2)
+            checks.nth(0).uncheck()
+            expect(dialog.get_by_role("button",name="Начать запись")).to_be_disabled()
+            checks.nth(1).check()
+            expect(dialog.get_by_role("button",name="Начать запись")).to_be_enabled()
+            dialog.get_by_role("button",name="Отмена").click()
+            expect(dialog).to_be_hidden()

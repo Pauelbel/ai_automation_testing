@@ -57,6 +57,8 @@ class Store:
             db.execute("BEGIN IMMEDIATE")
             if "parent_id" not in {row[1] for row in db.execute("PRAGMA table_info(groups)")}:
                 db.execute("ALTER TABLE groups ADD COLUMN parent_id TEXT REFERENCES groups(id)")
+            if "position" not in {row[1] for row in db.execute("PRAGMA table_info(groups)")}:
+                db.execute("ALTER TABLE groups ADD COLUMN position INTEGER")
             db.execute("CREATE INDEX IF NOT EXISTS groups_parent ON groups(parent_id)")
             db.execute(f"CREATE INDEX IF NOT EXISTS cases_role ON cases({CASE_ROLE})")
             db.execute(f"CREATE INDEX IF NOT EXISTS cases_folder ON cases({CASE_ROLE}, {CASE_FOLDER})")
@@ -80,7 +82,7 @@ class Store:
     def groups(self):
         with self.connect() as db:
             return [{"id": key, "name": name, "parent_id": parent} for key, name, parent in db.execute(
-                "SELECT id,name,parent_id FROM groups ORDER BY rowid")]
+                "SELECT id,name,parent_id FROM groups ORDER BY coalesce(position,rowid),rowid")]
 
     @staticmethod
     def _require_folder(db, key):
@@ -96,8 +98,31 @@ class Store:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             self._require_folder(db, parent)
-            db.execute("INSERT INTO groups (id,name,parent_id) VALUES (?,?,?)", (key, name, parent))
+            position = db.execute("SELECT coalesce(max(coalesce(position,rowid)),0)+1 FROM groups WHERE parent_id IS ?", (parent,)).fetchone()[0]
+            db.execute("INSERT INTO groups (id,name,parent_id,position) VALUES (?,?,?,?)", (key, name, parent, position))
         return {"id": key, "name": name, "parent_id": parent}
+
+    def place_group(self, key, parent, before):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_folder(db, key)
+            self._require_folder(db, parent)
+            # Поднимаемся до корня, чтобы папка не попала внутрь своей ветки.
+            cursor, visited = parent, {key}
+            while cursor is not None:
+                if cursor in visited:
+                    raise ValueError("Нельзя перенести папку в себя или свою подпапку.")
+                visited.add(cursor)
+                cursor = db.execute("SELECT parent_id FROM groups WHERE id=?", (cursor,)).fetchone()[0]
+            siblings = [row[0] for row in db.execute(
+                "SELECT id FROM groups WHERE parent_id IS ? AND id<>? ORDER BY coalesce(position,rowid),rowid",
+                (parent, key))]
+            if before is not None and before not in siblings:
+                raise ValueError("Выбранная позиция не находится в этой ветке проекта.")
+            index = siblings.index(before) if before is not None else len(siblings)
+            siblings.insert(index, key)
+            db.execute("UPDATE groups SET parent_id=? WHERE id=?", (parent, key))
+            db.executemany("UPDATE groups SET position=? WHERE id=?", enumerate(siblings))
 
     def delete_group(self, key):
         with self.connect() as db:

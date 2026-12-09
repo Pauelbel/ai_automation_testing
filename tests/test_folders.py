@@ -69,3 +69,33 @@ def test_folder_pagination_atomic_moves_and_project_isolation(tmp_path):
         assert move(ids[:2], None).json() == {"moved": 2}
         assert client.post("/api/runs", json={"folder": child["id"]}).status_code == 422
         assert client.get("/api/case-page").json()["total"] == 3
+
+
+
+def test_reorder_folder_keeps_subtree_and_rejects_cross_project_and_cycles(tmp_path):
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        def folder(name, parent=None, headers=None):
+            return client.post("/api/folders", headers=headers, json={"name": name, "parent_id": parent}).json()["id"]
+
+        source, peer, target = [folder(name) for name in ("Исходная", "Сосед", "Цель")]
+        child = folder("Подпапка", source)
+        url = "https://example.test"
+        case = client.post("/api/cases", json={"name": "Тест", "group": child, "url": url,
+            "steps": [{"action": "goto", "title": "Открыть", "value": url}]}).json()["id"]
+        other_project = client.post("/api/projects", json={"name": "Другой проект"}).json()["id"]
+        foreign = folder("Чужая", headers={"X-QA-Project": other_project})
+
+        def move(key, parent=None, before=None):
+            return client.patch("/api/folders/" + key, json={"parent_id": parent, "before_id": before})
+
+        assert move(source, child).status_code == 422
+        assert move(source, foreign).status_code == 422
+        assert move(foreign, target).status_code == 422
+        assert move(source, target, peer).status_code == 422
+        assert move(source, target).status_code == 200
+        assert move(source, before=peer).status_code == 200
+        assert move(peer, before=source).status_code == 200
+        rows = client.get("/api/folders").json()
+        assert [x["id"] for x in rows if x["parent_id"] is None] == [peer, source, target]
+        assert next(x for x in rows if x["id"] == child)["parent_id"] == source
+        assert client.get("/api/cases/" + case).json()["group"] == child

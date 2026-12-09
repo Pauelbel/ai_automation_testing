@@ -13,7 +13,7 @@ const editor=q('editor');
 editor.dataset.mode='case';
 let project=null, projects=[], lastProjectTab='tests';
 let folders=[], folderView='all', casePage=1, caseTotal=0, caseRead=0;
-let caseCounts={}, folderMenuOpen=window.innerWidth>660;
+let caseCounts={}, draggedFolder=null;
 const openFolders=new Set();
 const pageSize=50;
 const settingsTabs=new Set(['browsers','ollama','prompts']);
@@ -169,9 +169,12 @@ function selectField(values, value, change){
   x.value=value; x.addEventListener('change',()=>change(x.value)); return x;
 }
 const binPath='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7';
-const specialFolders={all:'Все сценарии',unfiled:'Без папки',conditions:'Условия проекта'};
+const specialFolders={all:'Тесты проекта',unfiled:'В корне проекта'};
+const closedFolderPath='M3 7V5h7l2 2h9v13H3V7z';
+const openFolderPath='M3 19V5h7l2 2h9v4M3 19l3-8h16l-3 8H3z';
+const addFolderPath='M3 7V5h7l2 2h9v13H3V7zm9 3v7m-3.5-3.5h7';
 function folderLabel(id){
-  return specialFolders[id]||folders.find(folder=>folder.id===id)?.name||'Без папки';
+  return specialFolders[id]||folders.find(folder=>folder.id===id)?.name||'В корне проекта';
 }
 function namedFolder(){
   return Object.hasOwn(specialFolders,folderView)?null:folderView;
@@ -203,7 +206,6 @@ function folderButton(id){
   },'folder-link');
   b.dataset.folder=id;
   b.setAttribute('aria-pressed',String(folderView===id));
-  if(id==='all'||id==='conditions')return b;
   b.addEventListener('dragover',event=>{
     if(draggedCase?.role!=='test')return;
     event.preventDefault();event.dataTransfer.dropEffect='move';b.classList.add('drop-target');
@@ -212,15 +214,58 @@ function folderButton(id){
   b.addEventListener('drop',event=>{
     if(draggedCase?.role!=='test')return;
     event.preventDefault();const entry=draggedCase;endDrag();
-    work(()=>moveToFolder([entry.id],id==='unfiled'?null:id))();
+    work(()=>moveToFolder([entry.id],id))();
   });
   return b;
 }
-function folderMenu(){
-  const details=el('details',null,'folder-menu');
-  details.open=folderMenuOpen;
-  details.addEventListener('toggle',()=>{if(details.isConnected)folderMenuOpen=details.open;});
-  details.append(el('summary','Папки и условия'));
+
+function folderDropTarget(row, projectId, placement){
+  function target(event){
+    if(!draggedFolder||draggedFolder.project!==projectId||project!==projectId)return null;
+    const destination=placement(event,draggedFolder.id);
+    if(!destination||destination.target===draggedFolder.id)return null;
+    const byId=new Map(folders.map(item=>[item.id,item]));
+    for(let parent=destination.parent;parent;parent=byId.get(parent)?.parent_id){
+      if(parent===draggedFolder.id)return null;
+    }
+    return destination;
+  }
+  row.addEventListener('dragover',event=>{
+    if(!draggedFolder)return;
+    delete row.dataset.folderDrop;
+    const destination=target(event);
+    if(!destination)return;
+    event.preventDefault();event.dataTransfer.dropEffect='move';
+    row.dataset.folderDrop=destination.edge;
+  });
+  row.addEventListener('dragleave',event=>{
+    if(!row.contains(event.relatedTarget))delete row.dataset.folderDrop;
+  });
+  row.addEventListener('drop',event=>{
+    const destination=target(event);
+    if(!destination)return;
+    event.preventDefault();const {id}=draggedFolder;finishFolderDrag();
+    work(async()=>{
+      await api('/api/folders/'+id,'PATCH',{parent_id:destination.parent,before_id:destination.before});
+      if(destination.parent)openFolders.add(destination.parent);
+      await loadFolders();notice('Папка перемещена.');
+    })();
+  });
+}
+function finishFolderDrag(){
+  draggedFolder=null;
+  q('project-list').querySelectorAll('[data-folder-drop]').forEach(row=>delete row.dataset.folderDrop);
+}
+function confirmDeleteFolder(id){
+  openAction({heading:'Удалить папку «'+folderLabel(id)+'»?',danger:true,
+    description:'Тесты останутся в проекте, а подпапки поднимутся на один уровень.',
+    run:async()=>{
+      await api('/api/folders/'+id,'DELETE');
+      openFolders.delete(id);await loadFolders();
+      if(folderView===id)await selectFolder('all');
+    }});
+}
+function folderTree(){
   const children=new Map();
   for(const folder of folders){
     if(!children.has(folder.parent_id))children.set(folder.parent_id,[]);
@@ -228,37 +273,48 @@ function folderMenu(){
   }
   function branch(parent){
     const list=el('ul');
-    for(const item of children.get(parent)||[]){
+    const siblings=children.get(parent)||[];
+    for(const [index,item] of siblings.entries()){
       const li=el('li'), row=el('div',null,'folder-row');
-      if(children.has(item.id)){
-        const toggle=button(openFolders.has(item.id)?'▾':'▸',()=>{
-          openFolders.has(item.id)?openFolders.delete(item.id):openFolders.add(item.id);paintProjects();
-          q('project-list').querySelector('[data-toggle-folder="'+item.id+'"]')?.focus();
-        },'folder-toggle');
-        toggle.dataset.toggleFolder=item.id;toggle.setAttribute('aria-label','Подпапки «'+item.name+'»');
-        toggle.setAttribute('aria-expanded',String(openFolders.has(item.id)));row.append(toggle);
-      }
-      row.append(folderButton(item.id));li.append(row);
-      if(openFolders.has(item.id))li.append(branch(item.id));
+      const expanded=openFolders.has(item.id);
+      const icon=iconButton('Подпапки «'+item.name+'»',expanded?openFolderPath:closedFolderPath,()=>{
+        expanded?openFolders.delete(item.id):openFolders.add(item.id);paintProjects();
+        q('project-list').querySelector('[data-toggle-folder="'+item.id+'"]')?.focus({preventScroll:true});
+      },'folder-toggle');
+      icon.dataset.toggleFolder=item.id;
+      if(children.has(item.id))icon.setAttribute('aria-expanded',String(expanded));
+      else{icon.disabled=true;icon.setAttribute('aria-hidden','true');}
+      const name=folderButton(item.id);
+      name.draggable=true;
+      name.addEventListener('dragstart',event=>{
+        draggedFolder={id:item.id,project};
+        event.dataTransfer.setData('text/plain',item.id);event.dataTransfer.effectAllowed='move';
+      });
+      name.addEventListener('dragend',finishFolderDrag);
+      folderDropTarget(row,project,(event,source)=>{
+        const bounds=row.getBoundingClientRect(), offset=(event.clientY-bounds.top)/bounds.height;
+        if(offset<0.25)return {edge:'before',parent,target:item.id,before:item.id};
+        if(offset>0.75)return {edge:'after',parent,target:item.id,before:siblings.slice(index+1).find(x=>x.id!==source)?.id??null};
+        return {edge:'into',parent:item.id,target:item.id,before:null};
+      });
+      const add=iconButton('Создать подпапку',addFolderPath,()=>newFolder(item.id),'tree-action');
+      const remove=iconButton('Удалить папку «'+item.name+'»',binPath,()=>confirmDeleteFolder(item.id),'tree-action tree-remove');
+      add.setAttribute('aria-haspopup','dialog');remove.setAttribute('aria-haspopup','dialog');
+      row.append(icon,name,add,remove);li.append(row);
+      if(expanded&&children.has(item.id))li.append(branch(item.id));
       list.append(li);
     }
     return list;
   }
-  details.append(folderButton('all'),folderButton('unfiled'),branch(null),folderButton('conditions'),
-    button('Создать папку',()=>newFolder(null),'folder-create'));
-  if(namedFolder())details.append(button('Создать подпапку',()=>newFolder(namedFolder()),'folder-create'));
-  return details;
+  const view=el('div',null,'folder-tree');
+  view.append(branch(null));return view;
 }
 async function loadFolders(){
-  folders=await api('/api/folders');paintProjects();
+  const requested=project;
+  const response=await api('/api/folders');
+  if(project!==requested)return;
+  folders=response;paintProjects();
 }
-q('delete-folder').addEventListener('click',()=>{
-  const id=namedFolder();
-  if(!id)return;
-  openAction({heading:'Удалить папку «'+folderLabel(id)+'»?',danger:true,
-    description:'Её тесты останутся в разделе «Без папки», а подпапки поднимутся на один уровень.',
-    run:async()=>{await api('/api/folders/'+id,'DELETE');await loadFolders();await selectFolder('unfiled');}});
-});
 function pageControls(root,page,total,go){
   const pages=Math.max(1,Math.ceil(total/pageSize));root.replaceChildren();root.hidden=pages<=1;
   if(root.hidden)return;
@@ -287,15 +343,23 @@ function paintProjects(){
   const list=q('project-list');list.replaceChildren();
   for(const item of projects){
     const b=button(item.name,async()=>{
-      if(settingsTabs.has(location.hash.slice(1)))location.hash=lastProjectTab;
       if(project!==item.id)await activateProject(item.id);
+      await selectFolder('all');
+      q('project-list').querySelector('[data-project="'+item.id+'"]')?.focus({preventScroll:true});
     },'project-item');
+    b.dataset.project=item.id;
     b.setAttribute('aria-pressed',String(project===item.id));b.title=item.name;
     const remove=iconButton('Удалить проект «'+item.name+'»',binPath,()=>confirmDeleteProject(item),'project-remove');
     remove.setAttribute('aria-haspopup','dialog');
     const row=el('div',null,'project-row');
-    row.append(b,remove);list.append(row);
-    if(project===item.id)list.append(folderMenu());
+    const add=iconButton('Создать папку',addFolderPath,async()=>{
+      if(project!==item.id)await activateProject(item.id);
+      if(project===item.id)newFolder(null);
+    },'tree-action');
+    add.setAttribute('aria-haspopup','dialog');
+    row.append(b,add,remove);list.append(row);
+    folderDropTarget(row,item.id,()=>({edge:'into',parent:null,before:null}));
+    if(project===item.id)list.append(folderTree());
   }
 }
 async function activateProject(id){
@@ -458,7 +522,7 @@ function openOperation(kind,ids){
       while(parent){names.unshift(parent.name);parent=byId.get(parent.parent_id);}
       return option(x.id,names.join(' / '));
     });
-    q('folder-destination').replaceChildren(option('','Без папки'),...paths);
+    q('folder-destination').replaceChildren(option('','В корень проекта'),...paths);
   }else{
     q('assign-mode').value=cases.some(x=>x.role!=='test'&&x.scope!=='all')?'add':'remove';
     assignmentOptions();
@@ -583,11 +647,9 @@ function paintCases(){
   endDrag();
   const total=Object.values(caseCounts).reduce((sum,count)=>sum+count,0);
   q('case-count').textContent=total;
-  q('condition-tables').hidden=!['all','conditions'].includes(folderView);
-  q('folder-tests').hidden=folderView==='conditions';
+  q('condition-tables').hidden=!project;
   q('folder-heading').textContent=folderView==='all'?'Тесты':folderLabel(folderView);
   q('run-folder').hidden=['all','conditions'].includes(folderView);
-  q('delete-folder').hidden=!namedFolder();
   for(const [rootId,role,heading,empty] of caseTables){
     const visible=cases.filter(x=>x.role===role), runnable=role==='test';
     const ring=q(role+'-count');
@@ -664,14 +726,13 @@ function paintCases(){
 }
 async function loadCases(){
   const read=++caseRead;
-  const folder=folderView==='conditions'?'all':folderView;
   const [result,conditions]=await Promise.all([
-    api('/api/case-page?'+new URLSearchParams({folder,page:casePage,size:folderView==='conditions'?1:pageSize})),
+    api('/api/case-page?'+new URLSearchParams({folder:folderView,page:casePage,size:pageSize})),
     api('/api/conditions')
   ]);
   if(read!==caseRead)return;
   casePage=result.page;
-  cases=[...conditions,...(folderView==='conditions'?[]:result.items)];
+  cases=[...conditions,...result.items];
   caseCounts=result.counts;caseTotal=result.total;
   paintCases();
 }
@@ -704,17 +765,24 @@ function availableBefore(){
 q('choose-before').addEventListener('click',()=>{
   const all=availableBefore(), inherited=all.filter(item=>item.scope==='all');
   const choice=q('before-choice');
-  choice.replaceChildren(...all.filter(item=>item.scope!=='all').map(item=>option(item.id,item.name)));
-  choice.disabled=!choice.options.length;
-  if(!inherited.length&&choice.options.length)choice.options[0].selected=true;
-  choice.required=!inherited.length;
+  const additional=all.filter(item=>item.scope!=='all');
+  const submit=q('record-before-form').querySelector('[type=submit]');
+  choice.replaceChildren(...additional.map((item,index)=>{
+    const check=el('input');check.type='checkbox';check.value=item.id;
+    check.checked=!inherited.length&&index===0;
+    const name=el('span',item.name);
+    const itemLabel=el('label');itemLabel.append(name,check);return itemLabel;
+  }));
+  q('before-fields').hidden=!additional.length;
+  const syncSubmit=()=>{submit.disabled=!inherited.length&&!choice.querySelector(':checked');};
+  choice.onchange=syncSubmit;syncSubmit();
   q('before-inherited').hidden=!inherited.length;
   q('before-inherited').textContent='От проекта: '+inherited.map(item=>item.name).join(', ');
   q('record-before').showModal();
 });
 q('cancel-before').addEventListener('click',()=>q('record-before').close());
 q('record-before-form').addEventListener('submit',work(async()=>{
-  const before=[...q('before-choice').selectedOptions].map(item=>item.value);
+  const before=[...q('before-choice').querySelectorAll('input:checked')].map(item=>item.value);
   q('record-before').close();
   if(recordingState!=='idle')return;
   await openRecording(before);

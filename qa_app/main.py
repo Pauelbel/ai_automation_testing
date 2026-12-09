@@ -19,7 +19,7 @@ from . import manual, ollama
 from .passwords import PasswordError
 from .recording import parse_recording
 from .schema import CodeEdit, ConditionAssignment, ScenarioFields
-from .schema import FolderCreate, FolderMove
+from .schema import FolderCreate, FolderMove, FolderPlacement
 from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models, probe_model
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, LocatorLookup, ProjectConfig, PromptEdit, WaitSettings
@@ -124,6 +124,14 @@ def create_app(data_dir=None, channel=None):
             return store.save_group(payload.name, payload.parent_id)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+
+    @app.patch("/api/folders/{key}")
+    def place_folder(key: Key, payload: FolderPlacement, store=Depends(get_store)):
+        try:
+            store.place_group(key, payload.parent_id, payload.before_id)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"moved": True}
 
     @app.delete("/api/folders/{key}")
     @app.delete("/api/groups/{key}")
