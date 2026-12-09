@@ -33,6 +33,8 @@ is_checked/is_unchecked для флажка, visible для видимости. 
 main — основное содержимое, footer — подвал. Для ссылок выбирай kind=link.
 Названия в действиях помогают найти цель, но явно заданный ожидаемый текст проверяй буквально.
 Если передан expected_text, используй has_text с этим значением, даже когда видимый текст отличается.
+При проверке количества возьми ожидаемое число из кейса. has_text сравнивает весь текст
+счётчика с учётом оформления: при ожидаемом нуле и счётчике «(3)» ожидай «(0)».
 Если в результате перечислены две ссылки, проверь каждую отдельно в указанной области.
 Для перехода проверь признак, отличающий целевую страницу, например её заголовок в main.
 Если last_link_address_available=true и ожидается открытие страницы после клика, выбери has_url
@@ -131,6 +133,13 @@ def propose(store, context):
         try:
             proposal = Proposal.model_validate(answer, strict=True)
             target = next((el for el in context["elements"] if el["id"] == proposal.target), {})
+            if (proposal.action == "has_text" and "expected_text" not in context
+                    and re.fullmatch(r"[0-9]+", proposal.value)
+                    and re.search(r"количеств|сч[её]тчик|\bcount\b", context["case"], re.I)):
+                # Keep only the counter's decoration. The expected digits come from the proposal.
+                wrapper = re.fullmatch(r"([^0-9()]*\(\s*)[0-9]+(\s*\)[^0-9()]*)", target.get("label", ""))
+                if wrapper and not target.get("truncated"):
+                    proposal.value = wrapper[1] + proposal.value + wrapper[2]
             if "expected_text" in context and not context["history"] and (
                     proposal.action != "has_text" or proposal.value != context["expected_text"]
             ) and proposal.action != "blocked":

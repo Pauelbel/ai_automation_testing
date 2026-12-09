@@ -68,3 +68,13 @@ def test_explicit_expected_heading_is_not_translated_to_match_page():
     with patch("qa_app.guided.ProjectConnections.get", return_value=Connection("fixture", "http://localhost/v1")), \
          patch("qa_app.guided.complete", side_effect=[guessed, dict(guessed,value="О нас")]):
         assert propose(None, context).value == "О нас"
+
+
+@pytest.mark.parametrize("label,formatted",[("(3)","(0)"),("My Cart (3)","My Cart (0)")])
+def test_counter_uses_expected_digits_even_when_the_displayed_count_is_wrong(label, formatted):
+    context = {"case":"Количество товаров равно нулю", "history":[],
+               "elements":[{"id":1,"kind":"span","label":label}]}
+    expected = dict(action="has_text", target=1, value="0", reason="")
+    with patch("qa_app.guided.ProjectConnections.get", return_value=Connection("fixture", "http://localhost/v1")), \
+         patch("qa_app.guided.complete", return_value=expected):
+        assert propose(None, context).value == formatted
