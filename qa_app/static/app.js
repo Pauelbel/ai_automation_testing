@@ -343,9 +343,14 @@ function paintProjects(){
   const list=q('project-list');list.replaceChildren();
   for(const item of projects){
     const b=button(item.name,async()=>{
-      if(project!==item.id)await activateProject(item.id);
-      await selectFolder('all');
-      q('project-list').querySelector('[data-project="'+item.id+'"]')?.focus({preventScroll:true});
+      if(project===item.id)await selectFolder('all');
+      else{
+        location.hash='tests';
+        await activateProject(item.id);
+      }
+      if(project===item.id&&location.hash==='#tests'){
+        q('project-list').querySelector('[data-project="'+item.id+'"]')?.focus({preventScroll:true});
+      }
     },'project-item');
     b.dataset.project=item.id;
     b.setAttribute('aria-pressed',String(project===item.id));b.title=item.name;
