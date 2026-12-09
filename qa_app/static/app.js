@@ -683,12 +683,14 @@ function paintCaseFolders(){
   }
 }
 const statusLabels={queued:'В очереди',running:'Выполняется',passed:'Пройден',failed:'Ошибка'};
+const resultPaths={passed:'M5 12l4.5 5L19 6.5',failed:'M6 6l12 12M18 6L6 18'};
 function paintCaseStatuses(){
   for(const icon of q('cases').querySelectorAll('[data-case-status]')){
     const id=icon.dataset.caseStatus, status=liveStatuses[id]||lastStatuses[id]||'';
     if(icon.dataset.state===status)continue;
     icon.dataset.state=status;icon.hidden=!status;
-    icon.textContent=({queued:'◷',passed:'✓',failed:'×'})[status]||'';
+    icon.textContent=status==='queued'?'◷':'';
+    if(resultPaths[status])icon.append(pathIcon(resultPaths[status]));
     icon.title=statusLabels[status]||'';
     icon.setAttribute('aria-label',icon.title);
   }
@@ -1227,11 +1229,15 @@ function paintRecordingCode(items,url){
     output.textContent='Проверь действие и локатор в редакторе шагов.';
   }
 }
-function iconButton(label,path,fn,cls){
-  const control=button(null,fn,'icon-button '+cls);
+function pathIcon(path){
   const ns='http://www.w3.org/2000/svg', icon=document.createElementNS(ns,'svg'), stroke=document.createElementNS(ns,'path');
   icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('aria-hidden','true');
-  stroke.setAttribute('d',path);icon.append(stroke);control.append(icon);
+  stroke.setAttribute('d',path);icon.append(stroke);
+  return icon;
+}
+function iconButton(label,path,fn,cls){
+  const control=button(null,fn,'icon-button '+cls);
+  control.append(pathIcon(path));
   control.setAttribute('aria-label',label);control.title=label;
   return control;
 }
