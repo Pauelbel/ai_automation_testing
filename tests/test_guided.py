@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from qa_app.ai_provider import Connection
 from qa_app.capture_worker import edit_recorded_step
-from qa_app.guided import GuidedRecorder, case_for_model, expected_checks, propose, Proposal, table_rows
+from qa_app.guided import GuidedRecorder, case_for_model, constrain_table_row, expected_checks, propose, Proposal, table_rows
 from qa_app.schema import Step, WaitSettings
 
 
@@ -51,7 +51,8 @@ def test_pasted_table_pairs_actions_with_expected_results():
              "Отображается непустой текст", "2", "Нажать ссылку", "Открылась главная"]
     fragmented = "\n\n".join("|   |\n| - |\n\n" + cell for cell in cells)
     markdown = "| № | Действие | Ожидаемый результат |\n|---|---|---|\n| 1 | Проверить описание | Отображается непустой текст |\n| 2 | Нажать ссылку | Открылась главная |"
-    for case in (fragmented, markdown):
+    spreadsheet = "\n".join("\t".join(cells[i:i+3]) for i in range(0, len(cells), 3))
+    for case in (fragmented, markdown, spreadsheet, "```text\n"+markdown+"\n```"):
         assert table_rows(case) == [(cells[4], cells[5]), (cells[7], cells[8])]
         assert expected_checks(case) == 2
     assert table_rows(fragmented + "\nЕщё одно условие") == []
@@ -65,8 +66,24 @@ def test_invalid_keypress_is_replanned_before_becoming_a_proposal():
     valid = dict(invalid, action="click")
     with patch("qa_app.guided.ProjectConnections.get", return_value=Connection("fixture", "http://localhost/v1")), \
          patch("qa_app.guided.complete", side_effect=[invalid, valid]) as chat:
-        assert propose(None, {"case":"Нажми кнопку", "history":[], "elements":[]}).action == "click"
+        assert propose(None, {"case":"Нажми кнопку", "history":[], "elements":[{"id":1,"kind":"button"}]}).action == "click"
         assert chat.call_count == 2
+
+
+def test_named_navigation_requires_both_caption_and_region():
+    context = {"history":[], "elements":[
+        {"id":0,"kind":"link","label":"Search","region":"sidebar"},
+        {"id":1,"kind":"link","label":"About Us","region":"header"},
+        {"id":2,"kind":"link","label":"About Us","region":"sidebar"}]}
+    constrain_table_row(context, 'Нажать на ссылку "О нас" в левом меню', 'Открылась страница "О нас"')
+    assert context["allowed_targets"] == [2]
+    assert context["allowed_actions"] == ["click"]
+
+
+def test_functional_link_check_can_still_propose_clicks():
+    context = {"history":[], "elements":[]}
+    constrain_table_row(context, "Проверить работу ссылок на социальные сети", "Отображаются страницы соцсетей")
+    assert "allowed_actions" not in context
 
 
 @pytest.mark.parametrize("action,value", [("has_text","Описан"),("done",None),("check",None)])

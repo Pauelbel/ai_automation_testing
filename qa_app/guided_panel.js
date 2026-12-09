@@ -23,7 +23,8 @@
       message.textContent = text;
       buttons.replaceChildren();
       buttons.hidden = !token;
-      const choices = phase === 'link_failed' ? [['continue','Продолжить'],['finish','Открыть черновик']] :
+      const choices = phase === 'planning_failed' ? [['retry','Повторить предложение'],['finish','Открыть черновик']] :
+        phase === 'link_failed' ? [['continue','Продолжить'],['finish','Открыть черновик']] :
         canPick ? [['confirm','Да'],['pick','Выбрать другой элемент']] : [['confirm','Да']];
       if (token) for (const [action,label] of choices) {
         const button = document.createElement('button');

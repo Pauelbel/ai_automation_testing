@@ -44,6 +44,7 @@ main — основное содержимое, footer — подвал. Для 
 случайного товара или текст шапки в качестве доказательства открытия главной.
 check/uncheck означает изменение флажка. Это не проверка результата.
 Если передана строка таблицы, выполни только эту строку; history относится к ней.
+allowed_actions и allowed_targets ограничивают допустимые предложения для текущей строки.
 previous_rows служит контекстом. Проверка в предыдущей строке не засчитывается в текущей.
 Если history пуст и действие строки — проверка, предложи её, даже если раньше проверял тот же элемент.
 После подтверждения действия и всех ожидаемых результатов строки ответь done. Не повторяй уже выполненное.
@@ -91,7 +92,9 @@ def table_rows(case):
         line = line.strip()
         if not line or re.fullmatch(r"[|:\s-]+", line):
             continue
-        parts = line.strip("|").split("|") if line.startswith("|") and line.endswith("|") else [line]
+        if re.fullmatch(r"```(?:text|markdown)?", line, re.I):
+            continue
+        parts = line.strip("|").split("|") if line.startswith("|") and line.endswith("|") else line.split("\t")
         cells.extend(part.strip() for part in parts)
     if [s.casefold() for s in cells[:3]] != ["№", "действие", "ожидаемый результат"]:
         return []
@@ -119,6 +122,46 @@ def expected_checks(case):
     return max(int(len(stated) < len(clauses)), sum(bool(re.search(cues, clause, re.I)) for clause in stated))
 
 
+def constrain_table_row(context, action, result):
+    """Limit unambiguous single-link instructions to the requested link, then its check."""
+    history = context["history"]
+    assertion_actions = sorted((CHECKS - {"link_destination"}) | {"done"})
+    if (re.match(r"^(?:проверить|проверьте|проверь|verify|assert)\b", action, re.I)
+            and re.match(r"^(?:отобража\w*|вид\w*|количество|показан\w*)\b", result, re.I)
+            and not re.search(r"\b(?:работ\w*|наж\w*|клик\w*|введ\w*|click|press|fill)\b", action, re.I)):
+        context["allowed_actions"] = assertion_actions
+        return
+    if not re.match(r"^наж(?:ать|мите|ми)\s+(?:на\s+)?ссылку\b", action, re.I) or re.search(
+            r"[,;]|\s(?:и|затем|потом)\s", action, re.I):
+        return
+    if any(s["action"] == "click" for s in history):
+        navigated = re.fullmatch(r'(?:повторно\s+)?открылась\s+(?:главная\s+)?страница(?:\s+магазина|\s+[«"“][^»"”]+[»"”])?[.!]?', result, re.I)
+        if navigated and context.get("last_link_address_available"):
+            context["allowed_actions"] = ["has_url"]
+        elif navigated and any(s["action"] in {"has_url","link_destination"} for s in history):
+            context["allowed_actions"] = ["done"]
+        else:
+            context["allowed_actions"] = assertion_actions
+        return
+    links = [el for el in context["elements"] if el["kind"] == "link"]
+    for pattern, region in [(r"боков\w* меню|лев\w* меню", "sidebar"),
+                            (r"верхн\w* част\w* страниц\w*|в шапке", "header"),
+                            (r"цепочк\w* навигац", "breadcrumb")]:
+        if re.search(pattern, action, re.I):
+            links = [el for el in links if el.get("region") == region]
+            break
+    caption = re.search(r'[«"“]([^»"”]+)[»"”]', action)
+    name = caption[1].strip().casefold() if caption else None
+    if not name and re.search(r"ссылку главн\w* страниц", action, re.I):
+        name = "главная"
+    if name:
+        aliases = {"о нас":{"about us","about"}, "главная":{"home","главная страница"}}
+        names = {name, *aliases.get(name, ())}
+        links = [el for el in links if el["label"].casefold() in names]
+    context["allowed_targets"] = [el["id"] for el in links]
+    context["allowed_actions"] = ["click"]
+
+
 def propose(store, context):
     connection = ProjectConnections().get(store)
     if not connection.model or connection.needs_key:
@@ -133,7 +176,14 @@ def propose(store, context):
         answer = complete(connection, messages, Proposal.model_json_schema())
         try:
             proposal = Proposal.model_validate(answer, strict=True)
+            if proposal.action != "blocked":
+                if "allowed_actions" in context and proposal.action not in context["allowed_actions"]:
+                    raise ValueError("Для текущей строки допустимы действия: " + ", ".join(context["allowed_actions"]))
+                if "allowed_targets" in context and proposal.target not in context["allowed_targets"]:
+                    raise ValueError("Выбери ссылку с указанным названием в нужной области из allowed_targets.")
             target = next((el for el in context["elements"] if el["id"] == proposal.target), {})
+            if proposal.target is not None and not target:
+                raise ValueError("Нет элемента с таким id в текущем снимке страницы.")
             if (proposal.action == "has_text" and "expected_text" not in context
                     and re.fullmatch(r"[0-9]+", proposal.value)
                     and re.search(r"количеств|сч[её]тчик|\bcount\b", context["case"], re.I)):
@@ -161,7 +211,8 @@ def propose(store, context):
             return proposal
         except ValueError as exc:
             if attempt:
-                raise RuntimeError("Модель дважды вернула некорректное действие, цель или значение.") from None
+                detail = " " + str(exc) if type(exc) is ValueError else ""
+                raise RuntimeError("Модель дважды вернула некорректное действие, цель или значение." + detail) from None
             messages.append({"role":"user", "content": (str(exc) + " " if type(exc) is ValueError else "") +
                 "Исправь формат предыдущего предложения. Кнопка: click, target=id, value=null. "
                 "check только для флажка. has_url после внутренней ссылки: target=null, value=null. "
@@ -225,6 +276,8 @@ class GuidedRecorder:
 
     def summary(self):
         state = {k:self.state[k] for k in ("phase", "number", "text")}
+        if self.rows:
+            state.update(row=self.row_index+1, total_rows=len(self.rows))
         if state["phase"] == "pending" and self.step.action not in {"link_destination","has_url"}:
             state["text"] = self.step.title
         return state
@@ -293,6 +346,7 @@ class GuidedRecorder:
             previous = sum(s.action != "goto" for s in self.steps[:self.row_start])
             context["previous_rows"] = history[:previous]
             context["history"] = history[previous:]
+            constrain_table_row(context, redact_inputs(action, self.setup_inputs), redact_inputs(result, self.setup_inputs))
         self.frame = page.evaluate_handle("""id => {
           const el = document.createElement('iframe');
           el.dataset.qaGuide=id;
@@ -513,11 +567,11 @@ class GuidedRecorder:
                 proposal = self.reply.get_nowait()
             except Empty:
                 return
-            if isinstance(proposal, str):
-                raise ValueError(proposal)
-            if proposal.action in {"done", "blocked"}:
-                if proposal.action == "blocked":
-                    raise ValueError(proposal.reason or "Модель не нашла следующий шаг.")
+            if isinstance(proposal, str) or proposal.action == "blocked":
+                reason = proposal if isinstance(proposal, str) else proposal.reason or "Модель не нашла следующий шаг."
+                self.show("planning_failed", redact_inputs(reason, self.setup_inputs), uuid4().hex)
+                return
+            if proposal.action == "done":
                 if self.rows:
                     if not any(s.action in CHECKS for s in self.steps[self.row_start:]):
                         raise ValueError(f"Модель завершила пункт {self.row_index+1} без проверки ожидаемого результата.")
@@ -528,9 +582,11 @@ class GuidedRecorder:
                         self.state.update(phase="observe", text=f"Рассматриваю пункт {self.row_index+1}.")
                         return
                 if sum(s.action in CHECKS for s in self.steps) < expected_checks(self.case):
-                    raise ValueError("Модель завершила кейс до записи всех ожидаемых проверок.")
+                    self.show("planning_failed", "Модель завершила кейс до записи всех ожидаемых проверок.", uuid4().hex)
+                    return
                 if not any(s.action != "goto" for s in self.steps):
-                    raise ValueError("Модель завершила кейс до первого шага.")
+                    self.show("planning_failed", "Модель завершила кейс до первого шага.", uuid4().hex)
+                    return
                 if self.link_failures:
                     self.stop("Проверки ссылок с ошибками. " + " ".join(self.link_failures))
                 else:
@@ -554,6 +610,13 @@ class GuidedRecorder:
             decision = self.panel.evaluate("panel => panel.take()")
             if decision:
                 self.decision(**decision)
+        elif phase == "planning_failed":
+            decision = self.panel.evaluate("panel => panel.take()")
+            if decision and decision["token"] == self.state.get("token"):
+                if decision["action"] == "retry":
+                    self.state.update(phase="observe", token=None)
+                elif decision["action"] == "finish":
+                    self.stop(self.state["text"])
         elif phase == "link_failed":
             decision = self.panel.evaluate("panel => panel.take()")
             if decision and decision["token"] == self.state.get("token"):

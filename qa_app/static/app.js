@@ -1176,7 +1176,7 @@ q('edit-case').addEventListener('submit',work(async()=>{
   if(editorBusy)return;
   const mode=editor.dataset.mode;
   if(mode==='setup'){await startRecording();return;}
-  if(q('save-edit').disabled)return;
+  if(q('save-edit').disabled || (mode==='capture' && (guidedState || guidedCase!==null)))return;
   if(mode==='capture'&&recordingState==='recording'){await stopRecording(true);return;}
   editorBusy=true;updateEditorControls();
   try {
@@ -1710,8 +1710,8 @@ function updateEditorControls(){
   q('stop-record').disabled=!capture||recordingState!=='recording'||legacy||busy;
   q('edit-live-code').disabled=busy||toolBusy||(capture&&(!inspector||recordingState!=='recording'));
   const save=q('save-edit');
-  save.hidden=mode==='setup';
-  save.disabled=busy||mode==='unavailable'||(mode==='draft'&&!steps.length)||
+  save.hidden=mode==='setup'||(capture&&Boolean(guidedState||guidedCase));
+  save.disabled=save.hidden||busy||mode==='unavailable'||(mode==='draft'&&!steps.length)||
     (capture&&(legacy?recordingState!=='finished':recordingState!=='recording'||!retainedLive(liveSteps).length));
   const status=q('record-state');
   let message='';
@@ -1731,6 +1731,7 @@ function updateEditorControls(){
   if(guidedState && (capture||mode==='draft')){
     message=guidedState.text;
     if(guidedState.phase!=='done')message='Шаг '+guidedState.number+' · '+message;
+    if(guidedState.row && guidedState.phase!=='stopped')message='Пункт '+guidedState.row+' из '+guidedState.total_rows+' · '+message;
     if(guidedState.phase==='stopped')message='Кейс остановлен · '+message;
     if(capture && guidedState.phase==='pending')message+=' Подтвердите шаг в окне стенда.';
   }

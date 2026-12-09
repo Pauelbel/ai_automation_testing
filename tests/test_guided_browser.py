@@ -23,6 +23,58 @@ from qa_app.schema import Step, WaitSettings
 pytestmark = pytest.mark.skipif(os.getenv("QA_BROWSER_SMOKE") != "1", reason="Needs installed browser")
 
 
+def test_named_link_rejects_search_and_can_resume_before_assertion(monkeypatch):
+    from qa_app.ai_provider import Connection
+
+    monkeypatch.setattr("qa_app.guided.ProjectConnections.get", lambda *_: Connection("fixture", "http://localhost/v1"))
+    # IDs in the original snapshot: header Search, header About Us, sidebar About Us.
+    answers = iter([("click", 0), ("click", 2), ("click", 1), ("done", None),
+                    ("has_url", None), ("done", None), ("has_text", 0), ("done", None)])
+    def complete(*args):
+        action, target = next(answers)
+        return dict(action=action, target=target, value="About Us" if action == "has_text" else None, reason="")
+    monkeypatch.setattr("qa_app.guided.complete", complete)
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page()
+        page.add_init_script(SCRIPT)
+        page.route("**/stand", lambda r:r.fulfill(content_type="text/html", body=
+                   '<header><a href="/search">Search</a><a href="/about">About Us</a></header>'
+                   '<aside><a href="/about">About Us</a></aside>'))
+        page.route("**/about", lambda r:r.fulfill(content_type="text/html", body='<main><h1>About Us</h1></main>'))
+        page.goto("http://stand.test/stand")
+        case = ('| № | Действие | Ожидаемый результат |\n'
+                '| 1 | Нажать на ссылку "О нас" в левом меню | Открылась страница "О нас" |\n'
+                '| 2 | Проверить заголовок страницы | Отображается заголовок "About Us" |')
+        steps = []
+        guide = GuidedRecorder(page,None,case,page.url,steps,lambda s:steps.append(Step.model_validate(s)),
+                               WaitSettings(),lambda:False)
+        def navigated(frame):
+            if frame == page.main_frame:
+                guide.revision += 1
+        page.on("framenavigated", navigated)
+        panel = page.frame_locator('iframe[title="По шагам с ИИ"]')
+        def until(phase):
+            deadline = time.monotonic()+5
+            while time.monotonic()<deadline:
+                guide.tick()
+                if guide.state["phase"] == phase:
+                    return
+                page.wait_for_timeout(20)
+            pytest.fail(str(guide.summary()))
+        until("pending")
+        assert "About Us (боковое меню)" in guide.step.title
+        panel.get_by_text("Да",exact=True).click()
+        until("planning_failed")
+        assert page.url.endswith("/about") and [s.action for s in steps] == ["click"]
+        panel.get_by_text("Повторить предложение").click()
+        for action in ("has_url", "has_text"):
+            until("pending")
+            assert guide.step.action == action
+            panel.get_by_text("Да",exact=True).click()
+        until("done")
+        assert [s.action for s in steps] == ["click","has_url","has_text"]
+
+
 def test_table_waits_for_visible_content_and_records_description(monkeypatch):
     contexts = []
 
@@ -345,6 +397,11 @@ def test_guided_confirmation_draft_and_replay(recording_site, change):
         yes.dblclick()
         expect(site.locator("#city")).to_have_value("Тула")
         expect(panel.get_by_role("status")).to_contain_text("Назад")
+        if change is None:
+            expect(editor.locator("#save-edit")).to_be_hidden()
+            editor.locator("#edit-case").evaluate("form => form.requestSubmit()")
+            assert client.get("/api/recording").json()["status"] == "recording"
+            assert client.get("/api/cases").json() == []
         panel.get_by_role("button", name="Выбрать другой элемент").click()
         # The picker's transparent shield also covers embedded frames.
         site.locator("qa-picker-overlay").wait_for(state="attached")
