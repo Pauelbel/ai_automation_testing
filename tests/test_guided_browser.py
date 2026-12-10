@@ -63,8 +63,28 @@ def test_named_link_rejects_search_and_can_resume_before_assertion(monkeypatch):
             pytest.fail(str(guide.summary()))
         until("pending")
         assert "About Us (боковое меню)" in guide.step.title
+        frame = page.locator("qa-guide-panel")
+        initial = frame.bounding_box()
+        handle = panel.locator("strong").bounding_box()
+        x, y = handle["x"]+10, handle["y"]+6
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x+125-initial["x"], y+120-initial["y"], steps=12)
+        page.mouse.up()
+        expect(frame).to_have_css("left", "125px")
+        expect(frame).to_have_css("top", "120px")
+        guide.tick()
+        assert guide.state["phase"] == "pending" and steps == []
+        frame.get_by_role("group").press("ArrowRight")
+        expect(frame).to_have_css("left", "141px")
         panel.get_by_text("Да",exact=True).click()
         until("planning_failed")
+        expect(frame).to_have_css("left", "141px")
+        expect(frame).to_have_css("top", "120px")
+        page.set_viewport_size({"width":420,"height":230})
+        bounds = frame.bounding_box()
+        assert bounds["x"] >= 0 and bounds["x"]+bounds["width"] <= 421
+        assert bounds["y"] >= 0 and bounds["y"]+bounds["height"] <= 231
         assert page.url.endswith("/about") and [s.action for s in steps] == ["click"]
         panel.get_by_text("Повторить предложение").click()
         for action in ("has_url", "has_text"):

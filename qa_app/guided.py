@@ -233,6 +233,7 @@ class GuidedRecorder:
         self.observed_revision = None
         self.reply = SimpleQueue()
         self.panel_id = uuid4().hex
+        self.panel_position = None
         self.expected_link = None
         self.link_result = None
         self.link_failures = []
@@ -248,7 +249,7 @@ class GuidedRecorder:
         self.reply = SimpleQueue()
         self.state.update(phase="paused", token=None, text="Запись с ИИ на паузе. Для нового предложения нажмите «Продолжить».")
         self.page.hide_highlight()
-        self.page.locator(f'iframe[data-qa-guide="{self.panel_id}"]').evaluate_all("els => els.forEach(el => el.remove())")
+        self.remove_panel()
         self.release()
 
     def revise(self, updated, edit=None):
@@ -297,6 +298,15 @@ class GuidedRecorder:
                 handle.dispose()
         self.document = self.frame = self.panel = self.node = None
 
+    def remove_panel(self):
+        position = self.page.locator(f'iframe[data-qa-guide="{self.panel_id}"]').evaluate_all("""els => {
+            const rect = els.find(el => el.dataset.moved && !el.parentElement.hidden)?.getBoundingClientRect();
+            for (const el of els) (el.closest('qa-guide-panel') || el).remove();
+            return rect && [rect.left, rect.top];
+        }""")
+        if position:
+            self.panel_position = position
+
     def observe(self):
         page = self.page
         if origin(page.url) != origin(self.url):
@@ -304,7 +314,7 @@ class GuidedRecorder:
         if has_other_pages(page):
             raise ValueError("Открылась другая вкладка. Продолжите в ручном режиме.")
         # Back/forward cache may restore the old panel after its JS handles expired.
-        page.locator(f'iframe[data-qa-guide="{self.panel_id}"]').evaluate_all("els => els.forEach(el => el.remove())")
+        self.remove_panel()
         self.release()
         self.observed_revision, self.observed_url = self.revision, page.url
         self.document = page.evaluate_handle(PAGE)
@@ -347,15 +357,8 @@ class GuidedRecorder:
             context["previous_rows"] = history[:previous]
             context["history"] = history[previous:]
             constrain_table_row(context, redact_inputs(action, self.setup_inputs), redact_inputs(result, self.setup_inputs))
-        self.frame = page.evaluate_handle("""id => {
-          const el = document.createElement('iframe');
-          el.dataset.qaGuide=id;
-          el.title='По шагам с ИИ'; el.setAttribute('sandbox','allow-scripts');
-          el.srcdoc='<!doctype html><html><head></head><body></body></html>';
-          el.style.cssText='position:fixed!important;bottom:8px;right:8px;width:min(400px,95vw);height:88px;border:0;border-radius:10px;z-index:2147483647;background:white;box-shadow:0 2px 14px #0003';
-          (document.querySelector('dialog:modal') || document.documentElement).append(el);
-          return el;
-        }""", self.panel_id).as_element()
+        self.frame = self.document.evaluate_handle("(doc,args) => doc.mountPanel(args)",
+                {"id": self.panel_id, "position": self.panel_position}).as_element()
         frame = self.frame.content_frame()
         if frame is None:
             raise ValueError("Не удалось открыть панель подтверждения на стенде.")
@@ -395,10 +398,14 @@ class GuidedRecorder:
     def show(self, phase, text, token=None):
         self.state.update(phase=phase, text=text, token=token)
         if self.panel:
-            height = self.panel.evaluate("(panel,data) => panel.show(data)",
+            size = self.panel.evaluate("(panel,data) => panel.show(data)",
                                          {**self.state, "canPick":self.link_result is None and
                                           not (phase == "pending" and self.step.action == "has_url")})
-            self.frame.evaluate("(el,h) => el.style.height=h+'px'", height)
+            self.frame.evaluate("""(el,size) => {
+                const style=el.parentElement.style;
+                style.setProperty('--guide-height',size.height+'px');
+                style.setProperty('--grip-height',size.gripHeight+'px');
+            }""", size)
 
     def verify_document(self):
         if self.cancelled():
@@ -457,10 +464,11 @@ class GuidedRecorder:
         self.page.hide_highlight()
         highlight_target(self.page, found)
         self.frame.evaluate("""(el,node) => {
-          el.hidden=false;
+          el.parentElement.hidden=false;
+          if(el.dataset.moved) return;
           const r=node.getBoundingClientRect();
           const above=r.top>innerHeight/2;
-          el.style.top=above?'8px':'auto'; el.style.bottom=above?'auto':'8px';
+          el.parentElement.style.top=above?'8px':'auto'; el.parentElement.style.bottom=above?'auto':'8px';
         }""", self.node)
         text = title + (f" → «{p.value}»" if p.value is not None else "")
         if self.expected_link:
@@ -473,6 +481,14 @@ class GuidedRecorder:
         # Consume the displayed proposal before touching the page, including on failure.
         self.state.update(phase="applying", token=None)
         self.verify_document()
+        # A confirmed navigation can destroy the current frame before the next observation.
+        if action == "confirm":
+            position = self.frame.evaluate("""el => {
+                const rect=el.getBoundingClientRect();
+                return el.dataset.moved ? [rect.left,rect.top] : null;
+            }""")
+            if position:
+                self.panel_position = position
         if self.step.action == "has_url":
             if action != "confirm" or self.step.value != self.last_link_address:
                 raise ValueError(STALE)
@@ -501,10 +517,10 @@ class GuidedRecorder:
         if action == "pick":
             self.page.hide_highlight()
             self.show("picking", "Выберите элемент на стенде. Esc — отмена.")
-            self.frame.evaluate("el => el.hidden=true")
+            self.frame.evaluate("el => el.parentElement.hidden=true")
             self.document.evaluate("doc => doc.pick()")
             return
-        self.frame.evaluate("el => el.hidden=true")
+        self.frame.evaluate("el => el.parentElement.hidden=true")
         self.page.hide_highlight()
         self.verify_target()
         check = self.step.action in CHECKS

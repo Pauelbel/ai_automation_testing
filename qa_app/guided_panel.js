@@ -4,6 +4,8 @@
   const style = document.createElement('style');
   style.textContent = `*{box-sizing:border-box}body{margin:0;font:15px/1.35 system-ui,sans-serif;color:#18212b;background:white}
     main{padding:12px 14px;border:1px solid #b4bfca;border-radius:10px}
+    strong{display:block;cursor:grab;touch-action:none;user-select:none}strong:active{cursor:grabbing}
+    strong::before{content:'⠿';margin-right:6px;color:#687582}
     p{margin:4px 0;overflow-wrap:anywhere;white-space:pre-wrap;max-height:6em;overflow:auto}
     div{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
     button{font:inherit;cursor:pointer;padding:6px 10px;border-radius:6px;background:#f3f5f7;color:inherit;border:1px solid #acb7c2}
@@ -36,7 +38,7 @@
         };
         buttons.append(button);
       }
-      return main.offsetHeight;
+      return {height:main.offsetHeight, gripHeight:title.offsetTop+title.offsetHeight};
     },
     take() {const result = decision; decision = null; return result;}
   };

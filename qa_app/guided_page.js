@@ -15,7 +15,7 @@
 
   function describe(node) {
     if (!node?.isConnected || node.ownerDocument !== document || !scope.contains(node) || node.isContentEditable ||
-        node.closest('iframe,script,style,[hidden],[inert],[aria-hidden=true]') ||
+        node.closest('qa-guide-panel,iframe,script,style,[hidden],[inert],[aria-hidden=true]') ||
         node.matches('input[type=hidden],input[type=file],option') || sensitive(node) ||
         !node.getClientRects().length || getComputedStyle(node).visibility !== 'visible') return null;
     const field = node.matches('input,textarea,select');
@@ -54,6 +54,56 @@
     return result;
   }
   return {
+    mountPanel({id, position}) {
+      const el = document.createElement('iframe');
+      el.dataset.qaGuide=id;
+      el.title='По шагам с ИИ'; el.setAttribute('sandbox','allow-scripts');
+      el.srcdoc='<!doctype html><html><head></head><body></body></html>';
+      const host = document.createElement('qa-guide-panel');
+      host.style.cssText='position:fixed!important;bottom:8px;right:8px;width:min(400px,95vw);--guide-height:88px;height:var(--guide-height);z-index:2147483647;border-radius:10px;background:white;box-shadow:0 2px 14px #0003';
+      el.style.cssText='display:block;width:100%;height:100%;border:0;border-radius:inherit';
+      // Capture the pointer in the outer document so a fast drag can cross the iframe boundary.
+      const grip = document.createElement('div');
+      grip.tabIndex=0;
+      grip.title='Перетащите панель или перемещайте её стрелками';
+      grip.setAttribute('aria-label',grip.title);
+      grip.setAttribute('role','group');
+      grip.style.cssText='position:absolute;inset:0 0 auto;height:var(--grip-height,30px);cursor:grab;touch-action:none;user-select:none;border-radius:10px';
+      host.append(el,grip);
+      (document.querySelector('dialog:modal') || document.documentElement).append(host);
+      function place(x,y) {
+        host.style.right=host.style.bottom='auto';
+        host.style.left='clamp(0px,'+x+'px,calc(100vw - min(400px,95vw)))';
+        host.style.top='clamp(0px,'+y+'px,calc(100vh - var(--guide-height)))';
+        el.dataset.moved='true';
+      }
+      if (position) place(position[0],position[1]);
+      let drag;
+      grip.onpointerdown = e => {
+        if (!e.isTrusted || e.button!==0 || drag) return;
+        const rect=host.getBoundingClientRect();
+        drag={id:e.pointerId,x:e.clientX-rect.left,y:e.clientY-rect.top};
+        grip.setPointerCapture(e.pointerId);
+        el.style.pointerEvents='none';
+        grip.style.cursor='grabbing';
+      };
+      grip.onpointermove = e => {
+        if (e.isTrusted && drag?.id===e.pointerId) place(e.clientX-drag.x,e.clientY-drag.y);
+      };
+      grip.onlostpointercapture = () => {
+        drag=null;
+        el.style.pointerEvents='';
+        grip.style.cursor='grab';
+      };
+      grip.onkeydown = e => {
+        const delta={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
+        if (!e.isTrusted || !delta) return;
+        e.preventDefault();
+        const rect=host.getBoundingClientRect();
+        place(rect.left+delta[0],rect.top+delta[1]);
+      };
+      return el;
+    },
     scan, describe, identity, sameScope: () => currentScope() === scope, entry: id => nodes[id],
     arm({node,signature,url}) {
       rejected = false;
