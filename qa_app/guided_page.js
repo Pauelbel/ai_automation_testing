@@ -79,6 +79,10 @@
       }
       if (position) place(position[0],position[1]);
       let drag;
+      // The grip lives on the stand; keep its gestures out of delegated page handlers.
+      for (const type of ['pointerdown','pointermove','pointerup','mousedown','mousemove','mouseup','click','dblclick']) {
+        grip.addEventListener(type, event => event.stopPropagation());
+      }
       grip.onpointerdown = e => {
         if (!e.isTrusted || e.button!==0 || drag) return;
         const rect=host.getBoundingClientRect();
@@ -99,6 +103,7 @@
         const delta={ArrowLeft:[-16,0],ArrowRight:[16,0],ArrowUp:[0,-16],ArrowDown:[0,16]}[e.key];
         if (!e.isTrusted || !delta) return;
         e.preventDefault();
+        e.stopPropagation();
         const rect=host.getBoundingClientRect();
         place(rect.left+delta[0],rect.top+delta[1]);
       };

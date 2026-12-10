@@ -66,6 +66,7 @@ def test_named_link_rejects_search_and_can_resume_before_assertion(monkeypatch):
         frame = page.locator("qa-guide-panel")
         initial = frame.bounding_box()
         handle = panel.locator("strong").bounding_box()
+        page.evaluate("window.gripClicks=0; document.addEventListener('click',()=>window.gripClicks++)")
         x, y = handle["x"]+10, handle["y"]+6
         page.mouse.move(x, y)
         page.mouse.down()
@@ -75,6 +76,7 @@ def test_named_link_rejects_search_and_can_resume_before_assertion(monkeypatch):
         expect(frame).to_have_css("top", "120px")
         guide.tick()
         assert guide.state["phase"] == "pending" and steps == []
+        assert page.evaluate("window.gripClicks") == 0
         frame.get_by_role("group").press("ArrowRight")
         expect(frame).to_have_css("left", "141px")
         panel.get_by_text("Да",exact=True).click()
