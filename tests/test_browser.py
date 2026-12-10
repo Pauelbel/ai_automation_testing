@@ -566,6 +566,14 @@ def test_table_shows_folder_and_live_test_results(server):
         expect(good.get_by_role("img", name="Пройден")).to_be_visible()
         expect(bad.get_by_role("img", name="Ошибка")).to_be_visible()
         expect(path).to_have_text("Магазин / Заказы")
+        for width in (390, 1440):
+            page.set_viewport_size({"width": width, "height": 850})
+            for row in (good, bad):
+                grip, status, info = row.locator(".case-title > *").evaluate_all("""items => items.map(item => {
+                    const rect = item.getBoundingClientRect();
+                    return rect.top + rect.height / 2;
+                })""")
+                assert abs(grip - info) < 1 and abs(status - info) < 1
 
 
 @pytest.mark.parametrize("with_conditions", [False, True])
