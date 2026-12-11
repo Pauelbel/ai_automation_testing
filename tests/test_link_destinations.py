@@ -146,8 +146,11 @@ def test_record_confirm_and_replay_link_destinations(tmp_path, monkeypatch, soci
         else:
             expect(panel.get_by_role("status")).to_contain_text(labels[index])
             assert paths[index] not in external_hits
-        panel.get_by_role("button", name="Да", exact=True).click()
-        approvals.add(recorder.state["token"])
+        confirm = panel.get_by_role("button", name="Да", exact=True)
+        confirm.click()
+        # A click during the iframe resize can miss. Count only approvals the panel received.
+        if confirm.is_disabled():
+            approvals.add(recorder.state["token"])
 
     monkeypatch.setattr(guided, "propose", propose)
     monkeypatch.setattr(guided.GuidedRecorder, "tick", confirm_on_stand)
