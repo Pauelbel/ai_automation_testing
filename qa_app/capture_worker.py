@@ -15,7 +15,7 @@ from .store import Store
 from .passwords import PasswordError, seal
 from .locator_options import LiveOptions, highlight_target
 from .browsers import BROWSERS, launch_browser
-from .guided import GuidedRecorder
+from .guided import GuidedRecorder, StaleObservation
 from .manual import redact_inputs
 from .link_visit import has_other_pages
 
@@ -268,6 +268,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
         nonlocal skipped, dirty, can_merge_fill
         step = Step.model_validate(data)
         if guide:
+            guide.awaiting_setup_action = False
             inspector["version"] = uuid4().hex
             if step.action in {"fill","has_value"} and step.value:
                 guide.recorded_inputs.add(step.value)
@@ -433,7 +434,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                         return
                     page.remove_listener("response", remember_setup_response)
                 guide = GuidedRecorder(page, store, guided_case, guide_url, steps, add, prefs, (folder / "stop").exists,
-                                       setup_inputs=setup_inputs)
+                                       setup_inputs=setup_inputs, after_setup=bool(setup) and not open_after_setup)
                 inspector["version"] = uuid4().hex
             page.on("framenavigated", navigate)
             try:
@@ -461,7 +462,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                         try:
                             guide.tick()
                         except (ValueError, BrowserError) as exc:
-                            message = (str(exc) if type(exc) is ValueError else
+                            message = (str(exc) if type(exc) in (ValueError, StaleObservation) else
                                        "Цель недоступна или страница изменилась.")
                             guide.stop(message)
                         dirty |= old != guide.state

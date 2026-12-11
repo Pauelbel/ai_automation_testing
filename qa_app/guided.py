@@ -219,11 +219,16 @@ def propose(store, context):
                 "Проверка точного текста: has_text, target=id, value=ожидаемый текст. Завершение: done, target=null, value=null."})
 
 
+class StaleObservation(ValueError):
+    """The snapshot no longer describes the current document or target."""
+
+
 class GuidedRecorder:
-    def __init__(self, page, store, case, url, steps, add, waits, cancelled, *, setup_inputs=()):
+    def __init__(self, page, store, case, url, steps, add, waits, cancelled, *, setup_inputs=(), after_setup=False):
         self.page, self.store, self.case, self.url = page, store, case, url
         self.steps, self.add, self.waits = steps, add, waits
         self.cancelled = cancelled
+        self.awaiting_setup_action = after_setup
         # Values used for setup can reappear in post-login captions. Keep them only in memory.
         self.setup_inputs = sorted(setup_inputs, key=len, reverse=True)
         self.recorded_inputs = set()
@@ -307,16 +312,26 @@ class GuidedRecorder:
         if position:
             self.panel_position = position
 
+    def check_stand(self):
+        if self.cancelled():
+            raise ValueError("Запись остановлена пользователем.")
+        if self.page.is_closed():
+            raise ValueError("Вкладка стенда закрыта.")
+        if origin(self.page.url) != origin(self.url):
+            raise ValueError("Открыта страница другого стенда.")
+        if has_other_pages(self.page):
+            raise ValueError("Открылась другая вкладка. Продолжите в ручном режиме.")
+
     def observe(self):
         page = self.page
-        if origin(page.url) != origin(self.url):
-            raise ValueError("Открыта страница другого стенда.")
-        if has_other_pages(page):
-            raise ValueError("Открылась другая вкладка. Продолжите в ручном режиме.")
+        self.observed_revision, self.observed_url = self.revision, page.url
+        self.check_stand()
         # Back/forward cache may restore the old panel after its JS handles expired.
         self.remove_panel()
         self.release()
-        self.observed_revision, self.observed_url = self.revision, page.url
+        if self.awaiting_setup_action:
+            # A same-document redirect or a restored page may still have the old picker.
+            page.evaluate("() => window.__qaSetTool(null)")
         self.document = page.evaluate_handle(PAGE)
         elements = self.document.evaluate("doc => doc.scan()")
         if not elements and self.link_result is None:
@@ -361,6 +376,8 @@ class GuidedRecorder:
                 {"id": self.panel_id, "position": self.panel_position}).as_element()
         frame = self.frame.content_frame()
         if frame is None:
+            if self.awaiting_setup_action:
+                self.verify_document()
             raise ValueError("Не удалось открыть панель подтверждения на стенде.")
         frame.wait_for_url("about:srcdoc", timeout=3000)
         self.panel = frame.evaluate_handle(PANEL)
@@ -383,6 +400,8 @@ class GuidedRecorder:
             self.show("pending", redact_inputs(text, self.setup_inputs), uuid4().hex)
             return
         self.show("thinking", "Модель выбирает следующий шаг…")
+        if self.awaiting_setup_action:
+            self.verify_document()
 
         reply = self.reply
         def request():
@@ -407,22 +426,27 @@ class GuidedRecorder:
                 style.setProperty('--grip-height',size.gripHeight+'px');
             }""", size)
 
+    def document_changed(self):
+        return (self.revision != self.observed_revision or self.page.url != self.observed_url
+                or (self.document is not None and not self.document.evaluate("doc => doc.sameScope()")))
+
     def verify_document(self):
         if self.cancelled():
             raise ValueError("Запись остановлена пользователем.")
-        if (self.revision != self.observed_revision or self.page.url != self.observed_url
-                or has_other_pages(self.page) or not self.document.evaluate("doc => doc.sameScope()")):
-            raise ValueError(STALE)
+        if has_other_pages(self.page) or self.document_changed():
+            raise StaleObservation(STALE)
 
     def verify_target(self):
         self.verify_document()
         found = locate(self.page, self.step.locator)
         if self.node.evaluate("(el, doc) => doc.identity(el)", self.document) != self.signature:
-            raise ValueError(STALE)
+            raise StaleObservation(STALE)
         if not found.evaluate_all("(nodes, el) => nodes.length===1 && nodes[0]===el", self.node):
-            raise ValueError("Локатор больше не указывает на один выбранный элемент.")
+            # Only a previously verified locator can have become ambiguous since display.
+            error = StaleObservation if self.state["phase"] in {"pending", "applying"} else ValueError
+            raise error("Локатор больше не указывает на один выбранный элемент.")
         if not self.node.is_visible():
-            raise ValueError(STALE)
+            raise StaleObservation(STALE)
         return found
 
     def present(self, entry):
@@ -437,7 +461,7 @@ class GuidedRecorder:
             raise ValueError("Этот элемент недоступен для режима с ИИ.")
         info = self.node.evaluate("(node,doc) => doc.describe(node)", self.document)
         if not info:
-            raise ValueError(STALE)
+            raise StaleObservation(STALE)
         locator = Locator.model_validate(self.node.evaluate("(node,doc) => doc.locator(node)", self.document))
         p = self.proposal
         label = redact_inputs(info["label"] or info["kind"], self.setup_inputs)
@@ -548,6 +572,8 @@ class GuidedRecorder:
                                        {"node":self.node, "signature":self.signature, "url":self.observed_url})
                 # click() also waits for the navigation commit. Keep its normal navigation budget.
                 timeout = self.waits.navigation_timeout_s if self.step.action == "click" else min(1, timeout)
+            # From dispatch onward the operation may already have had a side effect.
+            self.awaiting_setup_action = False
             if self.expected_link:
                 self.link_result = click_and_observe(self.page, self.node, self.waits.navigation_timeout_s*1000,
                                                      click_timeout_ms=timeout*1000)
@@ -565,6 +591,8 @@ class GuidedRecorder:
                     if self.revision == self.observed_revision:
                         raise
         except (BrowserError, AssertionError) as exc:
+            if self.awaiting_setup_action:
+                self.verify_target()
             if isinstance(exc, AssertionError) and self.step.action == "has_text":
                 raise ValueError(f"Ожидался точный текст «{clean(self.step.value, self.setup_inputs)}». "
                                  f"Проверка не прошла за {timeout} с.") from None
@@ -573,11 +601,35 @@ class GuidedRecorder:
         self.state.update(phase="observe", number=self.state["number"]+1, text="Рассматриваю страницу после шага.")
 
     def tick(self):
+        try:
+            self.advance()
+            return
+        except StaleObservation:
+            if not self.awaiting_setup_action:
+                raise
+        except BrowserError:
+            # A redirect can invalidate a Playwright handle between two checks.
+            if not self.awaiting_setup_action or self.observed_revision is None or not self.document_changed():
+                raise
+
+        self.check_stand()
+        self.page.hide_highlight()
+        self.reply = SimpleQueue()  # In-flight requests retain only their original queue.
+        self.release()
+        self.observed_revision = None
+        self.proposal = self.step = self.signature = self.expected_link = None
+        self.last_link_address = None
+        self.state.update(phase="observe", token=None, text="Страница изменилась. Рассматриваю её заново.")
+
+    def advance(self):
         phase = self.state["phase"]
         if phase == "observe":
             self.observe()
             return
-        self.verify_document()
+        if self.awaiting_setup_action and phase == "pending":
+            self.verify_target()
+        else:
+            self.verify_document()
         if phase == "thinking":
             try:
                 proposal = self.reply.get_nowait()

@@ -8,12 +8,13 @@ import time
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
+from unittest.mock import Mock
 
 import httpx
 import pytest
 import uvicorn
 from fastapi.responses import HTMLResponse, RedirectResponse
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from qa_app.main import create_app
 from qa_app.capture_worker import SCRIPT
@@ -212,8 +213,64 @@ def test_paused_request_cannot_replace_next_proposal(monkeypatch):
         assert guide.state["phase"]=="pending" and guide.step.action=="visible"
 
 
+@pytest.mark.parametrize("reason", ["cancel", "other_origin", "other_tab", "after_first_action"])
+def test_post_setup_refresh_stops_at_recording_boundaries(monkeypatch, reason):
+    requests, steps = [], []
+    def propose(store, context):
+        requests.append(context)
+        return Proposal(action="click", target=context["elements"][0]["id"], value=None, reason="")
+
+    monkeypatch.setattr("qa_app.guided.propose", propose)
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_context().new_page()
+        page.add_init_script(SCRIPT)
+        page.route("**/stand", lambda r:r.fulfill(content_type="text/html", body="<button>Next</button>"))
+        page.goto("http://stand.test/stand")
+        cancelled = threading.Event()
+        guide = GuidedRecorder(page, None, "Нажми Next", page.url, steps, lambda s:steps.append(Step.model_validate(s)),
+                               WaitSettings(), cancelled.is_set, after_setup=True)
+        guide.tick()
+        if reason == "after_first_action":
+            deadline = time.monotonic() + 5
+            while guide.state["phase"] != "pending" and time.monotonic() < deadline:
+                guide.tick()
+                page.wait_for_timeout(10)
+            page.frame_locator('iframe').get_by_role("button", name="Да", exact=True).click()
+            guide.tick()
+            assert [step.action for step in steps] == ["click"]
+            guide.tick()
+            page.evaluate("document.body.appendChild(document.createElement('dialog')).showModal()")
+        elif reason == "other_origin":
+            page.goto("http://elsewhere.test/stand")
+        elif reason == "other_tab":
+            page.context.new_page()
+        else:
+            page.evaluate("document.body.appendChild(document.createElement('dialog')).showModal()")
+            cancelled.set()
+        with pytest.raises(ValueError):
+            guide.tick()
+        assert len(requests) == (2 if reason == "after_first_action" else 1)
+
+
 @pytest.fixture
-def recording_site(tmp_path, monkeypatch):
+def guided_model():
+    def answer(context):
+        sequence = [("fill","Город","Тула"), ("click","Назад",None),
+                    ("has_text","Готово","Готово"), ("done",None,None)]
+        if context["case"].startswith("Заполнить город"):
+            actions = [s["action"] for s in context["history"]]
+            index = 0 if "fill" not in actions else 1 if "click" not in actions else 2 if "has_text" not in actions else 3
+            sequence[1] = ("click","Открыть",None)
+        else:
+            index = len(context["history"])
+        action, label, value = sequence[index]
+        target = next((el["id"] for el in context["elements"] if el["label"] == label), None)
+        return dict(action=action, target=target, value=value, reason="")
+    return Mock(side_effect=answer)
+
+
+@pytest.fixture
+def recording_site(tmp_path, monkeypatch, guided_model):
     channel = "msedge" if os.name == "nt" else "chromium"
     monkeypatch.setenv("QA_CAPTURE_TEST_HEADLESS", "1")
     app = create_app(tmp_path, channel=channel)
@@ -266,17 +323,7 @@ def recording_site(tmp_path, monkeypatch):
             options = [dict(by=by,value=value,name="",scope="",reason="Проверенный вариант")
                        for by,value in [("id","city"),("placeholder","Город"),("css","input#city")]]
             return {"choices":[{"message":{"content":json.dumps({"locators":options})}}]}
-        sequence = [("fill","Город","Тула"), ("click","Назад",None),
-                    ("has_text","Готово","Готово"), ("done",None,None)]
-        if context["case"].startswith("Заполнить город"):
-            actions = [s["action"] for s in context["history"]]
-            index = 0 if "fill" not in actions else 1 if "click" not in actions else 2 if "has_text" not in actions else 3
-            sequence[1] = ("click","Открыть",None)
-        else:
-            index = len(context["history"])
-        action, label, value = sequence[index]
-        target = next((el["id"] for el in context["elements"] if el["label"] == label), None)
-        response = dict(action=action, target=target, value=value, reason="")
+        response = guided_model(context)
         return {"choices":[{"message":{"content":json.dumps(response)}}]}
 
     with closing(socket.socket()) as listener:
@@ -479,6 +526,8 @@ def sign_in_stand():
                     <button id="prepare" onclick="document.body.dataset.prepared=Number(document.body.dataset.prepared||0)+1">Подготовить</button>
                     <input placeholder="Город"><button id="open" onclick="document.querySelector('dialog').showModal()">Назад</button>
                     <dialog><p>Готово</p></dialog>"""
+                if self.path == "/account/start":
+                    html += "<h1>Начало работы</h1>"
             else:
                 self.send_error(403)
                 return
@@ -510,6 +559,94 @@ def sign_in_stand():
             for http, thread in zip((site, identity), threads):
                 http.shutdown()
                 thread.join(5)
+
+
+@pytest.mark.parametrize("change", ["redirect_during_request", "scope_after_offer", "target_at_confirmation"])
+def test_first_offer_after_sign_in_is_renewed(recording_site, sign_in_stand, guided_model, monkeypatch, change):
+    _, port, client, requests = recording_site
+    stand, auth, submissions = sign_in_stand
+    client.put("/api/project/config", json={"url":stand + "/account"}).raise_for_status()
+    monkeypatch.setenv("QA_GUIDED_FIXTURE_PASSWORD", "fixture-pass-37")
+    login = client.post("/api/cases", json={
+        "name":"Вход", "role":"precondition", "url":auth + "/login",
+        "steps":[
+            {"action":"fill", "title":"Имя", "locator":{"by":"css","value":"[name=user]"}, "value":"qa-fixture-account"},
+            {"action":"fill", "title":"Пароль", "locator":{"by":"css","value":"[name=pw]"},
+             "secret":"QA_GUIDED_FIXTURE_PASSWORD", "input_origin":auth},
+            {"action":"click", "title":"Войти", "locator":{"by":"text","value":"Войти"}},
+        ],
+    }).raise_for_status().json()["id"]
+    first_request, second_request, release_old = (threading.Event() for _ in range(3))
+
+    def answer(context):
+        if context["history"]:
+            return dict(action="done", target=None, value=None, reason="")
+        first = not first_request.is_set()
+        (first_request if first else second_request).set()
+        if first and change == "redirect_during_request":
+            assert release_old.wait(20)
+        label = "Город назначения" if not first and change == "target_at_confirmation" else "Город"
+        target = next(item["id"] for item in context["elements"] if item["label"] == label)
+        return dict(action="fill", target=target, value="Тула" if first else "Омск", reason="")
+
+    guided_model.side_effect = answer
+    client.post("/api/recording/start", json={"url":stand + "/account", "preconditions":[login],
+                "guided_case":"Заполнить поле города.", "open_after_setup":False}).raise_for_status()
+    try:
+        assert first_request.wait(15), client.get("/api/recording/draft").text
+        with sync_playwright() as pw:
+            context = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0]
+            site = context.pages[0]
+            panel = site.frame_locator('iframe[title="По шагам с ИИ"]')
+            yes = panel.get_by_role("button", name="Да", exact=True)
+            if change == "redirect_during_request":
+                site.evaluate("location.replace('/account/start')")
+            else:
+                expect(panel.get_by_role("status")).to_contain_text("Тула")
+                if change == "scope_after_offer":
+                    site.locator("dialog").evaluate("""dialog => {
+                        dialog.append(document.querySelector('[placeholder]').cloneNode(true));
+                        dialog.showModal();
+                    }""")
+                else:
+                    old_button = yes.element_handle()
+                    old_frame = old_button.owner_frame()
+                    site.get_by_placeholder("Город").evaluate("""el => {
+                        const next = el.cloneNode(true);
+                        next.placeholder = 'Город назначения';
+                        el.replaceWith(next);
+                    }""")
+                    try:
+                        old_button.click(timeout=2000)
+                    except BrowserError:
+                        # The worker may already have retired the entire old panel.
+                        assert old_frame.is_detached()
+            deadline = time.monotonic() + 10
+            while not second_request.wait(.1):
+                if client.get("/api/recording").json()["status"] == "finished":
+                    draft = client.get("/api/recording/draft")
+                    pytest.fail(f"{draft.status_code}: {draft.text}")
+                assert time.monotonic() < deadline, "Не поступил новый запрос модели"
+            release_old.set()
+            expect(panel.get_by_role("status")).to_contain_text("Омск")
+            fresh_label = {"redirect_during_request":"Начало работы", "scope_after_offer":"Готово",
+                           "target_at_confirmation":"Город назначения"}[change]
+            assert fresh_label not in [el["label"] for el in requests[0]["elements"]]
+            assert fresh_label in [el["label"] for el in requests[1]["elements"]]
+            assert context.pages == [site] and submissions == ["/session"]
+            assert client.get("/api/recording").json()["steps"] == []
+            fields = site.locator("input[placeholder]")
+            assert fields.evaluate_all("els => els.length > 0 && els.every(el => !el.value)")
+            yes.click()
+            while client.get("/api/recording").json()["status"] != "finished":
+                assert time.monotonic() < deadline
+                time.sleep(.05)
+            draft = client.get("/api/recording/draft").raise_for_status().json()
+            assert draft["guided"]["phase"] == "done"
+            assert [(s["action"], s["value"]) for s in draft["case"]["steps"]] == [("fill", "Омск")]
+            assert [len(req["history"]) for req in requests] == [0, 0, 1]
+    finally:
+        release_old.set()
 
 
 @pytest.mark.parametrize("start", ["continue", "stand", "failed", "none", "inherited", "relay", "http_error"])
