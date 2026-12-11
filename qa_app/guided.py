@@ -332,7 +332,7 @@ class GuidedRecorder:
 
     @property
     def can_refresh(self):
-        return self.awaiting_setup_action or self.following_action
+        return self.awaiting_setup_action or self.following_action or self.state["phase"] in {"observe", "thinking"}
 
     def check_stand(self):
         if self.cancelled():
@@ -367,7 +367,6 @@ class GuidedRecorder:
         if frame is None:
             self.verify_document()
             raise ValueError("Не удалось открыть панель подтверждения на стенде.")
-        frame.wait_for_url("about:srcdoc", timeout=3000)
         self.panel = frame.evaluate_handle(PANEL)
         if self.following_action and not self.link_result and not self.resume_link_failure:
             self.quiet_since = monotonic()
@@ -673,9 +672,15 @@ class GuidedRecorder:
         except StaleObservation:
             if not self.can_refresh:
                 raise
-        except BrowserError:
+        except BrowserError as exc:
             # A redirect can invalidate a Playwright handle between two checks.
-            if not self.can_refresh or self.observed_revision is None or not self.document_changed():
+            if not self.can_refresh or self.observed_revision is None:
+                raise
+            # The old context can disappear before framenavigated is delivered.
+            # Querying its JSHandle again would only throw the same browser error.
+            lost_context = any(message in str(exc).lower() for message in
+                               ("execution context was destroyed", "frame was detached"))
+            if not lost_context and not self.document_changed():
                 raise
 
         self.check_stand()

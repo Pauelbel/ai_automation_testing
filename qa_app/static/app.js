@@ -2274,7 +2274,7 @@ function pyLocator(l,where='page'){
 function pyStep(s,next){
   if(s.action==='switch_to_popup')return 'page = tabs.enter(page)';
   if(s.action==='return_to_opener')return 'page = tabs.back(page)';
-  if(s.action==='goto')return 'page.goto('+pyString(s.value)+', wait_until="domcontentloaded")';
+  if(s.action==='goto')return s.wait_for_content?'open_guided_page(page, '+pyString(s.value)+')':'page.goto('+pyString(s.value)+', wait_until="domcontentloaded")';
   if(s.action==='has_url')return 'expect(page).to_have_url('+pyString(s.value)+')';
   if(s.action==='link_destination')return 'destination.check('+pyString(s.value)+')';
   const selector=pyLocator(s.locator);
@@ -2295,7 +2295,9 @@ function pyStep(s,next){
 function stepImports(scenarios){
   const imports=[];
   if(scenarios.some(item=>item.steps.some(s=>tabActions.has(s.action))))imports.push('from qa_app.tab_navigation import TabNavigation');
-  if(scenarios.some(item=>item.steps.some(step=>step.wait_for_content)))imports.push('from qa_app.page_activity import click_and_wait_for_content');
+  for(const [action,helper] of [['click','click_and_wait_for_content'],['goto','open_guided_page']]){
+    if(scenarios.some(item=>item.steps.some(s=>s.action===action&&s.wait_for_content)))imports.push('from qa_app.page_activity import '+helper);
+  }
   const helpers={link_destination:'click_and_observe',nonempty_text:'expect_nonempty_text'};
   for(const [action,helper] of Object.entries(helpers)){
     if(scenarios.some(item=>item.steps.some(s=>s.action===action)))imports.push('from qa_app.execution import '+helper);

@@ -213,6 +213,27 @@ def test_paused_request_cannot_replace_next_proposal(monkeypatch):
         assert guide.state["phase"]=="pending" and guide.step.action=="visible"
 
 
+def test_reload_invalidates_handles_before_navigation_notification(monkeypatch):
+    monkeypatch.setattr("qa_app.guided.propose", lambda *_: Proposal(action="click", target=0, value=None, reason=""))
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page()
+        page.add_init_script(SCRIPT)
+        page.route("**/directory", lambda r:r.fulfill(content_type="text/html", body="<button>IPv4</button>"))
+        page.goto("http://127.0.0.1/directory")
+        steps = []
+        guide = GuidedRecorder(page, None, "Проверь IP", page.url, steps, steps.append, WaitSettings(), lambda:False)
+        guide.tick()
+        # A same-URL reload can destroy handles before the worker sees framenavigated.
+        page.reload()
+        guide.tick()
+        assert guide.state["phase"] == "observe" and not steps
+        deadline = time.monotonic() + 5
+        while guide.state["phase"] != "pending" and time.monotonic() < deadline:
+            guide.tick()
+            page.wait_for_timeout(10)
+        assert guide.state["phase"] == "pending" and not steps
+
+
 @pytest.mark.parametrize("reason", ["cancel", "other_origin", "other_tab", "other_origin_after_click"])
 def test_post_setup_refresh_stops_at_recording_boundaries(monkeypatch, reason):
     requests, steps = [], []

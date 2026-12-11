@@ -16,7 +16,7 @@ from .browsers import launch_browser
 from .link_visit import LinkVisit, LinkVisitError
 from .passwords import PasswordError, unseal
 from .tab_navigation import TabNavigation
-from .page_activity import click_and_wait_for_content
+from .page_activity import click_and_wait_for_content, open_guided_page
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
        "test_id":"get_by_test_id", "title":"get_by_title", "alt":"get_by_alt_text"}
@@ -294,6 +294,8 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
                   and case.steps[index+1].action == "link_destination"):
                 destination = click_and_observe(page, locate(page, step.locator), timeout_ms=navigation_s*1000,
                                                 click_timeout_ms=timeout_s*1000)
+            elif step.action == "goto" and step.wait_for_content:
+                open_guided_page(page, step.value, timeout_s*1000, cancelled=cancelled)
             elif step.wait_for_content:
                 click_and_wait_for_content(page, locate(page, step.locator), navigation_s*1000,
                                            click_timeout_ms=timeout_s*1000, cancelled=cancelled)

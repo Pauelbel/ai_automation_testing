@@ -16,6 +16,7 @@ from .passwords import PasswordError, seal
 from .locator_options import LiveOptions, highlight_target
 from .browsers import BROWSERS, launch_browser
 from .guided import GuidedRecorder, StaleObservation
+from .page_activity import open_guided_page
 from .manual import redact_inputs
 
 SCRIPT = Path(__file__).with_name("capture.js").read_text(encoding="utf-8")
@@ -448,11 +449,22 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             page.on("framenavigated", navigate)
             try:
                 if not setup or open_after_setup:
-                    page.goto(url, wait_until="domcontentloaded")
-                    add({"action":"goto", "title":"Открыть страницу", "value":start_url})
+                    if guide:
+                        def waiting_for_stand():
+                            guide.state["text"] = "Стенд вернул HTTP 503. Жду открытия рабочей страницы."
+                            snapshot()
+                        open_guided_page(page, url, prefs.navigation_timeout_s*1000,
+                                         cancelled=guide.cancelled, on_wait=waiting_for_stand)
+                    else:
+                        page.goto(url, wait_until="domcontentloaded")
+                    add({"action":"goto", "title":"Открыть страницу", "value":start_url, "wait_for_content":bool(guide)})
             except BrowserTimeout:
                 error = f"Страница не загрузилась за {prefs.navigation_timeout_s} с. Проверьте адрес или увеличьте ожидание загрузки страницы."
-            except (BrowserError, ValueError):
+            except ValueError as exc:
+                error = str(exc)
+                if guide:
+                    guide.stop(error)
+            except BrowserError:
                 if not page.is_closed():
                     error = "Не удалось открыть стенд. Проверь адрес и доступность страницы."
             snapshot()

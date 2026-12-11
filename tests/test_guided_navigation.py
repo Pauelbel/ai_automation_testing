@@ -66,6 +66,20 @@ def navigation_stand():
             elif self.path == "/transition":
                 time.sleep(.65)
                 body = "ok"
+            elif self.path in {"/loading-directory", "/unavailable"}:
+                body = "<h1>Загрузка</h1><a href='/wrong'>IPv4</a>"
+                if self.path == "/loading-directory":
+                    body += "<script>setTimeout(() => location.replace('/directory'), 850)</script>"
+                self.send_response(503)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body.encode())
+                return
+            elif self.path in {"/directory", "/protected-directory"}:
+                body = '<a href="/ipv4">IPv4</a> <a href="/ipv6">IPv6</a>'
+            elif self.path in {"/ipv4", "/ipv6"}:
+                address = "192.0.2.1" if self.path == "/ipv4" else "2001:db8::1"
+                body = f'<output>{address}</output> <a href="/directory">К списку</a>'
             elif self.path == "/result":
                 body = '<main><h1 id="result">Результат выбора</h1></main>'
             elif self.path in {"/popup", "/slow-popup"}:
@@ -83,6 +97,8 @@ def navigation_stand():
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
+            if self.path == "/protected-directory":
+                self.send_header("Content-Security-Policy", "require-trusted-types-for 'script'")
             self.end_headers()
             self.wfile.write(("<!doctype html><meta charset=utf-8>" + body).encode())
 
@@ -112,6 +128,72 @@ def save_and_replay(client, case):
     key = client.post("/api/recording/save", json=case).raise_for_status().json()["id"]
     result = client.post("/api/runs", json={"tests":[key], "headed":False}).raise_for_status().json()
     assert result["tests"][0]["status"] == "passed", result
+
+
+@pytest.mark.parametrize("route", ["directory", "protected-directory", "loading-directory"])
+def test_record_link_directory_and_read_addresses(recording_site, navigation_stand, guided_model, route):
+    _, port, client, _ = recording_site
+    stand, _, _ = navigation_stand
+    url = f"{stand}/{route}"
+    client.put("/api/project/config", json={"url":url}).raise_for_status()
+    actions = [("click", "IPv4"), ("has_text", "192.0.2.1"), ("click", "К списку"),
+               ("click", "IPv6"), ("has_text", "2001:db8::1")]
+    requested, allow_reply = threading.Event(), threading.Event()
+
+    def answer(context):
+        assert all(item["label"] != "Загрузка" for item in context["elements"]), "Модель получила страницу HTTP 503"
+        index = len(context["history"])
+        if index == len(actions):
+            return dict(action="done", target=None, value=None, reason="")
+        action, label = actions[index]
+        if route == "directory" and not requested.is_set():
+            requested.set()
+            assert allow_reply.wait(12)
+            # The outdated reply points to another link.
+            label = "IPv6"
+        target = next(item["id"] for item in context["elements"] if item["label"] == label)
+        return dict(action=action, target=target, value=label if action == "has_text" else None, reason="")
+
+    guided_model.side_effect = answer
+    client.post("/api/recording/start", json={"url":url, "guided_case":"Пройди по всем ссылкам и посмотри IP."}).raise_for_status()
+    try:
+        with sync_playwright() as pw:
+            if route == "directory":
+                assert requested.wait(10)
+            else:
+                wait_for_guide(client, lambda s: (s.get("guided") or {}).get("phase") == "pending")
+            page = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0].pages[0]
+            if route == "directory":
+                page.reload()
+                allow_reply.set()
+            for index, (_, label) in enumerate(actions, 1):
+                wait_for_guide(client, lambda s: (s.get("guided") or {}).get("phase") == "pending"
+                               and s["guided"]["number"] == index)
+                panel = page.frame_locator('iframe[title="По шагам с ИИ"]')
+                expect(panel.get_by_role("status")).to_contain_text(label)
+                assert page.locator('iframe[data-qa-guide]').evaluate("el => el.contentDocument === null")
+                panel.get_by_role("button", name="Да", exact=True).click()
+            wait_for_guide(client, lambda s:s["status"] == "finished")
+    finally:
+        allow_reply.set()
+    draft = client.get("/api/recording/draft").raise_for_status().json()
+    assert draft["guided"]["phase"] == "done"
+    assert [s["action"] for s in draft["case"]["steps"]] == ["goto", *[a for a, _ in actions]]
+    save_and_replay(client, draft["case"])
+
+
+def test_guide_reports_persistent_503_before_proposing(recording_site, navigation_stand):
+    _, _, client, requests = recording_site
+    stand, _, _ = navigation_stand
+    url = stand + "/unavailable"
+    client.put("/api/project/config", json={"url":url}).raise_for_status()
+    settings = client.get("/api/settings/browsers").raise_for_status().json()
+    client.put("/api/settings/browsers", json={"browser":settings["browser"], "navigation_timeout_s":2}).raise_for_status()
+    client.post("/api/recording/start", json={"url":url, "guided_case":"Проверь IP."}).raise_for_status()
+    wait_for_guide(client, lambda s:s["status"] == "finished")
+    draft = client.get("/api/recording/draft")
+    assert draft.status_code == 422 and "HTTP 503" in draft.json()["detail"]
+    assert not requests
 
 
 @pytest.mark.parametrize("route", ["same-tab", "spa", "new-tab", "slow-tab"])
@@ -317,7 +399,8 @@ def test_replay_waits_for_content_even_when_next_target_already_matches(recordin
 def test_tab_steps_round_trip_through_python_editor(recording_site):
     base, _, client, _ = recording_site
     click = {"action":"click", "title":"Открыть", "locator":{"by":"css", "value":"#open"}}
-    steps = [click, {"action":"switch_to_popup", "title":"Перейти"},
+    steps = [{"action":"goto", "title":"Открыть стенд", "value":base+"/stand", "wait_for_content":True},
+             click, {"action":"switch_to_popup", "title":"Перейти"},
              {"action":"has_text","title":"Проверить","locator":{"by":"css","value":"h1"},"value":"Отчёт"},
              {"action":"click","title":"Обновить отчёт","locator":{"by":"css","value":"#reload"},"wait_for_content":True},
              {"action":"return_to_opener", "title":"Вернуться"}]
@@ -330,6 +413,7 @@ def test_tab_steps_round_trip_through_python_editor(recording_site):
         compile(preview, "tab-preview", "exec")
         assert "tabs.click(page," in preview and "page = tabs.enter(page)" in preview and "page = tabs.back(page)" in preview
         assert 'click_and_wait_for_content(page, page.locator("#reload"))' in preview
+        assert 'open_guided_page(page,' in preview
         page.locator("#edit-code").click()
         page.locator("#apply-code").click()
         expect(page.locator("#code-hint")).to_contain_text("Изменения сохранены")

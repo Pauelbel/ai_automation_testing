@@ -61,7 +61,7 @@ def editable_body(module):
         if isinstance(item, (ast.Import, ast.ImportFrom)) and ast.unparse(item) in {
             "import os", "from playwright.sync_api import expect", "from qa_app.execution import click_and_observe",
             "from qa_app.execution import expect_nonempty_text", "from qa_app.tab_navigation import TabNavigation",
-            "from qa_app.page_activity import click_and_wait_for_content"
+            "from qa_app.page_activity import click_and_wait_for_content", "from qa_app.page_activity import open_guided_page"
         }:
             continue
         if (isinstance(item, ast.FunctionDef) and function is None and not item.decorator_list
@@ -134,6 +134,11 @@ def parse_recording(source, url, name, *, project_dir=None, originals=None):
             if not isinstance(line, ast.Expr) or not isinstance(line.value, ast.Call):
                 raise ValueError("Поддерживаются только действия и проверки на одной вкладке.")
             node = line.value
+            if (isinstance(node.func, ast.Name) and node.func.id == "open_guided_page"
+                    and len(node.args) == 2 and ast.unparse(node.args[0]) == "page" and not node.keywords):
+                steps.append(Step(action="goto", title=step_title(line) or ACTIONS["goto"],
+                                  value=literal(node.args[1]), wait_for_content=True))
+                continue
             if (ast.unparse(node.func) in {"tabs.click", "click_and_wait_for_content"}
                     and len(node.args) == 2 and ast.unparse(node.args[0]) == "page" and not node.keywords):
                 steps.append(Step(action="click", title=step_title(line) or ACTIONS["click"], locator=simple_loc(node.args[1]),

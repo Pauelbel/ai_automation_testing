@@ -3,11 +3,52 @@ from time import monotonic
 
 from playwright.sync_api import Error as BrowserError
 
+from .schema import origin
+
 
 QUIET_SECONDS = 0.3
 BUSY = """() => document.readyState === 'loading' || !document.body ||
     [...document.querySelectorAll('[aria-busy=true],[role=progressbar]:not([aria-valuenow]),progress:not([value])')]
         .some(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible')"""
+
+
+def open_guided_page(page, url, timeout_ms=30000, *, cancelled=None, on_wait=None):
+    """Wait for a temporary 503 document to navigate itself to the application."""
+    deadline = monotonic() + timeout_ms / 1000
+    status = loaded = None
+
+    def response(received):
+        nonlocal status
+        if received.request.is_navigation_request() and received.frame == page.main_frame:
+            status = received.status
+
+    def ready():
+        nonlocal loaded
+        loaded = status
+
+    page.on("response", response)
+    page.on("domcontentloaded", ready)
+    try:
+        initial = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        if loaded is None and initial:
+            loaded = initial.status
+        if loaded == 503 and on_wait:
+            on_wait()
+        while loaded == 503:
+            if cancelled and cancelled():
+                raise ValueError("Ожидание остановлено пользователем.")
+            if origin(page.url) != origin(url):
+                raise ValueError("Открыта страница другого стенда.")
+            if monotonic() >= deadline:
+                raise ValueError("Стенд вернул HTTP 503. За время ожидания рабочая страница не открылась.")
+            page.wait_for_timeout(100)
+        if origin(page.url) != origin(url):
+            raise ValueError("Открыта страница другого стенда.")
+        if loaded is not None and loaded >= 400:
+            raise ValueError(f"При открытии стенда сервер вернул HTTP {loaded}.")
+    finally:
+        page.remove_listener("domcontentloaded", ready)
+        page.remove_listener("response", response)
 
 
 class PageActivity:

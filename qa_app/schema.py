@@ -100,8 +100,8 @@ class Step(Strict):
 
     @model_validator(mode="after")
     def verify(self):
-        if self.wait_for_content and self.action != "click":
-            raise ValueError("Ожидание после клика относится только к действию «Нажать».")
+        if self.wait_for_content and self.action not in {"click", "goto"}:
+            raise ValueError("Ожидание содержимого доступно при открытии страницы и после клика.")
         if self.action == "goto":
             if self.locator or not self.value or self.secret:
                 raise ValueError("Для перехода нужен только адрес.")
