@@ -88,16 +88,20 @@ class RecordedStepEdit(Strict):
 
 class Step(Strict):
     action: Literal["goto", "click", "fill", "press", "check", "uncheck", "select_option", "visible", "has_text",
-                    "has_value", "is_checked", "is_unchecked", "link_destination", "nonempty_text", "has_url"]
+                    "has_value", "is_checked", "is_unchecked", "link_destination", "nonempty_text", "has_url",
+                    "switch_to_popup", "return_to_opener"]
     title: Short
     locator: Locator | None = None
     value: Annotated[str, Field(max_length=2048)] | None = None
     secret: Annotated[str, Field(pattern=r"^[A-Z_][A-Z0-9_]{0,80}$")] | None = None
     password_token: Annotated[str, Field(min_length=40, max_length=12000, pattern=r"^[A-Za-z0-9_=-]+$")] | None = None
     input_origin: Annotated[str, Field(max_length=512)] | None = None
+    wait_for_content: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
     @model_validator(mode="after")
     def verify(self):
+        if self.wait_for_content and self.action != "click":
+            raise ValueError("Ожидание после клика относится только к действию «Нажать».")
         if self.action == "goto":
             if self.locator or not self.value or self.secret:
                 raise ValueError("Для перехода нужен только адрес.")
@@ -106,6 +110,9 @@ class Step(Strict):
             validate_destination_url(self.value)
             if self.locator:
                 raise ValueError("Адрес проверяется у страницы целиком.")
+        elif self.action in {"switch_to_popup", "return_to_opener"}:
+            if self.locator:
+                raise ValueError("Для переключения вкладки локатор не нужен.")
         elif not self.locator:
             raise ValueError("Добавьте локатор для действия.")
         if self.password_token and (self.action != "fill" or self.value is not None or self.secret):
@@ -222,7 +229,19 @@ class Scenario(ScenarioFields):
         expected = origin(self.url)
         if any(s.action == "goto" and origin(s.value) != expected for s in self.steps):
             raise ValueError("Сценарий должен оставаться на адресе своего стенда.")
+        depth = 0
         for i, step in enumerate(self.steps):
+            if step.action == "switch_to_popup":
+                if i == 0 or self.steps[i-1].action != "click":
+                    raise ValueError("Переход в новую вкладку должен следовать за открывающим её кликом.")
+                depth += 1
+                # The tab switch itself waits for the child's content.
+                if self.steps[i-1].wait_for_content:
+                    self.steps[i-1] = self.steps[i-1].model_copy(update={"wait_for_content":False})
+            if step.action == "return_to_opener":
+                if not depth:
+                    raise ValueError("Нет исходной вкладки для возврата.")
+                depth -= 1
             if step.action == "link_destination" and (
                 i == 0 or self.steps[i-1].action != "click" or step.locator != self.steps[i-1].locator
             ):

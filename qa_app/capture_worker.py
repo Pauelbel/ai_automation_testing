@@ -17,7 +17,6 @@ from .locator_options import LiveOptions, highlight_target
 from .browsers import BROWSERS, launch_browser
 from .guided import GuidedRecorder, StaleObservation
 from .manual import redact_inputs
-from .link_visit import has_other_pages
 
 SCRIPT = Path(__file__).with_name("capture.js").read_text(encoding="utf-8")
 
@@ -72,8 +71,7 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
     try:
         origin(page.url)
         if guide:
-            if origin(page.url) != origin(guide.url) or has_other_pages(page):
-                raise ValueError("Вернитесь на страницу стенда перед редактированием.")
+            guide.check_stand()
             if "mode" not in job and guide.state["phase"] != "paused":
                 raise ValueError("Приостановите запись перед редактированием.")
         lookup = {"timeout_s":job.get("locator_timeout_s", 0), "cancelled":(folder / "stop").exists}
@@ -384,6 +382,11 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             browser = launch_browser(pw, channel, headless=headless, timeout_s=prefs.launch_timeout_s)
             browser.on("disconnected", disconnected)
             context, page = select_page(browser, recording=True, waits=prefs)
+            visited_pages = {page}
+            def activate(new_page):
+                nonlocal page
+                page = new_page
+                visited_pages.add(page)
             display = page.evaluate("""() => ({
                 viewport: {width: innerWidth, height: innerHeight},
                 screen: {width: screen.width, height: screen.height},
@@ -393,7 +396,11 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             display.update(browser=channel or "chromium", headless=headless)
             # Attach on every new document, including a redirect still in flight
             # when the precondition ends. Only expose the binding after setup.
-            page.add_init_script(SCRIPT)
+            if guided_case is None:
+                page.add_init_script(SCRIPT)
+            else:
+                context.add_init_script(SCRIPT)
+                context.on("page", lambda new_page: new_page.on("framenavigated", navigate))
             if setup and guided_case is not None:
                 page.on("response", remember_setup_response)
             for index, key in enumerate(setup):
@@ -407,6 +414,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                                   waits=prefs, precondition=True,
                                   project_dir=folder.parent,
                                   cancelled=(folder / "stop").exists,
+                                  known_pages=visited_pages, on_active_page=activate,
                                   on_fill=setup_inputs.add if guided_case is not None else None)
                 if failed or page.is_closed() or (folder / "stop").exists():
                     if failed:
@@ -435,6 +443,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     page.remove_listener("response", remember_setup_response)
                 guide = GuidedRecorder(page, store, guided_case, guide_url, steps, add, prefs, (folder / "stop").exists,
                                        setup_inputs=setup_inputs, after_setup=bool(setup) and not open_after_setup)
+                guide.tabs.known.update(visited_pages)
                 inspector["version"] = uuid4().hex
             page.on("framenavigated", navigate)
             try:
@@ -461,6 +470,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                         old = guide.state.copy()
                         try:
                             guide.tick()
+                            page = guide.page
                         except (ValueError, BrowserError) as exc:
                             message = (str(exc) if type(exc) in (ValueError, StaleObservation) else
                                        "Цель недоступна или страница изменилась.")

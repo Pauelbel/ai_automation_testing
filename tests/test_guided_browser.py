@@ -213,7 +213,7 @@ def test_paused_request_cannot_replace_next_proposal(monkeypatch):
         assert guide.state["phase"]=="pending" and guide.step.action=="visible"
 
 
-@pytest.mark.parametrize("reason", ["cancel", "other_origin", "other_tab", "after_first_action"])
+@pytest.mark.parametrize("reason", ["cancel", "other_origin", "other_tab", "other_origin_after_click"])
 def test_post_setup_refresh_stops_at_recording_boundaries(monkeypatch, reason):
     requests, steps = [], []
     def propose(store, context):
@@ -230,7 +230,7 @@ def test_post_setup_refresh_stops_at_recording_boundaries(monkeypatch, reason):
         guide = GuidedRecorder(page, None, "Нажми Next", page.url, steps, lambda s:steps.append(Step.model_validate(s)),
                                WaitSettings(), cancelled.is_set, after_setup=True)
         guide.tick()
-        if reason == "after_first_action":
+        if reason == "other_origin_after_click":
             deadline = time.monotonic() + 5
             while guide.state["phase"] != "pending" and time.monotonic() < deadline:
                 guide.tick()
@@ -239,7 +239,7 @@ def test_post_setup_refresh_stops_at_recording_boundaries(monkeypatch, reason):
             guide.tick()
             assert [step.action for step in steps] == ["click"]
             guide.tick()
-            page.evaluate("document.body.appendChild(document.createElement('dialog')).showModal()")
+            page.goto("http://elsewhere.test/stand")
         elif reason == "other_origin":
             page.goto("http://elsewhere.test/stand")
         elif reason == "other_tab":
@@ -249,7 +249,7 @@ def test_post_setup_refresh_stops_at_recording_boundaries(monkeypatch, reason):
             cancelled.set()
         with pytest.raises(ValueError):
             guide.tick()
-        assert len(requests) == (2 if reason == "after_first_action" else 1)
+        assert len(requests) == 1
 
 
 @pytest.fixture

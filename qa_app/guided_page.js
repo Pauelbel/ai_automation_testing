@@ -9,7 +9,7 @@
     ['header','header,[role=banner]'], ['navigation','nav,[role=navigation]'],
     ['main','main,article,[role=main],#main,#content']
   ];
-  let nodes = [], picked, scope, rejected;
+  let nodes = [], snapshot, picked, scope, rejected;
   const currentScope = () => [...document.querySelectorAll('dialog[open],[role=dialog],[aria-modal=true]')]
     .filter(node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible').at(-1) || document;
 
@@ -39,18 +39,24 @@
     return info && JSON.stringify([info,locator(node),node.closest('a[href]')?.href,node.closest('a[href]')?.target,node.type,
       node.getAttribute('formaction'),node.form?.action, node.closest('dialog,[role=dialog]')?.id]);
   }
-  function scan() {
-    nodes = [];
-    scope = currentScope();
+  function collect(entries) {
     const result = [];
     for (const node of scope.querySelectorAll(controls)) {
       if (node.matches('div:not([role]),span:not([role])') && node.childElementCount) continue;
       const info = describe(node);
       if (!info || (!info.label && node.matches('div,span'))) continue;
-      const id = nodes.push({node, signature:identity(node)}) - 1;
+      const id = result.length;
+      if (entries) entries.push({node, signature:identity(node)});
       result.push({id,...info});
       if (result.length === 160) break;
     }
+    return result;
+  }
+  function scan() {
+    scope = currentScope();
+    nodes = [];
+    const result = collect(nodes);
+    snapshot = JSON.stringify(result);
     return result;
   }
   return {
@@ -110,6 +116,13 @@
       return el;
     },
     scan, describe, identity, sameScope: () => currentScope() === scope, entry: id => nodes[id],
+    sameContent: () => currentScope() === scope && JSON.stringify(collect(null)) === snapshot,
+    sample() {
+      const current = collect(null), next = JSON.stringify(current);
+      const stable = current.length > 0 && next === snapshot;
+      snapshot = next;
+      return stable;
+    },
     arm({node,signature,url}) {
       rejected = false;
       guard(() => {

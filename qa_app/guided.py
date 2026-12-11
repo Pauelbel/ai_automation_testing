@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Thread
+from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
@@ -15,7 +16,9 @@ from . import ollama
 from .ai_provider import Connection, ProjectConnections, complete
 from .execution import apply_step, click_and_observe, locate, step_error
 from .locator_options import highlight_target
-from .link_visit import LinkVisitError, display_url, has_other_pages
+from .link_visit import LinkVisitError, display_url
+from .tab_navigation import TabNavigation
+from .page_activity import PageActivity, QUIET_SECONDS
 from .manual import CHECKS, clean, redact_inputs
 from .recording import ACTIONS
 from .schema import Locator, Step, Strict, origin, validate_destination_url
@@ -56,19 +59,21 @@ press означает нажатие клавиши на клавиатуре. 
 fill заполняет поле текстом из кейса. Не считай клик доказательством результата.
 value содержит текст только для fill, has_text, has_value, select_option или press, иначе null.
 Для done или blocked укажи target=null, value=null и короткую причину на русском языке.
+Если can_return_to_opener=true и по кейсу пора вернуться после проверок в новой вкладке,
+предложи return_to_opener с target=null и value=null. Переключение вкладок само по себе не проверка результата.
 Заверши done только после всех действий и проверок. Если цели или данных недостаточно, ответь blocked."""
 
 
 class Proposal(Strict):
     action: Literal["click", "fill", "press", "check", "uncheck", "select_option", "visible",
-                    "has_text", "nonempty_text", "has_value", "is_checked", "is_unchecked", "has_url", "done", "blocked"]
+                    "has_text", "nonempty_text", "has_value", "is_checked", "is_unchecked", "has_url", "return_to_opener", "done", "blocked"]
     target: int | None = Field(ge=0, lt=160)
     value: str | None = Field(max_length=2048)
     reason: str = Field(max_length=240)
 
     @model_validator(mode="after")
     def valid_arguments(self):
-        if (self.action in {"done", "blocked", "has_url"}) != (self.target is None):
+        if (self.action in {"done", "blocked", "has_url", "return_to_opener"}) != (self.target is None):
             raise ValueError("Для шага нужен id элемента, для завершения — null.")
         valued = self.action in {"fill", "select_option", "has_text", "has_value", "press"}
         if valued != (self.value is not None) or (self.action == "press" and self.value != "Enter"):
@@ -176,10 +181,12 @@ def propose(store, context):
         answer = complete(connection, messages, Proposal.model_json_schema())
         try:
             proposal = Proposal.model_validate(answer, strict=True)
+            if proposal.action == "return_to_opener" and not context.get("can_return_to_opener"):
+                raise ValueError("Нет исходной вкладки для возврата.")
             if proposal.action != "blocked":
                 if "allowed_actions" in context and proposal.action not in context["allowed_actions"]:
                     raise ValueError("Для текущей строки допустимы действия: " + ", ".join(context["allowed_actions"]))
-                if "allowed_targets" in context and proposal.target not in context["allowed_targets"]:
+                if proposal.action != "return_to_opener" and "allowed_targets" in context and proposal.target not in context["allowed_targets"]:
                     raise ValueError("Выбери ссылку с указанным названием в нужной области из allowed_targets.")
             target = next((el for el in context["elements"] if el["id"] == proposal.target), {})
             if proposal.target is not None and not target:
@@ -229,6 +236,10 @@ class GuidedRecorder:
         self.steps, self.add, self.waits = steps, add, waits
         self.cancelled = cancelled
         self.awaiting_setup_action = after_setup
+        self.following_action = False
+        self.wait_deadline = None
+        self.tabs = TabNavigation(page, url) if page else None
+        self.activity = PageActivity(page.context) if page else None
         # Values used for setup can reappear in post-login captions. Keep them only in memory.
         self.setup_inputs = sorted(setup_inputs, key=len, reverse=True)
         self.recorded_inputs = set()
@@ -251,6 +262,7 @@ class GuidedRecorder:
         if self.state["phase"] == "paused":
             return
         self.resume_link_failure = self.state["phase"] == "link_failed"
+        self.wait_deadline = None
         self.reply = SimpleQueue()
         self.state.update(phase="paused", token=None, text="Запись с ИИ на паузе. Для нового предложения нажмите «Продолжить».")
         self.page.hide_highlight()
@@ -258,6 +270,12 @@ class GuidedRecorder:
         self.release()
 
     def revise(self, updated, edit=None):
+        def tab_history(steps):
+            return [s.action for s in steps if s.action in {"switch_to_popup", "return_to_opener"}]
+        if tab_history(self.steps) != tab_history(updated):
+            raise ValueError("Меняйте порядок переключений вкладок в завершённом черновике.")
+        if self.tabs and self.tabs.popups and (not updated or not self.steps or updated[-1] != self.steps[-1]):
+            raise ValueError("Сначала подтвердите переход в открытую вкладку.")
         # Keep the current table row's boundary when earlier steps move or are deleted.
         if edit is not None:
             if edit.get("delete") and edit["index"] < self.row_start:
@@ -312,15 +330,14 @@ class GuidedRecorder:
         if position:
             self.panel_position = position
 
+    @property
+    def can_refresh(self):
+        return self.awaiting_setup_action or self.following_action
+
     def check_stand(self):
         if self.cancelled():
             raise ValueError("Запись остановлена пользователем.")
-        if self.page.is_closed():
-            raise ValueError("Вкладка стенда закрыта.")
-        if origin(self.page.url) != origin(self.url):
-            raise ValueError("Открыта страница другого стенда.")
-        if has_other_pages(self.page):
-            raise ValueError("Открылась другая вкладка. Продолжите в ручном режиме.")
+        self.tabs.check(self.page)
 
     def observe(self):
         page = self.page
@@ -329,12 +346,12 @@ class GuidedRecorder:
         # Back/forward cache may restore the old panel after its JS handles expired.
         self.remove_panel()
         self.release()
-        if self.awaiting_setup_action:
+        if self.can_refresh:
             # A same-document redirect or a restored page may still have the old picker.
             page.evaluate("() => window.__qaSetTool(null)")
         self.document = page.evaluate_handle(PAGE)
         elements = self.document.evaluate("doc => doc.scan()")
-        if not elements and self.link_result is None:
+        if not elements and self.link_result is None and not self.following_action:
             # Some stands hide their body during the transition after DOMContentLoaded.
             try:
                 page.wait_for_function("doc => doc.scan().length > 0", arg=self.document,
@@ -344,6 +361,24 @@ class GuidedRecorder:
                     return  # A same-stand redirect replaced the document before any proposal.
                 raise ValueError("На странице не появились видимые элементы для следующего шага.") from None
             elements = self.document.evaluate("doc => doc.scan()")
+        self.frame = self.document.evaluate_handle("(doc,args) => doc.mountPanel(args)",
+                {"id": self.panel_id, "position": self.panel_position}).as_element()
+        frame = self.frame.content_frame()
+        if frame is None:
+            self.verify_document()
+            raise ValueError("Не удалось открыть панель подтверждения на стенде.")
+        frame.wait_for_url("about:srcdoc", timeout=3000)
+        self.panel = frame.evaluate_handle(PANEL)
+        if self.following_action and not self.link_result and not self.resume_link_failure:
+            self.quiet_since = monotonic()
+            if self.wait_deadline is None:
+                self.wait_deadline = self.quiet_since + self.waits.locator_timeout_s
+            self.show("waiting", "Ожидаю содержимое страницы…")
+            return
+        self.plan(elements)
+
+    def plan(self, elements):
+        self.wait_deadline = None
         inputs = sorted({*self.setup_inputs,*self.recorded_inputs,
                          *(s.value for s in self.steps if s.action == "fill" and s.value)}, key=len, reverse=True)
         for item in elements:
@@ -355,6 +390,8 @@ class GuidedRecorder:
                     **({"expected":clean(s.value, inputs)} if s.action == "has_text" else {})}
                    for s in self.steps if s.action != "goto"]
         context = {"case":redact_inputs(self.case, self.setup_inputs), "history":history, "elements":elements}
+        if self.tabs.parents:
+            context["can_return_to_opener"] = True
         if self.edited:
             context["editor_note"] = "Пользователь редактировал черновик. Правки не исполнялись на странице. Учитывай текущее состояние элементов."
         if self.last_link_address:
@@ -372,15 +409,8 @@ class GuidedRecorder:
             context["previous_rows"] = history[:previous]
             context["history"] = history[previous:]
             constrain_table_row(context, redact_inputs(action, self.setup_inputs), redact_inputs(result, self.setup_inputs))
-        self.frame = self.document.evaluate_handle("(doc,args) => doc.mountPanel(args)",
-                {"id": self.panel_id, "position": self.panel_position}).as_element()
-        frame = self.frame.content_frame()
-        if frame is None:
-            if self.awaiting_setup_action:
-                self.verify_document()
-            raise ValueError("Не удалось открыть панель подтверждения на стенде.")
-        frame.wait_for_url("about:srcdoc", timeout=3000)
-        self.panel = frame.evaluate_handle(PANEL)
+            if self.tabs.parents and "allowed_actions" in context:
+                context["allowed_actions"] = [*context["allowed_actions"], "return_to_opener"]
         self.state.update(number=len(history)+1)
         if self.resume_link_failure:
             self.resume_link_failure = False
@@ -400,7 +430,7 @@ class GuidedRecorder:
             self.show("pending", redact_inputs(text, self.setup_inputs), uuid4().hex)
             return
         self.show("thinking", "Модель выбирает следующий шаг…")
-        if self.awaiting_setup_action:
+        if self.can_refresh:
             self.verify_document()
 
         reply = self.reply
@@ -419,12 +449,18 @@ class GuidedRecorder:
         if self.panel:
             size = self.panel.evaluate("(panel,data) => panel.show(data)",
                                          {**self.state, "canPick":self.link_result is None and
-                                          not (phase == "pending" and self.step.action == "has_url")})
+                                          not (phase == "pending" and not self.step.locator)})
             self.frame.evaluate("""(el,size) => {
                 const style=el.parentElement.style;
                 style.setProperty('--guide-height',size.height+'px');
                 style.setProperty('--grip-height',size.gripHeight+'px');
             }""", size)
+
+    def offer_tab_step(self, action):
+        if len(self.steps) >= 150:
+            raise ValueError("Достигнут лимит в 150 шагов.")
+        self.step = Step(action=action, title=ACTIONS[action])
+        self.show("pending", self.step.title, uuid4().hex)
 
     def document_changed(self):
         return (self.revision != self.observed_revision or self.page.url != self.observed_url
@@ -433,7 +469,8 @@ class GuidedRecorder:
     def verify_document(self):
         if self.cancelled():
             raise ValueError("Запись остановлена пользователем.")
-        if has_other_pages(self.page) or self.document_changed():
+        self.tabs.check(self.page)
+        if self.document_changed():
             raise StaleObservation(STALE)
 
     def verify_target(self):
@@ -473,8 +510,7 @@ class GuidedRecorder:
         if p.action == "click":
             href = self.node.evaluate(r"""el => {
               const a=el.closest('a[href]');
-              return a && (a.origin!==location.origin || (a.target && a.target!=='_self') ||
-                /\bopen\s*\(/.test(a.getAttribute('onclick')||'')) ? a.href : null;
+              return a && a.origin!==location.origin ? a.href : null;
             }""")
             if href is not None:
                 if redact_inputs(href, self.setup_inputs) != href:
@@ -505,6 +541,9 @@ class GuidedRecorder:
         # Consume the displayed proposal before touching the page, including on failure.
         self.state.update(phase="applying", token=None)
         self.verify_document()
+        if (self.following_action and self.step.locator and not self.link_result
+                and (self.activity.busy(self.page) or not self.document.evaluate("doc => doc.sameContent()"))):
+            raise StaleObservation(STALE)
         # A confirmed navigation can destroy the current frame before the next observation.
         if action == "confirm":
             position = self.frame.evaluate("""el => {
@@ -513,6 +552,25 @@ class GuidedRecorder:
             }""")
             if position:
                 self.panel_position = position
+        if self.step.action in {"switch_to_popup", "return_to_opener"}:
+            if action != "confirm":
+                raise ValueError("Подтвердите переключение вкладки.")
+            if len(self.steps) >= 150:
+                raise ValueError("Достигнут лимит в 150 шагов.")
+            self.page.hide_highlight()
+            self.remove_panel()
+            self.release()
+            if self.step.action == "switch_to_popup":
+                self.page = self.tabs.enter(self.page, self.waits.navigation_timeout_s*1000, self.cancelled)
+            else:
+                self.page = self.tabs.back(self.page, wait=False)
+                self.last_link_address = None
+            self.revision += 1
+            self.wait_deadline = None
+            self.add(self.step.model_dump())
+            self.following_action = True
+            self.state.update(phase="observe", number=self.state["number"]+1)
+            return
         if self.step.action == "has_url":
             if action != "confirm" or self.step.value != self.last_link_address:
                 raise ValueError(STALE)
@@ -574,6 +632,11 @@ class GuidedRecorder:
                 timeout = self.waits.navigation_timeout_s if self.step.action == "click" else min(1, timeout)
             # From dispatch onward the operation may already have had a side effect.
             self.awaiting_setup_action = False
+            self.following_action = False
+            if self.step.action == "click" and not self.expected_link:
+                self.tabs.watch_click(self.page)
+            else:
+                self.tabs.stop_watching()
             if self.expected_link:
                 self.link_result = click_and_observe(self.page, self.node, self.waits.navigation_timeout_s*1000,
                                                      click_timeout_ms=timeout*1000)
@@ -591,13 +654,16 @@ class GuidedRecorder:
                     if self.revision == self.observed_revision:
                         raise
         except (BrowserError, AssertionError) as exc:
-            if self.awaiting_setup_action:
+            if self.can_refresh:
                 self.verify_target()
             if isinstance(exc, AssertionError) and self.step.action == "has_text":
                 raise ValueError(f"Ожидался точный текст «{clean(self.step.value, self.setup_inputs)}». "
                                  f"Проверка не прошла за {timeout} с.") from None
             raise ValueError(step_error(exc, self.step, timeout)) from None
+        if self.step.action == "click" and not self.expected_link:
+            self.step.wait_for_content = True
         self.add(self.step.model_dump())
+        self.following_action = True
         self.state.update(phase="observe", number=self.state["number"]+1, text="Рассматриваю страницу после шага.")
 
     def tick(self):
@@ -605,11 +671,11 @@ class GuidedRecorder:
             self.advance()
             return
         except StaleObservation:
-            if not self.awaiting_setup_action:
+            if not self.can_refresh:
                 raise
         except BrowserError:
             # A redirect can invalidate a Playwright handle between two checks.
-            if not self.awaiting_setup_action or self.observed_revision is None or not self.document_changed():
+            if not self.can_refresh or self.observed_revision is None or not self.document_changed():
                 raise
 
         self.check_stand()
@@ -617,8 +683,10 @@ class GuidedRecorder:
         self.reply = SimpleQueue()  # In-flight requests retain only their original queue.
         self.release()
         self.observed_revision = None
-        self.proposal = self.step = self.signature = self.expected_link = None
-        self.last_link_address = None
+        if self.link_result is None:
+            self.proposal = self.step = self.signature = self.expected_link = None
+        if not self.following_action:
+            self.last_link_address = None
         self.state.update(phase="observe", token=None, text="Страница изменилась. Рассматриваю её заново.")
 
     def advance(self):
@@ -626,15 +694,36 @@ class GuidedRecorder:
         if phase == "observe":
             self.observe()
             return
-        if self.awaiting_setup_action and phase == "pending":
+        if self.tabs.popups and not (phase == "pending" and self.step.action == "switch_to_popup"):
+            self.verify_document()
+            self.reply = SimpleQueue()
+            self.page.bring_to_front()
+            self.offer_tab_step("switch_to_popup")
+            return
+        if self.can_refresh and phase == "pending" and self.step.locator and not self.link_result:
             self.verify_target()
         else:
             self.verify_document()
+        if self.following_action and phase in {"thinking", "pending"} and self.tabs.opening():
+            raise StaleObservation(STALE)
+        if phase == "waiting":
+            if self.tabs.opening() or not self.document.evaluate("doc => doc.sample()") or self.activity.busy(self.page):
+                self.quiet_since = monotonic()
+            if monotonic() - self.quiet_since >= QUIET_SECONDS:
+                self.plan(self.document.evaluate("doc => doc.scan()"))
+            elif monotonic() >= self.wait_deadline:
+                self.show("waiting_failed", "Содержимое страницы ещё не готово. Можно повторить ожидание.", uuid4().hex)
+            return
+        if (self.following_action and phase in {"thinking", "planning_failed"}
+                and not self.document.evaluate("doc => doc.sameContent()")):
+            raise StaleObservation(STALE)
         if phase == "thinking":
             try:
                 proposal = self.reply.get_nowait()
             except Empty:
                 return
+            if self.following_action and self.activity.busy(self.page):
+                raise StaleObservation(STALE)
             if isinstance(proposal, str) or proposal.action == "blocked":
                 reason = proposal if isinstance(proposal, str) else proposal.reason or "Модель не нашла следующий шаг."
                 self.show("planning_failed", redact_inputs(reason, self.setup_inputs), uuid4().hex)
@@ -655,6 +744,9 @@ class GuidedRecorder:
                 if not any(s.action != "goto" for s in self.steps):
                     self.show("planning_failed", "Модель завершила кейс до первого шага.", uuid4().hex)
                     return
+                if self.tabs.parents:
+                    self.offer_tab_step("return_to_opener")
+                    return
                 if self.link_failures:
                     self.stop("Проверки ссылок с ошибками. " + " ".join(self.link_failures))
                 else:
@@ -665,6 +757,11 @@ class GuidedRecorder:
             if len(self.steps) >= 150:
                 raise ValueError("Достигнут лимит в 150 шагов.")
             self.proposal = proposal
+            if proposal.action == "return_to_opener":
+                if not self.tabs.parents:
+                    raise ValueError("Нет исходной вкладки для возврата.")
+                self.offer_tab_step("return_to_opener")
+                return
             if proposal.action == "has_url":
                 if not self.last_link_address:
                     raise ValueError("Нет подтверждённого клика для проверки адреса.")
@@ -678,10 +775,11 @@ class GuidedRecorder:
             decision = self.panel.evaluate("panel => panel.take()")
             if decision:
                 self.decision(**decision)
-        elif phase == "planning_failed":
+        elif phase in {"planning_failed", "waiting_failed"}:
             decision = self.panel.evaluate("panel => panel.take()")
             if decision and decision["token"] == self.state.get("token"):
                 if decision["action"] == "retry":
+                    self.wait_deadline = None
                     self.state.update(phase="observe", token=None)
                 elif decision["action"] == "finish":
                     self.stop(self.state["text"])

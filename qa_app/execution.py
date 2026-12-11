@@ -15,6 +15,8 @@ from .schema import AllureTemplate, Step, WaitSettings, origin
 from .browsers import launch_browser
 from .link_visit import LinkVisit, LinkVisitError
 from .passwords import PasswordError, unseal
+from .tab_navigation import TabNavigation
+from .page_activity import click_and_wait_for_content
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
        "test_id":"get_by_test_id", "title":"get_by_title", "alt":"get_by_alt_text"}
@@ -245,7 +247,7 @@ def failure_parameters(page, step):
 
 
 def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, waits, precondition=False,
-             on_fill=None):
+             on_fill=None, on_active_page=None, known_pages=()):
     navigation_s = waits.precondition_timeout_s if precondition else waits.navigation_timeout_s
     if initialize and case.steps[0].action != "goto":
         navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
@@ -261,6 +263,8 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
         finally:
             row["stop"] = now()
     destination = None
+    tabs = None
+    replay_stand = case.url if case.steps[0].action == "goto" else page.url
     for index, step in enumerate(case.steps):
         if cancelled and cancelled():
             return None
@@ -275,17 +279,30 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
         row = {"name": step.title, "start": now(), "stage": "finished"}
         records.append(row)
         try:
-            if step.action == "link_destination":
+            if tabs and step.action != "switch_to_popup":
+                tabs.check(page)
+            if step.action == "click" and index + 1 < len(case.steps) and case.steps[index+1].action == "switch_to_popup":
+                tabs = tabs or TabNavigation(page, replay_stand, known=known_pages, on_active_page=on_active_page)
+                tabs.click(page, locate(page, step.locator), navigation_s*1000, timeout_s*1000, cancelled)
+            elif step.action == "switch_to_popup":
+                page = tabs.enter(page, navigation_s*1000, cancelled)
+            elif step.action == "return_to_opener":
+                page = tabs.back(page, navigation_s*1000, cancelled=cancelled)
+            elif step.action == "link_destination":
                 destination.check(step.value)
             elif (step.action == "click" and index + 1 < len(case.steps)
                   and case.steps[index+1].action == "link_destination"):
                 destination = click_and_observe(page, locate(page, step.locator), timeout_ms=navigation_s*1000,
                                                 click_timeout_ms=timeout_s*1000)
+            elif step.wait_for_content:
+                click_and_wait_for_content(page, locate(page, step.locator), navigation_s*1000,
+                                           click_timeout_ms=timeout_s*1000, cancelled=cancelled)
             else:
                 apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_s * 1000,
                            on_fill=on_fill)
-        except (BrowserError, AssertionError, RuntimeError) as exc:
-            row.update(status="failed", statusDetails={"message":step_error(exc, step, timeout_s)})
+        except (BrowserError, AssertionError, RuntimeError, ValueError) as exc:
+            message = str(exc) if type(exc) is ValueError else step_error(exc, step, timeout_s)
+            row.update(status="failed", statusDetails={"message":message})
             row["parameters"] = failure_parameters(page, step)
             return step, row["statusDetails"]["message"]
         finally:
@@ -298,13 +315,14 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
-def run_fixture(page, condition, records, *, before, initialize, project_dir, waits):
+def run_fixture(page, condition, records, *, before, initialize, project_dir, waits, on_active_page=None, known_pages=()):
     label = "Предусловие" if before else "Постусловие"
     fixture = {"name": f"{label}: {condition.name}", "stage": "finished", "start": now(), "steps": []}
     records.append(fixture)
     try:
         failure = sequence(page, condition, fixture["steps"], initialize=initialize,
-                           project_dir=project_dir, waits=waits, precondition=before)
+                           project_dir=project_dir, waits=waits, precondition=before,
+                           on_active_page=on_active_page, known_pages=known_pages)
     except (BrowserError, AssertionError, RuntimeError) as exc:
         failure = (None, step_error(exc, None))
     fixture.update(stop=now(), status="failed" if failure else "passed")
@@ -350,6 +368,11 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                           "labels": [{"name": "suite", "value": "UI-автотесты"}] +
                                     [{"name":"tag", "value":tag} for tag in case.tags]}
                 context, page = select_page(browser, video_dir, waits=waits, display=display)
+                visited_pages = {page}
+                def activate(new_page):
+                    nonlocal page
+                    page = new_page
+                    visited_pages.add(page)
                 video = page.video if video_dir else None
                 failure = None
                 screenshots = []
@@ -358,13 +381,13 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                     for index, condition in enumerate(before):
                         failed_phase = "precondition"
                         failure = run_fixture(page, condition, before_rows, before=True, initialize=index == 0,
-                                              project_dir=project_dir, waits=waits)
+                                              project_dir=project_dir, waits=waits, on_active_page=activate, known_pages=visited_pages)
                         if failure:
                             break
                     if not failure:
                         failed_phase = "test"
                         failure = sequence(page, case, steps, initialize=not before or page.url == "about:blank",
-                                           project_dir=project_dir, waits=waits)
+                                           project_dir=project_dir, waits=waits, on_active_page=activate, known_pages=visited_pages)
                 except (BrowserError, AssertionError, RuntimeError) as exc:
                     failure = (None, step_error(exc, None))
                 finally:
@@ -381,13 +404,16 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                             pass
                     try:
                         if failure:
+                            video = page.video if video_dir else None
                             failure_screenshot(before_rows[-1]["steps"] if failed_phase=="precondition" else steps)
                         for condition in after:
                             failed_after = run_fixture(page, condition, after_rows, before=False,
-                                                       initialize=page.url == "about:blank", project_dir=project_dir, waits=waits)
+                                                       initialize=page.url == "about:blank", project_dir=project_dir, waits=waits,
+                                                       on_active_page=activate, known_pages=visited_pages)
                             if failed_after:
                                 failure_screenshot(after_rows[-1]["steps"])
                                 if not failure:
+                                    video = page.video if video_dir else None
                                     failure = failed_after
                     finally:
                         context.close()

@@ -4,6 +4,9 @@ const el = (tag, text, cls) => {const node=document.createElement(tag); if(text!
 const demoUrl = location.origin + '/demo';
 const actions = {goto:'Открыть страницу', click:'Нажать', fill:'Заполнить', press:'Нажать клавишу', check:'Отметить', uncheck:'Снять отметку', select_option:'Выбрать вариант', visible:'Проверить видимость', has_text:'Проверить текст', nonempty_text:'Проверить, что текст не пуст', has_value:'Проверить значение', is_checked:'Проверить, что отмечено', is_unchecked:'Проверить, что не отмечено', link_destination:'Проверить адрес перехода', has_url:'Проверить адрес страницы'};
 const locatorKinds = {role:'Роль',text:'Текст',label:'Подпись',placeholder:'Подсказка',test_id:'Test ID',title:'Title',alt:'Alt',css:'CSS'};
+actions.switch_to_popup='Перейти в новую вкладку';
+actions.return_to_opener='Вернуться в исходную вкладку';
+const tabActions=new Set(['switch_to_popup','return_to_opener']);
 const needsValue = new Set(['goto','fill','press','select_option','has_text','has_value','link_destination','has_url']);
 let cases=[], runs=[], steps=[], active=null, polling=null, selected=new Set();
 let repairTarget=null, candidate=null, launching=false;
@@ -956,7 +959,7 @@ async function startRecording(){
 q('start-record').addEventListener('click',work(startRecording));
 function newStep(action='goto'){
   const pageAction = action==='goto'||action==='has_url';
-  return {action,title:actions[action],locator:pageAction?null:{by:'role',value:'button',name:null,exact:true},value:pageAction?(q('case-url').value||demoUrl):needsValue.has(action)?'':null,secret:null};
+  return {action,title:actions[action],locator:pageAction||tabActions.has(action)?null:{by:'role',value:'button',name:null,exact:true},value:pageAction?(q('case-url').value||demoUrl):needsValue.has(action)?'':null,secret:null};
 }
 function syncDraftSteps(){
   if(editor.dataset.mode==='draft'&&recordingDraft){
@@ -2269,11 +2272,15 @@ function pyLocator(l,where='page'){
   return base+call;
 }
 function pyStep(s,next){
+  if(s.action==='switch_to_popup')return 'page = tabs.enter(page)';
+  if(s.action==='return_to_opener')return 'page = tabs.back(page)';
   if(s.action==='goto')return 'page.goto('+pyString(s.value)+', wait_until="domcontentloaded")';
   if(s.action==='has_url')return 'expect(page).to_have_url('+pyString(s.value)+')';
   if(s.action==='link_destination')return 'destination.check('+pyString(s.value)+')';
   const selector=pyLocator(s.locator);
+  if(s.action==='click'&&next?.action==='switch_to_popup')return 'tabs.click(page, '+selector+')';
   if(s.action==='click'&&next?.action==='link_destination')return 'destination = click_and_observe(page, '+selector+')';
+  if(s.wait_for_content)return 'click_and_wait_for_content(page, '+selector+')';
   if(s.action==='visible')return 'expect('+selector+').to_be_visible()';
   if(s.action==='has_text')return 'expect('+selector+').to_have_text('+pyString(s.value)+')';
   if(s.action==='nonempty_text')return 'expect_nonempty_text('+selector+')';
@@ -2287,6 +2294,8 @@ function pyStep(s,next){
 }
 function stepImports(scenarios){
   const imports=[];
+  if(scenarios.some(item=>item.steps.some(s=>tabActions.has(s.action))))imports.push('from qa_app.tab_navigation import TabNavigation');
+  if(scenarios.some(item=>item.steps.some(step=>step.wait_for_content)))imports.push('from qa_app.page_activity import click_and_wait_for_content');
   const helpers={link_destination:'click_and_observe',nonempty_text:'expect_nonempty_text'};
   for(const [action,helper] of Object.entries(helpers)){
     if(scenarios.some(item=>item.steps.some(s=>s.action===action)))imports.push('from qa_app.execution import '+helper);
@@ -2305,7 +2314,9 @@ function scenarioCode(entry,{includeConditions=false}={}){
   if([...before,entry,...after].some(item=>item.steps.some(s=>s.password_token||s.has_password)))lines.unshift('from getpass import getpass');
   const emit=(scenario,indent,initialize)=>{
     if(initialize&&scenario.steps[0]?.action!=='goto')lines.push(indent+'page.goto('+pyString(scenario.url)+', wait_until="domcontentloaded")');
+    const firstSwitch=scenario.steps.findIndex(step=>step.action==='switch_to_popup');
     scenario.steps.forEach((step,i)=>{
+      if(i===firstSwitch-1)lines.push(indent+'tabs = TabNavigation(page)');
       lines.push(indent+'# '+step.title.replace(/[\r\n]+/g,' '));
       if(step.input_origin && step.action==='fill'){
         lines.push(indent+'if page.evaluate("location.origin") != '+pyString(step.input_origin)+':');
@@ -2374,7 +2385,9 @@ function editPython(){
   const lines=['from playwright.sync_api import expect','','def test_recorded_scenario(page):'];
   lines.unshift(...stepImports([entry]));
   let protectedValue=false;
+  const firstSwitch=entry.steps.findIndex(step=>step.action==='switch_to_popup');
   entry.steps.forEach((step,i)=>{
+    if(i===firstSwitch-1)lines.push('    tabs = TabNavigation(page)');
     lines.push('    # '+step.title.replace(/[\r\n]+/g,' '));
     if(step.action==='fill'&&(mode==='live'||step.password_token||step.secret||step.input_origin)){
       protectedValue=true;

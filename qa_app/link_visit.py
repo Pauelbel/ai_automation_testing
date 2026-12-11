@@ -14,8 +14,8 @@ class LinkVisitError(RuntimeError):
 _expired_popups = WeakSet()
 
 
-def has_other_pages(source):
-    return any(page != source and page not in _expired_popups for page in source.context.pages)
+def has_other_pages(source, known=()):
+    return any(page != source and page not in known and page not in _expired_popups for page in source.context.pages)
 
 
 def display_url(url):
