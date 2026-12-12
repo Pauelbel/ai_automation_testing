@@ -3,7 +3,7 @@
   document.documentElement.lang = 'ru';
   const style = document.createElement('style');
   style.textContent = `*{box-sizing:border-box}body{margin:0;font:15px/1.35 system-ui,sans-serif;color:#18212b;background:white}
-    main{padding:12px 14px;border:1px solid #b4bfca;border-radius:10px}
+    main{padding:12px 14px;border:1px solid #3b82f6;border-radius:10px}
     strong{display:block;cursor:grab;touch-action:none;user-select:none}strong:active{cursor:grabbing}
     strong::before{content:'⠿';margin-right:6px;color:#687582}
     p{margin:4px 0;overflow-wrap:anywhere;white-space:pre-wrap;max-height:6em;overflow:auto}

@@ -72,7 +72,7 @@ allowLogin => {
       // The sandboxed initial about:blank document already has a head and body.
       // Build the controls in that document without passing HTML to a Trusted Types sink.
       const host = document.createElement('qa-guide-panel');
-      host.style.cssText='position:fixed!important;bottom:8px;right:8px;width:min(400px,95vw);--guide-height:88px;height:var(--guide-height);z-index:2147483647;border-radius:10px;background:white;box-shadow:0 2px 14px #0003';
+      host.style.cssText='position:fixed!important;bottom:8px;right:8px;width:min(400px,95vw);--guide-height:88px;height:var(--guide-height);z-index:2147483647;border-radius:10px;background:white;box-shadow:0 0 12px 2px rgb(59 130 246 / 38%)';
       el.style.cssText='display:block;width:100%;height:100%;border:0;border-radius:inherit';
       // Capture the pointer in the outer document so a fast drag can cross the iframe boundary.
       const grip = document.createElement('div');
