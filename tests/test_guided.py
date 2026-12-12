@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from qa_app.ai_provider import Connection
 from qa_app.capture_worker import edit_recorded_step
-from qa_app.guided import GuidedRecorder, case_for_model, constrain_table_row, expected_checks, propose, Proposal, table_rows
+from qa_app.guided import GuidedRecorder, parse_guided_case, constrain_table_row, expected_checks, propose, Proposal, table_rows
 from qa_app.schema import Step, WaitSettings
 
 
@@ -27,10 +27,20 @@ def test_editing_link_keeps_destination_attached_and_deleting_it_preserves_row_b
     assert steps == [label] and guide.row_start == 0
 
 
-def test_case_rejects_credentials_before_contacting_provider():
+def test_case_separates_passwords_from_model_instructions():
+    case, passwords = parse_guided_case('Ввести пароль: abc123 и затем password="two words!"')
+    assert case == "Ввести [[PASSWORD_1]] и затем [[PASSWORD_2]]"
+    assert passwords == {"[[PASSWORD_1]]":"abc123", "[[PASSWORD_2]]":"two words!"}
+    row, passwords = parse_guided_case('| 1 | Введи пароль «two words!» | Поле пароля заполнено |')
+    assert "[[PASSWORD_1]]" in row and "two words!" not in row
+    assert passwords["[[PASSWORD_1]]"] == "two words!"
+    assert parse_guided_case("Введите Тула в поле Город") == ("Введите Тула в поле Город", {})
+
+
+@pytest.mark.parametrize("case", ["API key: fixture", "password: «unfinished", 'пароль: ""', "пароль: " + "x"*2049])
+def test_unrecognized_or_oversized_credentials_are_rejected(case):
     with pytest.raises(ValueError):
-        case_for_model("Ввести пароль: abc123 и нажать Войти")
-    assert case_for_model("Введите Тула в поле Город").endswith("Город")
+        parse_guided_case(case)
 
 
 def test_proposal_cannot_inject_a_selector_or_script():

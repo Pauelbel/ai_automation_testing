@@ -20,6 +20,7 @@ from .link_visit import LinkVisitError, display_url
 from .tab_navigation import TabNavigation
 from .page_activity import PageActivity, QUIET_SECONDS
 from .manual import CHECKS, clean, redact_inputs
+from .passwords import seal
 from .recording import ACTIONS
 from .schema import Locator, Step, Strict, origin, validate_destination_url
 from .worker_diagnostics import worker_event
@@ -58,6 +59,7 @@ previous_rows служит контекстом. Проверка в преды�
 к предыдущему клику. Затем выбирай следующую непроверенную сеть. Не предлагай действия на внешнем сайте.
 press означает нажатие клавиши на клавиатуре. Используй только если кейс требует Enter, с value="Enter".
 fill заполняет поле текстом из кейса. Не считай клик доказательством результата.
+Для ввода пароля скопируй ссылку [[PASSWORD_…]] из кейса в value действия fill для поля пароля.
 value содержит текст только для fill, has_text, has_value, select_option или press, иначе null.
 Для done или blocked укажи target=null, value=null и короткую причину на русском языке.
 Если can_return_to_opener=true и по кейсу пора вернуться после проверок в новой вкладке,
@@ -82,13 +84,35 @@ class Proposal(Strict):
         return self
 
 
-def case_for_model(text):
+PASSWORD_ASSIGNMENT = re.compile(
+    r"""\b(?:пароль|password|passwd)[ \t]*(?:[:=][ \t]*|(?=["'«]))"""
+    r"""(?:"([^"\r\n]+)"|«([^»\r\n]+)»|'([^'\r\n]+)'|([^\s|"'«»]+))""",
+    re.I,
+)
+
+
+def parse_guided_case(text):
     text = text.strip()
     if not text or len(text) > 8000:
         raise ValueError("Введите тест-кейс до 8000 символов.")
-    if re.search(r"парол|password|passwd|bearer\s|api[ _-]?key|токен|\btoken\b|секретн|one.time.code", text, re.I):
-        raise ValueError("Уберите сведения о секретах из кейса. Авторизацию можно записать вручную.")
-    return text
+    passwords = {}
+
+    def protect(match):
+        value = next(group for group in match.groups() if group is not None)
+        if len(value) > 2048:
+            raise ValueError("Пароль должен содержать не более 2048 символов.")
+        reference = f"[[PASSWORD_{len(passwords) + 1}]]"
+        passwords[reference] = value
+        return reference
+
+    case = PASSWORD_ASSIGNMENT.sub(protect, text)
+    remaining = re.sub(r"\[\[PASSWORD_\d+\]\]", "", case)
+    if (re.search(r"""\b(?:пароль|password|passwd)[ \t]*[:="'«]""", remaining, re.I)
+            or (not passwords and re.search(r"парол|password|passwd", remaining, re.I))):
+        raise ValueError('Укажите пароль прямо в кейсе в формате пароль: «значение».')
+    if re.search(r"bearer\s|api[ _-]?key|токен|\btoken\b|секретн|one.time.code", remaining, re.I):
+        raise ValueError("Уберите из кейса токены, ключи API и одноразовые коды.")
+    return case, passwords
 
 
 def table_rows(case):
@@ -233,8 +257,10 @@ class StaleObservation(ValueError):
 
 class GuidedRecorder:
     def __init__(self, page, store, case, url, steps, add, waits, cancelled, *, setup_inputs=(), after_setup=False,
-                 check_document=None):
-        self.page, self.store, self.case, self.url = page, store, case, url
+                 check_document=None, start_url=None):
+        self.page, self.store, self.url = page, store, url
+        case, self.passwords = parse_guided_case(case)
+        self.start_url = start_url or url
         self.steps, self.add, self.waits = steps, add, waits
         self.cancelled = cancelled
         self.check_document = check_document
@@ -246,8 +272,10 @@ class GuidedRecorder:
         self.wait_deadline = None
         self.tabs = TabNavigation(page, url) if page else None
         self.activity = PageActivity(page.context) if page else None
-        # Values used for setup can reappear in post-login captions. Keep them only in memory.
-        self.setup_inputs = sorted(setup_inputs, key=len, reverse=True)
+        # Login values can reappear in post-login captions or elsewhere in the case.
+        self.setup_inputs = sorted({*setup_inputs, *self.passwords.values()}, key=len, reverse=True)
+        self.case = "".join(part if part in self.passwords else redact_inputs(part, self.setup_inputs)
+                            for part in re.split(r"(\[\[PASSWORD_\d+\]\])", case))
         self.recorded_inputs = set()
         self.state = {"phase":"observe", "number":1, "text":"Рассматриваю страницу."}
         self.document = self.frame = self.panel = self.node = None
@@ -260,7 +288,7 @@ class GuidedRecorder:
         self.link_result = None
         self.link_failures = []
         self.last_link_address = None
-        self.rows = table_rows(case)
+        self.rows = table_rows(self.case)
         self.row_index = self.row_start = 0
         self.edited = self.resume_link_failure = False
 
@@ -394,7 +422,7 @@ class GuidedRecorder:
         if self.can_refresh:
             # A same-document redirect or a restored page may still have the old picker.
             page.evaluate("() => window.__qaSetTool(null)")
-        self.document = page.evaluate_handle(PAGE)
+        self.document = page.evaluate_handle(PAGE, bool(self.passwords))
         elements = self.document.evaluate("doc => doc.scan()")
         if not elements and self.link_result is None and not self.following_action:
             # Some stands hide their body during the transition after DOMContentLoaded.
@@ -433,7 +461,7 @@ class GuidedRecorder:
         history = [{"action":s.action, "title":clean(s.title, inputs),
                     **({"expected":clean(s.value, inputs)} if s.action == "has_text" else {})}
                    for s in self.steps if s.action != "goto"]
-        context = {"case":redact_inputs(self.case, self.setup_inputs), "history":history, "elements":elements}
+        context = {"case":self.case, "history":history, "elements":elements}
         if self.tabs.parents:
             context["can_return_to_opener"] = True
         if self.edited:
@@ -443,16 +471,16 @@ class GuidedRecorder:
         if self.rows:
             action, result = self.rows[self.row_index]
             self.state.update(row=self.row_index+1, total_rows=len(self.rows))
-            context["case"] = redact_inputs(f"Строка {self.row_index+1}. Действие: {action}\nОжидаемый результат: {result}", self.setup_inputs)
+            context["case"] = f"Строка {self.row_index+1}. Действие: {action}\nОжидаемый результат: {result}"
             if re.search(r"\b(?:непуст\w*\s+текст\w*|текст\w*\s+не\s*пуст\w*|non[- ]?empty text)\b", result, re.I):
                 context["requires_nonempty_text"] = True
             literal = re.fullmatch(r'\s*(?:отображается|виден|показан)\s+(?:заголовок|текст|надпись)(?:\s+страницы)?\s+[«"“]([^"»”]+)[»"”][.!]?\s*', result, re.I)
             if literal and re.match(r"провер|убед", action, re.I):
-                context["expected_text"] = redact_inputs(literal[1], self.setup_inputs)
+                context["expected_text"] = literal[1]
             previous = sum(s.action != "goto" for s in self.steps[:self.row_start])
             context["previous_rows"] = history[:previous]
             context["history"] = history[previous:]
-            constrain_table_row(context, redact_inputs(action, self.setup_inputs), redact_inputs(result, self.setup_inputs))
+            constrain_table_row(context, action, result)
             if self.tabs.parents and "allowed_actions" in context:
                 context["allowed_actions"] = [*context["allowed_actions"], "return_to_opener"]
         self.state.update(number=len(history)+1)
@@ -549,7 +577,20 @@ class GuidedRecorder:
         region = {"header":"верх страницы", "sidebar":"боковое меню", "breadcrumb":"цепочка навигации",
                   "main":"основное содержимое", "footer":"подвал", "navigation":"навигация"}.get(info.get("region"))
         title = (ACTIONS[p.action] + " · " + label + (f" ({region})" if region else ""))[:180]
-        self.step = Step(title=title, action=p.action, locator=locator, value=p.value)
+        password_field = info.get("credential") == "password"
+        if password_field and p.action == "has_value":
+            raise ValueError("Проверьте результат входа по элементу страницы.")
+        form_origin = (self.node.evaluate("node => node.ownerDocument.location.origin")
+                       if info.get("credential") and p.action == "fill" else None)
+        if p.value in self.passwords or (password_field and p.action == "fill"):
+            if not (p.action == "fill" and password_field and p.value in self.passwords):
+                raise ValueError("Для ввода пароля выберите поле пароля и значение из кейса.")
+            token = seal(self.passwords[p.value], self.store.path.parent, self.start_url, form_origin)
+            self.step = Step(title=title, action="fill", locator=locator, password_token=token,
+                             input_origin=form_origin)
+        else:
+            self.step = Step(title=title, action=p.action, locator=locator, value=p.value,
+                             input_origin=form_origin)
         self.expected_link = None
         if p.action == "click":
             href = self.node.evaluate(r"""el => {
@@ -574,7 +615,8 @@ class GuidedRecorder:
           const above=r.top>innerHeight/2;
           el.parentElement.style.top=above?'8px':'auto'; el.parentElement.style.bottom=above?'auto':'8px';
         }""", self.node)
-        text = title + (f" → «{p.value}»" if p.value is not None else "")
+        shown_value = "••••••" if self.step.password_token else p.value
+        text = title + (f" → «{shown_value}»" if shown_value is not None else "")
         if self.expected_link:
             text += f" → {self.expected_link}"
         self.show("pending", text, uuid4().hex)
@@ -688,6 +730,7 @@ class GuidedRecorder:
                                                      click_timeout_ms=timeout*1000)
             else:
                 apply_step(self.page, self.step, timeout_ms=timeout*1000,
+                           project_dir=self.store.path.parent if self.step.password_token else None, stand=self.start_url,
                            bound_element=None if check else self.node)
             if check:
                 self.verify_target()

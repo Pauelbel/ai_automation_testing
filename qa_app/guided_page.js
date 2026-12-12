@@ -1,5 +1,5 @@
 // This object stays in the worker as a Playwright JSHandle for this document.
-() => {
+allowLogin => {
   const {locator, sensitive, setTool, guard} = window.__qaGuideTools;
   const fields = 'input,textarea,select,option,[contenteditable]';
   const controls = 'button,a[href],input,textarea,select,[role],h1,h2,h3,h4,p,output,li,summary,label,td,span,div';
@@ -16,11 +16,14 @@
   function describe(node) {
     if (!node?.isConnected || node.ownerDocument !== document || !scope.contains(node) || node.isContentEditable ||
         node.closest('qa-guide-panel,iframe,script,style,[hidden],[inert],[aria-hidden=true]') ||
-        node.matches('input[type=hidden],input[type=file],option') || sensitive(node) ||
+        node.matches('input[type=hidden],input[type=file],option') ||
         !node.getClientRects().length || getComputedStyle(node).visibility !== 'visible') return null;
     const field = node.matches('input,textarea,select');
-    if (field && (node.type === 'email' || node.form?.querySelector('input[type=password]') ||
-        /user.?name|login|логин|email/i.test([node.name,node.id,node.autocomplete].join(' ')))) return null;
+    const sensitivity = sensitive(node);
+    if (sensitivity && !(allowLogin && field && sensitivity === 'password')) return null;
+    const login = field && (node.type === 'email' || node.form?.querySelector('input[type=password]') ||
+        /user.?name|login|логин|email/i.test([node.name,node.id,node.autocomplete].join(' ')));
+    if (login && !allowLogin) return null;
     const labelNode = node.labels?.[0];
     const link = node.matches('a[href]') && /^https?:$/.test(node.protocol) && !node.username && !node.password;
     const caption = (node.getAttribute('aria-label') || (labelNode && !labelNode.querySelector(fields) && labelNode.innerText) ||
@@ -28,6 +31,8 @@
       node.getAttribute('title') || (link && node.hostname) || node.id || node.name || '').trim().replace(/\s+/g,' ');
     const kind = node.getAttribute('role') || (node.localName === 'input' ? 'input:' + node.type : node.localName);
     const info = {label:caption.slice(0,140), kind:link ? 'link' : kind};
+    if (sensitivity === 'password') info.credential = 'password';
+    else if (login) info.credential = 'login';
     if (link) info.host = node.hostname;
     if (caption.length > 140) info.truncated = true;
     const region = landmarks.find(([,selector]) => node.closest(selector));

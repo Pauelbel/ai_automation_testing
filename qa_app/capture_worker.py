@@ -480,7 +480,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     page.remove_listener("response", remember_setup_response)
                 guide = GuidedRecorder(page, store, guided_case, guide_url, steps, add, prefs, (folder / "stop").exists,
                                        setup_inputs=setup_inputs, after_setup=bool(setup) and not open_after_setup,
-                                       check_document=responses.check)
+                                       check_document=responses.check, start_url=start_url)
                 guide.tabs.known.update(visited_pages)
                 inspector["version"] = uuid4().hex
                 if setup_failure:

@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import manual, ollama
 from .passwords import PasswordError
-from .guided import case_for_model
+from .guided import parse_guided_case
 from .recording import parse_recording
 from .schema import CodeEdit, ConditionAssignment, RecordedStepEdit, ScenarioFields
 from .schema import FolderCreate, FolderMove, FolderPlacement
@@ -391,7 +391,8 @@ def create_app(data_dir=None, channel=None):
             url = payload.url if payload.open_after_setup else entry_url or payload.url
             guided = {}
             if payload.guided_case is not None:
-                guided["guided_case"] = case_for_model(payload.guided_case)
+                parse_guided_case(payload.guided_case)
+                guided["guided_case"] = payload.guided_case
                 selected_connection(store)
             recorder.start(url, store.browser_settings(channel).browser, preconditions=assigned,
                            setup=setup, group=payload.group, open_after_setup=payload.open_after_setup, **guided)

@@ -632,6 +632,49 @@ def sign_in_stand():
                 thread.join(5)
 
 
+def test_password_in_guided_case_is_filled_locally_and_replayed(recording_site, sign_in_stand, guided_model,
+                                                                monkeypatch, tmp_path):
+    base, port, client, requests = recording_site
+    stand, _, submissions = sign_in_stand
+    monkeypatch.setenv("QA_KEY_DIR", str(tmp_path / "profile"))
+    def answer(context):
+        steps = [("fill", "user", "qa-fixture-account"), ("fill", "pw", "[[PASSWORD_1]]"),
+                 ("click", "Войти", None), ("visible", "Подготовить", None), ("done", None, None)]
+        action, label, value = steps[len(context["history"])]
+        target = next((el["id"] for el in context["elements"] if el["label"] == label), None)
+        return dict(action=action, target=target, value=value, reason="")
+    guided_model.side_effect = answer
+    client.put("/api/project/config", json={"url":stand+"/login", "allure_template":"compact"}).raise_for_status()
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        editor = browser.new_page()
+        editor.goto(base)
+        editor.get_by_role("button", name="По шагам с ИИ").click()
+        editor.get_by_label("Текстовый тест-кейс").fill(
+            "Введи логин qa-fixture-account и пароль: «fixture-pass-37». Нажми Войти. Проверь кнопку Подготовить.")
+        editor.get_by_role("button", name="Начать запись", exact=True).click()
+        expect(editor.locator("#record-state")).to_contain_text("Подтвердите", timeout=15000)
+        site = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0].pages[0]
+        panel = site.frame_locator('iframe[title="По шагам с ИИ"]')
+        for label in ("user", "••••••", "Войти", "Подготовить"):
+            expect(panel.get_by_role("status")).to_contain_text(label)
+            if label == "••••••":
+                expect(site.locator("[name=pw]")).to_have_value("")
+            panel.get_by_role("button", name="Да", exact=True).click()
+        expect(editor.locator("#record-state")).to_contain_text("Кейс пройден")
+        editor.locator("#stop-record").click()
+        expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
+        draft = client.get("/api/recording/draft").json()["case"]
+        assert draft["steps"][2]["password_token"] and draft["steps"][2]["value"] is None
+        assert "[[PASSWORD_1]]" in requests[0]["case"]
+        assert "fixture-pass-37" not in json.dumps([requests, draft])
+        editor.get_by_role("button", name="Сохранить тест", exact=True).click()
+        expect(editor.locator("#editor")).to_be_hidden()
+        saved = client.get("/api/cases").json()[0]
+        result = client.post("/api/runs", json={"tests":[saved["id"]], "headed":False}).json()
+        assert result["tests"][0]["status"] == "passed", result
+        assert submissions == ["/session", "/session"]
+
+
 @pytest.mark.parametrize("change", ["redirect_during_request", "scope_after_offer", "target_at_confirmation"])
 def test_first_offer_after_sign_in_is_renewed(recording_site, sign_in_stand, guided_model, monkeypatch, change):
     _, port, client, requests = recording_site
