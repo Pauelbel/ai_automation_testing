@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from .schema import Locator, Scenario, Step, origin
 from .passwords import seal
+from .worker_diagnostics import flush_worker_logs, record_forced_shutdown, start_logged_worker
 
 BY = {"get_by_role":"role", "get_by_text":"text", "get_by_label":"label",
       "get_by_placeholder":"placeholder", "get_by_test_id":"test_id",
@@ -307,11 +308,10 @@ class BrowserRecorder:
                     "open_after_setup": open_after_setup,
                     "guided": guided_case is not None,
                 }), encoding="utf-8")
-                self.process = subprocess.Popen(
+                self.process = start_logged_worker(
                     [sys.executable, "-m", "qa_app.capture_worker", str(self.path), url,
-                     channel or ""],
+                     channel or ""], self.path,
                     stdin=subprocess.PIPE if guided_case is not None else subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 self.guided = guided_case is not None
                 if guided_case is not None:
@@ -327,10 +327,26 @@ class BrowserRecorder:
             return "finished"
         return "idle"
 
-    def stop(self):
+    def stop(self, *, app_shutdown=False):
         with self._lock:
-            if self.status() == "recording":
-                (self.path / "stop").touch()
+            signal = self.path / "stop"
+            if self.status() == "recording" and not signal.exists():
+                pending = self.path / "stop.tmp"
+                pending.write_text("app_shutdown" if app_shutdown else "user_stop", encoding="utf-8")
+                pending.replace(signal)
+
+    def wait_for_shutdown(self):
+        if self.process is None:
+            return
+        if self.process.poll() is None:
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                # A browser launch or navigation can outlive the application's shutdown.
+                record_forced_shutdown(self.process)
+                self.process.kill()
+                self.process.wait()
+        flush_worker_logs(self.process)
 
     def browser_command(self, **command):
         if not self._check_lock.acquire(blocking=False):
@@ -403,11 +419,18 @@ class BrowserRecorder:
 
     def guided_outcome(self):
         try:
-            guided = json.loads((self.path / "draft.json").read_text(encoding="utf-8")).get("guided")
+            raw = json.loads((self.path / "draft.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        if guided and guided["phase"] not in {"done", "stopped"} and self.status() == "finished":
-            guided.update(phase="stopped", text="Связь с браузером прервалась во время шага.")
+        guided = raw.get("guided")
+        if guided and self.status() == "finished":
+            if raw.get("error"):
+                guided.update(phase="stopped", text=raw["error"])
+            elif guided["phase"] not in {"done", "stopped"}:
+                reason = "Связь с браузером прервалась во время шага."
+                if guided["phase"] == "interrupted":
+                    reason += " " + guided["text"]
+                guided.update(phase="stopped", text=reason)
         return {"guided":guided} if guided else {}
 
     def draft(self):
@@ -419,7 +442,7 @@ class BrowserRecorder:
                 raw = json.loads((self.path / "draft.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 raise ValueError("Браузер завершился без записи. Отмените черновик и попробуйте ещё раз.") from None
-            if raw.get("error"):
+            if raw.get("error") and not (raw.get("guided") and raw.get("steps")):
                 raise ValueError(raw["error"])
             if not raw.get("steps"):
                 guided = raw.get("guided")
@@ -450,6 +473,6 @@ class BrowserRecorder:
         with self._lock:
             if self.status() == "recording":
                 raise ValueError("Сначала остановите запись.")
-            for name in ("draft.json", "draft.tmp", "setup.json", "ready", "stop", "locator-request.json", "locator-request.tmp", "locator-result.json", "locator-result.tmp"):
+            for name in ("draft.json", "draft.tmp", "setup.json", "ready", "stop", "stop.tmp", "locator-request.json", "locator-request.tmp", "locator-result.json", "locator-result.tmp"):
                 (self.path / name).unlink(missing_ok=True)
             self.process = None

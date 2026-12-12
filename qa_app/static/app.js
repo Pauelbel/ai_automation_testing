@@ -1675,6 +1675,19 @@ q('check-picked').addEventListener('click',work(async()=>{
   const result=await api('/api/recording/check-locator','POST',inspector.locator);
   notice(result.highlighted?'Элемент подсвечен на стенде.':'Не удалось выделить один видимый элемент.',!result.highlighted);
 }));
+async function recoverGuided(mode){
+  if(recordingState!=='recording'||guidedState?.phase!=='interrupted'||toolBusy||stopping)return;
+  toolBusy=true;updateEditorControls();notice('');
+  try{
+    await api('/api/recording/tool','POST',{mode,version:guidedState.recovery_token});
+    await recording();
+  }finally{
+    toolBusy=false;updateEditorControls();
+  }
+}
+q('retry-guided').addEventListener('click',work(()=>recoverGuided('retry_guided')));
+q('reopen-guided').addEventListener('click',work(()=>recoverGuided('reopen_guided')));
+q('accept-guided-action').addEventListener('click',work(()=>recoverGuided('accept_guided_action')));
 function updateRecorderEntry(){
   const draft=recordingState==='finished', recording=recordingState==='recording';
   const trigger=q('open-recorder');
@@ -1706,8 +1719,19 @@ function updateEditorControls(){
   updateRecorderEntry();
   const mode=editor.dataset.mode, capture=mode==='capture', legacy=recordingWorkflow!=='draft';
   const busy=editorBusy||recorderStarting||stopping||mode==='loading';
+  const liveGuide=capture&&recordingState==='recording'?guidedState:null;
+  const interrupted=liveGuide?.phase==='interrupted';
+  const closedForEdits=interrupted||['done','stopped'].includes(liveGuide?.phase);
+  q('guided-recovery').hidden=!interrupted||liveGuide?.can_retry===false;
+  q('accept-guided-action').hidden=!liveGuide?.uncertain_action;
+  q('reopen-guided').hidden=!liveGuide?.can_reopen;
+  q('retry-guided').textContent=liveGuide?.uncertain_action?'Действие не выполнено':'Проверить страницу';
+  for(const control of q('guided-recovery').querySelectorAll('button')){
+    control.disabled=busy||toolBusy||liveGuide?.can_retry===false;
+  }
   q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy||(recordWithConditions&&!inspector);
-  for(const control of toolButtons)control.disabled=busy||toolBusy;
+  for(const control of toolButtons)control.disabled=busy||toolBusy||closedForEdits;
+  for(const control of q('live-steps').querySelectorAll('button'))control.disabled=busy||toolBusy||closedForEdits;
   q('close-edit').disabled=busy;
   q('delete-case').hidden=mode!=='case'||!active;
   q('delete-case').disabled=editorBusy;
@@ -1716,8 +1740,9 @@ function updateEditorControls(){
   q('discard-record').disabled=busy;
   q('start-record').hidden=mode!=='setup';
   q('stop-record').hidden=!capture;
+  q('stop-record').textContent=liveGuide?.phase==='done'?'Завершить и открыть черновик':'Остановить';
   q('stop-record').disabled=!capture||recordingState!=='recording'||legacy||busy;
-  q('edit-live-code').disabled=busy||toolBusy||(capture&&(!inspector||recordingState!=='recording'));
+  q('edit-live-code').disabled=busy||toolBusy||closedForEdits||(capture&&(!inspector||recordingState!=='recording'));
   const save=q('save-edit');
   save.hidden=mode==='setup'||(capture&&Boolean(guidedState||guidedCase));
   save.disabled=save.hidden||busy||mode==='unavailable'||(mode==='draft'&&!steps.length)||
@@ -1742,10 +1767,11 @@ function updateEditorControls(){
     if(guidedState.phase!=='done')message='Шаг '+guidedState.number+' · '+message;
     if(guidedState.row && guidedState.phase!=='stopped')message='Пункт '+guidedState.row+' из '+guidedState.total_rows+' · '+message;
     if(guidedState.phase==='stopped')message='Кейс остановлен · '+message;
+    if(interrupted)message='Запись на паузе · '+message;
     if(capture && guidedState.phase==='pending')message+=' Подтвердите шаг в окне стенда.';
   }
   if(status.textContent!==message)status.textContent=message;
-  status.classList.toggle('is-recording',capture&&recordingState==='recording'&&!stopping&&!inspector?.paused);
+  status.classList.toggle('is-recording',capture&&recordingState==='recording'&&!stopping&&!closedForEdits&&!inspector?.paused);
 }
 async function reviewRecording(){
   setEditorMode('loading');

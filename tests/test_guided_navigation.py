@@ -5,7 +5,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from test_guided_browser import guided_model, recording_site
 
@@ -66,10 +66,17 @@ def navigation_stand():
             elif self.path == "/transition":
                 time.sleep(.65)
                 body = "ok"
-            elif self.path in {"/loading-directory", "/unavailable"}:
+            elif self.path in {"/loading-directory", "/unavailable", "/recovering"}:
                 body = "<h1>Загрузка</h1><a href='/wrong'>IPv4</a>"
                 if self.path == "/loading-directory":
                     body += "<script>setTimeout(() => location.replace('/directory'), 850)</script>"
+                elif self.path == "/recovering":
+                    clicks.append(self.path)
+                    body += """<script>async function check() {
+                        const reply = await fetch('/spa-ready');
+                        if (reply.status === 200) location.replace('/directory');
+                        else setTimeout(check, 100);
+                    } check()</script>"""
                 self.send_response(503)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
@@ -130,6 +137,17 @@ def save_and_replay(client, case):
     assert result["tests"][0]["status"] == "passed", result
 
 
+def stop_and_wait(client):
+    client.post("/api/recording/stop").raise_for_status()
+    wait_for_guide(client, lambda s:s["status"] == "finished")
+
+
+def finish_completed_guide(client):
+    state = wait_for_guide(client, lambda s:(s.get("guided") or {}).get("phase") == "done")
+    assert state["status"] == "recording"
+    stop_and_wait(client)
+
+
 @pytest.mark.parametrize("route", ["directory", "protected-directory", "loading-directory"])
 def test_record_link_directory_and_read_addresses(recording_site, navigation_stand, guided_model, route):
     _, port, client, _ = recording_site
@@ -173,7 +191,7 @@ def test_record_link_directory_and_read_addresses(recording_site, navigation_sta
                 expect(panel.get_by_role("status")).to_contain_text(label)
                 assert page.locator('iframe[data-qa-guide]').evaluate("el => el.contentDocument === null")
                 panel.get_by_role("button", name="Да", exact=True).click()
-            wait_for_guide(client, lambda s:s["status"] == "finished")
+            finish_completed_guide(client)
     finally:
         allow_reply.set()
     draft = client.get("/api/recording/draft").raise_for_status().json()
@@ -182,18 +200,67 @@ def test_record_link_directory_and_read_addresses(recording_site, navigation_sta
     save_and_replay(client, draft["case"])
 
 
-def test_guide_reports_persistent_503_before_proposing(recording_site, navigation_stand):
-    _, _, client, requests = recording_site
-    stand, _, _ = navigation_stand
-    url = stand + "/unavailable"
+@pytest.mark.parametrize("recover", [True, False])
+def test_guide_preserves_window_on_persistent_503(recording_site, navigation_stand, guided_model, recover):
+    base, port, client, requests = recording_site
+    stand, visits, publish = navigation_stand
+    url = stand + "/recovering"
+    guided_model.side_effect = lambda ctx:dict(action="visible", target=ctx["elements"][0]["id"], value=None, reason="")
     client.put("/api/project/config", json={"url":url}).raise_for_status()
     settings = client.get("/api/settings/browsers").raise_for_status().json()
     client.put("/api/settings/browsers", json={"browser":settings["browser"], "navigation_timeout_s":2}).raise_for_status()
     client.post("/api/recording/start", json={"url":url, "guided_case":"Проверь IP."}).raise_for_status()
-    wait_for_guide(client, lambda s:s["status"] == "finished")
-    draft = client.get("/api/recording/draft")
-    assert draft.status_code == 422 and "HTTP 503" in draft.json()["detail"]
-    assert not requests
+    state = wait_for_guide(client, lambda s:(s.get("guided") or {}).get("phase") == "interrupted")
+    assert state["status"] == "recording" and "503" in state["guided"]["text"]
+    assert not requests and state["steps"] == []
+    with sync_playwright() as pw:
+        browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        page = browser.contexts[0].pages[0]
+        assert page.url == url
+        if recover:
+            with pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as editor_browser:
+                editor = editor_browser.new_page()
+                editor.goto(base)
+                editor.get_by_role("button", name="Вернуться к записи").click()
+                expect(editor.locator("#record-state")).to_contain_text("503")
+                editor.locator("#retry-guided").click()
+                old_token = state["guided"]["recovery_token"]
+                wait_for_guide(client, lambda s:(s.get("guided") or {}).get("phase") == "interrupted"
+                               and s["guided"]["recovery_token"] != old_token)
+                assert not requests and visits == ["/recovering"]
+                publish.set()
+                page.wait_for_url(stand + "/directory")
+                editor.locator("#retry-guided").click()
+                wait_for_guide(client, lambda s:(s.get("guided") or {}).get("phase") == "pending")
+                expect(page.frame_locator('iframe[title="По шагам с ИИ"]').get_by_role("button", name="Да", exact=True)).to_be_visible()
+                assert browser.contexts[0].pages == [page] and visits == ["/recovering"]
+                assert requests and all(el["label"] != "Загрузка" for ctx in requests for el in ctx["elements"])
+        with page.expect_event("close", timeout=5000):
+            stop_and_wait(client)
+
+
+@pytest.mark.parametrize("close_browser", [False, True])
+def test_user_closes_recording_window_preserves_steps(recording_site, close_browser):
+    base, port, client, _ = recording_site
+    client.post("/api/recording/start", json={"url":base+"/stand", "guided_case":"Заполнить город"}).raise_for_status()
+    wait_for_guide(client, lambda s:(s.get("guided") or {}).get("phase") == "pending")
+    with sync_playwright() as pw:
+        browser = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}")
+        page = browser.contexts[0].pages[0]
+        page.frame_locator('iframe[title="По шагам с ИИ"]').get_by_role("button", name="Да", exact=True).click()
+        wait_for_guide(client, lambda s:len(s.get("steps") or []) == 2)
+        if close_browser:
+            try:
+                browser.new_browser_cdp_session().send("Browser.close")
+            except BrowserError:
+                assert not browser.is_connected()
+        else:
+            page.close()
+        wait_for_guide(client, lambda s:s["status"] == "finished")
+    draft = client.get("/api/recording/draft").raise_for_status().json()
+    assert draft["guided"]["phase"] == "stopped"
+    assert any(part in draft["guided"]["text"].lower() for part in ("закры", "отключ", "связь с браузером прервана"))
+    assert [s["action"] for s in draft["case"]["steps"]] == ["goto", "fill"]
 
 
 @pytest.mark.parametrize("route", ["same-tab", "spa", "new-tab", "slow-tab"])
@@ -260,7 +327,7 @@ def test_record_and_replay_navigation(recording_site, navigation_stand, guided_m
                 child = popup.value
             else:
                 yes.click(timeout=4000)
-        wait_for_guide(client, lambda s:s["status"] == "finished")
+        finish_completed_guide(client)
     draft = client.get("/api/recording/draft").raise_for_status().json()
     assert draft["guided"]["phase"] == "done"
     saved = draft["case"]
@@ -321,7 +388,7 @@ def test_late_spa_result_continues_without_repeating_click(recording_site, navig
             expect(panel.get_by_role("status")).to_contain_text("Результат выбора", timeout=10000)
             assert clicks == ["/clicked"]
             yes.click()
-            wait_for_guide(client, lambda s:s["status"] == "finished")
+            finish_completed_guide(client)
     finally:
         release_old.set()
     draft = client.get("/api/recording/draft").raise_for_status().json()
@@ -360,7 +427,9 @@ def test_selected_popup_redirect_outside_stand_stops_recording(recording_site, n
         yes.click()
         expect(child.frame_locator('iframe[title="По шагам с ИИ"]').get_by_role("status")).to_contain_text("Результат выбора")
         child.evaluate("url => setTimeout(() => location.replace(url), 0)", other_origin + "/about")
-        wait_for_guide(client, lambda s:s["status"] == "finished")
+        state = wait_for_guide(client, lambda s:(s.get("guided") or {}).get("phase") == "interrupted")
+        assert state["status"] == "recording"
+        stop_and_wait(client)
     draft = client.get("/api/recording/draft").raise_for_status().json()
     assert draft["guided"]["phase"] == "stopped"
     assert [s["action"] for s in draft["case"]["steps"]] == ["goto", "click", "switch_to_popup"]

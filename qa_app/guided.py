@@ -22,6 +22,7 @@ from .page_activity import PageActivity, QUIET_SECONDS
 from .manual import CHECKS, clean, redact_inputs
 from .recording import ACTIONS
 from .schema import Locator, Step, Strict, origin, validate_destination_url
+from .worker_diagnostics import worker_event
 
 PAGE = Path(__file__).with_name("guided_page.js").read_text(encoding="utf-8")
 PANEL = Path(__file__).with_name("guided_panel.js").read_text(encoding="utf-8")
@@ -231,10 +232,15 @@ class StaleObservation(ValueError):
 
 
 class GuidedRecorder:
-    def __init__(self, page, store, case, url, steps, add, waits, cancelled, *, setup_inputs=(), after_setup=False):
+    def __init__(self, page, store, case, url, steps, add, waits, cancelled, *, setup_inputs=(), after_setup=False,
+                 check_document=None):
         self.page, self.store, self.case, self.url = page, store, case, url
         self.steps, self.add, self.waits = steps, add, waits
         self.cancelled = cancelled
+        self.check_document = check_document
+        self.uncertain_step = None
+        self.can_reopen = False
+        self.can_retry = True
         self.awaiting_setup_action = after_setup
         self.following_action = False
         self.wait_deadline = None
@@ -300,11 +306,47 @@ class GuidedRecorder:
 
     def summary(self):
         state = {k:self.state[k] for k in ("phase", "number", "text")}
+        if state["phase"] == "interrupted":
+            state.update(recovery_token=self.state["token"], uncertain_action=self.uncertain_step is not None,
+                         can_reopen=self.can_reopen, can_retry=self.can_retry)
         if self.rows:
             state.update(row=self.row_index+1, total_rows=len(self.rows))
         if state["phase"] == "pending" and self.step.action not in {"link_destination","has_url"}:
             state["text"] = self.step.title
         return state
+
+    def interrupt(self, reason):
+        self.reply = SimpleQueue()
+        if self.uncertain_step:
+            reason = f"«{self.uncertain_step.title}». Действие могло выполниться. Проверьте результат в браузере."
+        self.state.update(phase="interrupted", token=uuid4().hex, text=reason)
+        try:
+            if self.document and origin(self.page.url) == origin(self.url):
+                self.document.evaluate("doc => doc.disarm()")
+                self.page.hide_highlight()
+                self.remove_panel()
+        except (ValueError, BrowserError):
+            pass  # The previous document or its embedded panel may already be gone.
+
+    def resume_interrupted(self, mode, version):
+        if self.state["phase"] != "interrupted" or self.state["token"] != version:
+            raise ValueError("Состояние записи изменилось. Обновите окно записи.")
+        if not self.can_retry:
+            raise ValueError("Продолжение недоступно. Остановите запись и проверьте причину в черновике.")
+        if mode == "accept_guided_action":
+            if self.uncertain_step is None:
+                raise ValueError("Нет действия, ожидающего проверки.")
+            if self.uncertain_step.action == "click" and not self.expected_link:
+                self.uncertain_step.wait_for_content = True
+            self.add(self.uncertain_step.model_dump())
+            self.following_action = True
+            self.edited = True
+        elif mode == "reopen_guided" and not self.can_reopen:
+            raise ValueError("Повторное открытие доступно при загрузке начальной страницы.")
+        self.uncertain_step = None
+        self.wait_deadline = None
+        self.observed_revision = None
+        self.state.update(phase="observe", token=None, text="Проверяю текущую страницу.")
 
     def stop(self, reason):
         if self.state["phase"] in {"pending", "picking", "applying"}:
@@ -332,12 +374,15 @@ class GuidedRecorder:
 
     @property
     def can_refresh(self):
-        return self.awaiting_setup_action or self.following_action or self.state["phase"] in {"observe", "thinking"}
+        return self.uncertain_step is None and (self.awaiting_setup_action or self.following_action
+            or self.state["phase"] in {"observe", "thinking"})
 
     def check_stand(self):
         if self.cancelled():
             raise ValueError("Запись остановлена пользователем.")
         self.tabs.check(self.page)
+        if self.check_document:
+            self.check_document(self.page)
 
     def observe(self):
         page = self.page
@@ -437,8 +482,10 @@ class GuidedRecorder:
             try:
                 reply.put(propose(self.store, context))
             except RuntimeError as exc:
+                worker_event("recoverable_error", "model", exc)
                 reply.put(str(exc))
-            except Exception:
+            except Exception as exc:
+                worker_event("recoverable_error", "model", exc)
                 reply.put("Не удалось разобрать ответ модели.")
 
         Thread(target=request, daemon=True).start()
@@ -466,9 +513,7 @@ class GuidedRecorder:
                 or (self.document is not None and not self.document.evaluate("doc => doc.sameScope()")))
 
     def verify_document(self):
-        if self.cancelled():
-            raise ValueError("Запись остановлена пользователем.")
-        self.tabs.check(self.page)
+        self.check_stand()
         if self.document_changed():
             raise StaleObservation(STALE)
 
@@ -636,6 +681,8 @@ class GuidedRecorder:
                 self.tabs.watch_click(self.page)
             else:
                 self.tabs.stop_watching()
+            if not check:
+                self.uncertain_step = self.step
             if self.expected_link:
                 self.link_result = click_and_observe(self.page, self.node, self.waits.navigation_timeout_s*1000,
                                                      click_timeout_ms=timeout*1000)
@@ -662,6 +709,7 @@ class GuidedRecorder:
         if self.step.action == "click" and not self.expected_link:
             self.step.wait_for_content = True
         self.add(self.step.model_dump())
+        self.uncertain_step = None
         self.following_action = True
         self.state.update(phase="observe", number=self.state["number"]+1, text="Рассматриваю страницу после шага.")
 
@@ -679,7 +727,7 @@ class GuidedRecorder:
             # The old context can disappear before framenavigated is delivered.
             # Querying its JSHandle again would only throw the same browser error.
             lost_context = any(message in str(exc).lower() for message in
-                               ("execution context was destroyed", "frame was detached"))
+                               ("execution context was destroyed", "frame was detached", "context they were created"))
             if not lost_context and not self.document_changed():
                 raise
 
@@ -753,7 +801,8 @@ class GuidedRecorder:
                     self.offer_tab_step("return_to_opener")
                     return
                 if self.link_failures:
-                    self.stop("Проверки ссылок с ошибками. " + " ".join(self.link_failures))
+                    self.can_retry = False
+                    self.interrupt("Проверки ссылок с ошибками. " + " ".join(self.link_failures))
                 else:
                     message = ("Запись завершена. Проверьте отредактированные шаги при запуске сценария."
                                if self.edited else "Кейс пройден. Черновик готов к просмотру.")

@@ -290,6 +290,44 @@ def guided_model():
     return Mock(side_effect=answer)
 
 
+def test_confirming_uncertain_click_records_once_without_resending(monkeypatch):
+    from qa_app import guided
+
+    original_apply = guided.apply_step
+
+    def lose_acknowledgement(*args, **kwargs):
+        original_apply(*args, **kwargs)
+        raise BrowserError("Acknowledgement lost after dispatch")
+
+    monkeypatch.setattr(guided, "apply_step", lose_acknowledgement)
+    monkeypatch.setattr(guided, "propose", lambda *_: Proposal(action="click", target=0, value=None, reason=""))
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page()
+        page.add_init_script(SCRIPT)
+        page.route("**/create", lambda r:r.fulfill(content_type="text/html", body=
+                   '<button onclick="window.submissions++">Create</button><script>window.submissions=0</script>'))
+        page.goto("http://stand.test/create")
+        steps = []
+        guide = GuidedRecorder(page, None, "Создать заявку", page.url, steps,
+                               lambda data:steps.append(Step.model_validate(data)), WaitSettings(), lambda:False)
+        deadline = time.monotonic() + 5
+        while guide.state["phase"] != "pending":
+            assert time.monotonic() < deadline
+            guide.tick()
+            page.wait_for_timeout(20)
+        page.frame_locator('iframe[title="По шагам с ИИ"]').get_by_role("button", name="Да", exact=True).click()
+        with pytest.raises(ValueError) as failure:
+            guide.tick()
+        guide.interrupt(str(failure.value))
+        assert not steps and page.evaluate("window.submissions") == 1
+        report = guide.summary()
+        assert report["uncertain_action"]
+        guide.resume_interrupted("accept_guided_action", report["recovery_token"])
+        with pytest.raises(ValueError):
+            guide.resume_interrupted("accept_guided_action", report["recovery_token"])
+        assert page.evaluate("window.submissions") == 1 and [s.action for s in steps] == ["click"]
+
+
 @pytest.fixture
 def recording_site(tmp_path, monkeypatch, guided_model):
     channel = "msedge" if os.name == "nt" else "chromium"
@@ -429,6 +467,8 @@ def test_guided_live_editor_and_tools(recording_site):
         expect(panel.get_by_role("status")).to_contain_text("Готово")
         yes.click()
         expect(editor.locator("#record-state")).to_contain_text("Запись завершена")
+        editor.locator("#stop-record").click()
+        expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
         draft=client.get("/api/recording/draft").json()["case"]
         assert [s["action"] for s in draft["steps"]] == ["goto","fill","visible","has_value","click","has_text"]
         assert draft["steps"][1]["locator"]["value"]=="input#city" and draft["steps"][1]["value"]=="Тула"
@@ -479,7 +519,11 @@ def test_guided_confirmation_draft_and_replay(recording_site, change):
                 site.locator("dialog").evaluate("el => el.showModal()")
             if change in {"replace", "duplicate"}:
                 yes.click()
-            expect(editor.locator("#record-state")).to_contain_text("Кейс остановлен")
+            expect(editor.locator("#retry-guided")).to_be_visible()
+            assert client.get("/api/recording").json()["status"] == "recording"
+            assert not site.is_closed()
+            editor.locator("#stop-record").click()
+            expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
             draft = client.get("/api/recording/draft").json()
             assert draft["guided"]["number"] == 1
             assert [s["action"] for s in draft["case"]["steps"]] == ["goto"]
@@ -503,7 +547,11 @@ def test_guided_confirmation_draft_and_replay(recording_site, change):
         if change == "during_click":
             site.locator("#open").evaluate("b => b.onpointerdown=() => b.textContent='Другая цель'")
             yes.click()
-            expect(editor.locator("#record-state")).to_contain_text("Кейс остановлен")
+            expect(editor.locator("#retry-guided")).to_be_visible()
+            assert client.get("/api/recording").json()["status"] == "recording"
+            expect(site.locator("dialog")).to_be_hidden()
+            editor.locator("#stop-record").click()
+            expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
             draft = client.get("/api/recording/draft").json()
             assert draft["guided"]["number"] == 2
             assert [s["action"] for s in draft["case"]["steps"]] == ["goto", "fill"]
@@ -513,6 +561,8 @@ def test_guided_confirmation_draft_and_replay(recording_site, change):
         expect(panel.get_by_role("status")).to_contain_text("Проверить текст")
         yes.click()
         expect(editor.locator("#record-state")).to_contain_text("Кейс пройден")
+        editor.locator("#stop-record").click()
+        expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
         draft = client.get("/api/recording/draft").json()["case"]
         assert [s["action"] for s in draft["steps"]] == ["goto","fill","click","has_text"]
         assert draft["steps"][2]["locator"]["value"] == "#open"
@@ -659,6 +709,10 @@ def test_first_offer_after_sign_in_is_renewed(recording_site, sign_in_stand, gui
             fields = site.locator("input[placeholder]")
             assert fields.evaluate_all("els => els.length > 0 && els.every(el => !el.value)")
             yes.click()
+            while (client.get("/api/recording").json().get("guided") or {}).get("phase") != "done":
+                assert time.monotonic() < deadline
+                time.sleep(.05)
+            client.post("/api/recording/stop").raise_for_status()
             while client.get("/api/recording").json()["status"] != "finished":
                 assert time.monotonic() < deadline
                 time.sleep(.05)
@@ -730,7 +784,10 @@ def test_guided_sign_in_conditions(recording_site, sign_in_stand, monkeypatch, t
         dialog.get_by_role("button", name="Начать запись").click()
         if start in {"failed","http_error"}:
             failure = "HTTP 403" if start == "http_error" else "Предусловие «Вход в стенд», шаг 4 «Проверить вход»"
-            expect(editor.locator("#editor-notice")).to_contain_text(failure, timeout=15000)
+            expect(editor.locator("#record-state")).to_contain_text(failure, timeout=15000)
+            assert client.get("/api/recording").json()["status"] == "recording"
+            editor.locator("#stop-record").click()
+            expect(editor.locator("#editor-notice")).to_contain_text(failure)
             assert not requests and submissions == ["/session"]
             return
         expect(editor.locator("#record-state")).to_contain_text("Подтвердите шаг", timeout=15000)
@@ -752,6 +809,8 @@ def test_guided_sign_in_conditions(recording_site, sign_in_stand, monkeypatch, t
             expect(panel.get_by_role("status")).to_contain_text(title)
             panel.get_by_role("button", name="Да", exact=True).click()
         expect(editor.locator("#record-state")).to_contain_text("Кейс пройден")
+        editor.locator("#stop-record").click()
+        expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
         draft = client.get("/api/recording/draft").json()["case"]
         actions = (["goto"] if start == "stand" else []) + ["fill", "click", "has_text"]
         assigned = keys[1:] if start == "inherited" else keys[:1] if start == "relay" else keys

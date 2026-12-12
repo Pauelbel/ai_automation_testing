@@ -74,7 +74,16 @@ class LocatorChoice(LocatorBatch):
 
 
 class RecorderTool(Strict):
-    mode: Literal["record", "pause", "pick", "visible", "has_text", "has_value"]
+    mode: Literal["record", "pause", "pick", "visible", "has_text", "has_value",
+                  "retry_guided", "reopen_guided", "accept_guided_action"]
+    version: Key | None = None
+
+    @model_validator(mode="after")
+    def check_recovery_version(self):
+        recovery = self.mode in {"retry_guided", "reopen_guided", "accept_guided_action"}
+        if recovery != (self.version is not None):
+            raise ValueError("Для продолжения записи требуется текущая версия прерванного шага.")
+        return self
 
 
 class RecordedStepEdit(Strict):

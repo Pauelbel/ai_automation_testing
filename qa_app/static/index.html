@@ -321,6 +321,11 @@
       </div>
       <form id="edit-case">
         <div class="editor-body">
+        <div id="guided-recovery" class="row" role="group" aria-label="Продолжение записи" hidden>
+          <button type="button" id="accept-guided-action" aria-describedby="record-state">Действие выполнено</button>
+          <button type="button" id="retry-guided" class="subtle" aria-describedby="record-state">Проверить страницу</button>
+          <button type="button" id="reopen-guided" class="subtle" aria-describedby="record-state">Открыть стенд заново</button>
+        </div>
         <div class="grid-fields">
           <label>Название <textarea id="case-name" class="wrap-field" rows="1" required maxlength="180"></textarea></label>
           <label><span id="case-url-label">Адрес</span><input id="case-url" type="url" required maxlength="2048"></label>

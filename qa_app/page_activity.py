@@ -1,5 +1,6 @@
 """Observe main-frame work around a click without waiting for unrelated tabs."""
 from time import monotonic
+from urllib.parse import urldefrag
 
 from playwright.sync_api import Error as BrowserError
 
@@ -10,6 +11,61 @@ QUIET_SECONDS = 0.3
 BUSY = """() => document.readyState === 'loading' || !document.body ||
     [...document.querySelectorAll('[aria-busy=true],[role=progressbar]:not([aria-valuenow]),progress:not([value])')]
         .some(el => el.getClientRects().length && getComputedStyle(el).visibility === 'visible')"""
+
+
+class StandHttpError(ValueError):
+    def __init__(self, status, message=None):
+        self.http_status = status
+        super().__init__(message or f"Стенд вернул HTTP {status}.")
+
+
+class DocumentResponses:
+    """Track the loaded main document through redirects, retries and tab switches."""
+    def __init__(self, context, initial_page):
+        self.pending = {}
+        self.loaded = {}
+        self.watch(initial_page)
+        context.on("page", self.watch)
+        context.on("request", self.requested)
+        context.on("response", self.received)
+
+    def watch(self, page):
+        page.on("domcontentloaded", lambda: self.ready(page))
+
+    def requested(self, request):
+        if request.is_navigation_request():
+            try:
+                page = request.frame.page
+                if request.frame == page.main_frame:
+                    self.pending[page] = (request, None)
+            except BrowserError:
+                pass  # A popup's first request may precede its page event.
+
+    def received(self, response):
+        if response.request.is_navigation_request():
+            try:
+                page = response.frame.page
+                if response.frame == page.main_frame:
+                    self.pending[page] = (response.request, response.status)
+            except BrowserError:
+                pass
+
+    def ready(self, page):
+        request, status = self.pending.get(page, (None, None))
+        if request is not None and urldefrag(request.url).url == urldefrag(page.url).url:
+            self.loaded[page] = status
+            self.pending.pop(page, None)
+
+    def check(self, page, *, require_loaded=False):
+        status = self.loaded.get(page)
+        pending = self.pending.get(page)
+        if pending and pending[1] is not None and pending[1] >= 400:
+            # The error document can become visible before its DOMContentLoaded event.
+            raise StandHttpError(pending[1])
+        if status is not None and status >= 400:
+            raise StandHttpError(status)
+        if require_loaded and (page in self.pending or status is None):
+            raise ValueError("Загрузка страницы ещё не подтверждена.")
 
 
 def open_guided_page(page, url, timeout_ms=30000, *, cancelled=None, on_wait=None):
@@ -40,12 +96,12 @@ def open_guided_page(page, url, timeout_ms=30000, *, cancelled=None, on_wait=Non
             if origin(page.url) != origin(url):
                 raise ValueError("Открыта страница другого стенда.")
             if monotonic() >= deadline:
-                raise ValueError("Стенд вернул HTTP 503. За время ожидания рабочая страница не открылась.")
+                raise StandHttpError(503, "Стенд вернул HTTP 503. За время ожидания рабочая страница не открылась.")
             page.wait_for_timeout(100)
         if origin(page.url) != origin(url):
             raise ValueError("Открыта страница другого стенда.")
         if loaded is not None and loaded >= 400:
-            raise ValueError(f"При открытии стенда сервер вернул HTTP {loaded}.")
+            raise StandHttpError(loaded, f"При открытии стенда сервер вернул HTTP {loaded}.")
     finally:
         page.remove_listener("domcontentloaded", ready)
         page.remove_listener("response", response)

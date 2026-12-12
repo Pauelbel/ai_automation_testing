@@ -1,4 +1,5 @@
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import json
@@ -47,7 +48,19 @@ def create_app(data_dir=None, channel=None):
     if channel not in BROWSERS:
         raise ValueError("QA_BROWSER: msedge, chrome, chromium или firefox.")
 
-    app = FastAPI(title="AI Automation Testing")
+    @asynccontextmanager
+    async def lifespan(app):
+        try:
+            yield
+        finally:
+            # Signal all owned browsers before waiting for a worker to flush its draft.
+            recorders = list(workspace.recorders.values())
+            for recorder in recorders:
+                recorder.stop(app_shutdown=True)
+            for recorder in recorders:
+                recorder.wait_for_shutdown()
+
+    app = FastAPI(title="AI Automation Testing", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
     @app.middleware("http")
@@ -354,7 +367,7 @@ def create_app(data_dir=None, channel=None):
 
     @app.post("/api/recording/tool")
     def select_tool(payload:RecorderTool, recorder=Depends(get_recorder)):
-        return browser_command(recorder,mode=payload.mode)
+        return browser_command(recorder, **payload.model_dump(exclude_none=True))
 
     @app.post("/api/recording/edit-step")
     def edit_recorded_step(payload:RecordedStepEdit, recorder=Depends(get_recorder)):

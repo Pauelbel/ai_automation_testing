@@ -1,4 +1,5 @@
 """Record supported interactions in one dedicated Playwright browser."""
+from contextlib import suppress
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,8 @@ from .passwords import PasswordError, seal
 from .locator_options import LiveOptions, highlight_target
 from .browsers import BROWSERS, launch_browser
 from .guided import GuidedRecorder, StaleObservation
-from .page_activity import open_guided_page
+from .page_activity import DocumentResponses, StandHttpError, open_guided_page
+from .worker_diagnostics import install_worker_diagnostics, worker_event
 from .manual import redact_inputs
 
 SCRIPT = Path(__file__).with_name("capture.js").read_text(encoding="utf-8")
@@ -70,8 +72,12 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
     if time.time() > job["deadline"]:
         return
     try:
-        origin(page.url)
-        if guide:
+        recovering = job.get("mode") in {"retry_guided", "accept_guided_action", "reopen_guided"}
+        if not recovering:
+            origin(page.url)
+        if guide and not recovering:
+            if guide.state["phase"] in {"interrupted", "done"}:
+                raise ValueError("Используйте действия в окне записи.")
             guide.check_stand()
             if "mode" not in job and guide.state["phase"] != "paused":
                 raise ValueError("Приостановите запись перед редактированием.")
@@ -99,7 +105,10 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
             else:
                 result = {"locator":options.resolve(page, choice["token"], choice["index"], **lookup)}
         elif "mode" in job:
-            result = select_tool(RecorderTool(mode=job["mode"]).mode)
+            if recovering:
+                result = select_tool(job["mode"], version=job.get("version"))
+            else:
+                result = select_tool(RecorderTool(mode=job["mode"]).mode)
         else:
             result = highlight_locator(page, Locator.model_validate(job["locator"]), **lookup)
         if guide and ("inspect" in job or "proposals" in job):
@@ -176,6 +185,10 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
     selection = None
     setup_inputs = set()
     document_status = 0
+    requested_recovery = None
+    close_reason = "user_stop"
+    browser = None
+    close_reported = False
 
     def remember_setup_response(response):
         nonlocal document_status
@@ -217,7 +230,15 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             selection = None
 
     def select_tool(mode, *, replacement=None, edit=None, version=None):
-        nonlocal can_merge_fill, selection
+        nonlocal can_merge_fill, selection, requested_recovery
+        if mode in {"retry_guided", "accept_guided_action", "reopen_guided"}:
+            if not guide:
+                raise ValueError("Запись с ИИ не запущена.")
+            guide.resume_interrupted(mode, version)
+            requested_recovery = mode
+            inspector.update(paused=False, tool=None, locator=None, version=uuid4().hex)
+            snapshot()
+            return {"inspector":inspector}
         if replacement is not None or edit is not None:
             if not inspector["paused"]:
                 raise ValueError("Запись уже возобновлена. Откройте редактор заново.")
@@ -362,6 +383,18 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
         nonlocal connected
         connected = False
 
+    def interrupt(reason, initiator, exc):
+        nonlocal selection
+        guide.interrupt(reason)
+        if selection:
+            with suppress(BrowserError):
+                selection.dispose()
+        selection = None
+        inspector.update(paused=False, tool=None, locator=None, version=uuid4().hex)
+        options.token = options.generated_token = None
+        worker_event("recoverable_error", initiator, exc)
+        snapshot()
+
     def navigate(frame):
         nonlocal dirty, can_merge_fill
         if frame != page.main_frame:
@@ -383,6 +416,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             browser = launch_browser(pw, channel, headless=headless, timeout_s=prefs.launch_timeout_s)
             browser.on("disconnected", disconnected)
             context, page = select_page(browser, recording=True, waits=prefs)
+            responses = DocumentResponses(context, page) if guided_case is not None else None
             visited_pages = {page}
             def activate(new_page):
                 nonlocal page
@@ -404,12 +438,12 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                 context.on("page", lambda new_page: new_page.on("framenavigated", navigate))
             if setup and guided_case is not None:
                 page.on("response", remember_setup_response)
+            setup_failure = None
             for index, key in enumerate(setup):
                 before = store.case(key)
                 if not before or before.role != "precondition":
-                    error = "Предусловие недоступно в проекте."
-                    snapshot()
-                    return
+                    setup_failure = "Предусловие недоступно в проекте."
+                    break
                 rows = []
                 failed = sequence(page, before, rows, initialize=index == 0,
                                   waits=prefs, precondition=True,
@@ -421,16 +455,19 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     if failed:
                         startup = index == 0 and before.steps[0].action != "goto"
                         location = f"шаг {len(rows)-int(startup)} «{rows[-1]['name']}»" if failed[0] else "открытие стенда"
-                        error = f"Предусловие «{before.name}», {location}. {failed[1]}"
+                        setup_failure = f"Предусловие «{before.name}», {location}. {failed[1]}"
                     else:
-                        error = "Запись остановлена до завершения предусловия."
+                        setup_failure = "Запись остановлена до завершения предусловия."
+                    break
+            if guided_case is None:
+                if setup_failure:
+                    error = setup_failure
                     snapshot()
                     return
-            if guided_case is None:
                 page.expose_binding("__qaCapture", event)
             else:
                 guide_url = url
-                if setup:
+                if setup and not setup_failure:
                     try:
                         if not open_after_setup:
                             guide_url = prepared_stand(page, store, url, prefs.precondition_timeout_s,
@@ -438,35 +475,47 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                         elif document_status >= 400:
                             raise ValueError(f"После выполнения предусловий страница вернула HTTP {document_status}.")
                     except ValueError as exc:
-                        error = str(exc)
-                        snapshot()
-                        return
+                        setup_failure = str(exc)
+                if setup:
                     page.remove_listener("response", remember_setup_response)
                 guide = GuidedRecorder(page, store, guided_case, guide_url, steps, add, prefs, (folder / "stop").exists,
-                                       setup_inputs=setup_inputs, after_setup=bool(setup) and not open_after_setup)
+                                       setup_inputs=setup_inputs, after_setup=bool(setup) and not open_after_setup,
+                                       check_document=responses.check)
                 guide.tabs.known.update(visited_pages)
                 inspector["version"] = uuid4().hex
+                if setup_failure:
+                    guide.can_retry = False
+                    interrupt(setup_failure, "precondition", None)
             page.on("framenavigated", navigate)
-            try:
-                if not setup or open_after_setup:
-                    if guide:
-                        def waiting_for_stand():
-                            guide.state["text"] = "Стенд вернул HTTP 503. Жду открытия рабочей страницы."
-                            snapshot()
-                        open_guided_page(page, url, prefs.navigation_timeout_s*1000,
-                                         cancelled=guide.cancelled, on_wait=waiting_for_stand)
-                    else:
-                        page.goto(url, wait_until="domcontentloaded")
-                    add({"action":"goto", "title":"Открыть страницу", "value":start_url, "wait_for_content":bool(guide)})
-            except BrowserTimeout:
-                error = f"Страница не загрузилась за {prefs.navigation_timeout_s} с. Проверьте адрес или увеличьте ожидание загрузки страницы."
-            except ValueError as exc:
-                error = str(exc)
+            def open_entry():
                 if guide:
-                    guide.stop(error)
-            except BrowserError:
-                if not page.is_closed():
-                    error = "Не удалось открыть стенд. Проверь адрес и доступность страницы."
+                    def waiting_for_stand():
+                        guide.state["text"] = "Стенд вернул HTTP 503. Жду открытия рабочей страницы."
+                        snapshot()
+                    open_guided_page(page, url, prefs.navigation_timeout_s*1000,
+                                     cancelled=guide.cancelled, on_wait=waiting_for_stand)
+                else:
+                    page.goto(url, wait_until="domcontentloaded")
+
+            def record_entry():
+                add({"action":"goto", "title":"Открыть страницу", "value":start_url, "wait_for_content":bool(guide)})
+                if guide:
+                    guide.can_reopen = False
+
+            try:
+                if not setup_failure and (not setup or open_after_setup):
+                    if guide:
+                        guide.can_reopen = True
+                    open_entry()
+                    record_entry()
+            except (ValueError, BrowserError) as exc:
+                message = (str(exc) if isinstance(exc, ValueError) else
+                           f"Страница не загрузилась за {prefs.navigation_timeout_s} с." if isinstance(exc, BrowserTimeout)
+                           else "Не удалось открыть стенд. Проверьте адрес и доступность страницы.")
+                if guide:
+                    interrupt(message, "navigation", exc)
+                else:
+                    error = message
             snapshot()
             (folder / "ready").touch()
             if not guide and headless and os.environ.get("QA_CAPTURE_TEST_ACTIONS") == "1" and not error:
@@ -474,35 +523,83 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                 (folder / "test-captured").touch()
             while connected and not page.is_closed() and not (folder / "stop").exists() and not error:
                 try:
-                    page.wait_for_timeout(120)
+                    try:
+                        page.wait_for_timeout(120)
+                    except BrowserError as exc:
+                        if not guide or not connected or page.is_closed():
+                            break
+                        if guide.state["phase"] not in {"interrupted", "done"}:
+                            interrupt("Вкладка перестала отвечать. Проверьте её в браузере.", "guide_step", exc)
+                        # A crashed renderer can reject every page call immediately. Pump the
+                        # browser connection independently so Stop and recovery remain usable.
+                        with suppress(BrowserTimeout):
+                            context.wait_for_event("close", timeout=120)
                     if guide:
                         read_selection()
                         service_browser_command(folder, page, select_tool, options, guide)
-                    if guide and not inspector["paused"] and not (folder / "stop").exists():
+                    if (guide and guide.state["phase"] not in {"interrupted", "done"} and not inspector["paused"]
+                            and not (folder / "stop").exists()):
                         old = guide.state.copy()
                         try:
+                            if requested_recovery:
+                                mode, requested_recovery = requested_recovery, None
+                                if mode == "reopen_guided":
+                                    open_entry()
+                                guide.check_stand()
+                                responses.check(page, require_loaded=True)
+                                if guide.can_reopen:
+                                    record_entry()
                             guide.tick()
                             page = guide.page
-                        except (ValueError, BrowserError) as exc:
-                            message = (str(exc) if type(exc) in (ValueError, StaleObservation) else
-                                       "Цель недоступна или страница изменилась.")
-                            guide.stop(message)
+                            phase = guide.state["phase"]
+                            if old["phase"] != phase and phase in {"planning_failed", "waiting_failed"}:
+                                worker_event("recoverable_error", "model" if phase == "planning_failed" else "navigation")
+                        except Exception as exc:
+                            message = (str(exc) if type(exc) in (ValueError, StaleObservation, StandHttpError) else
+                                       "Не удалось выполнить шаг. Проверьте страницу стенда.")
+                            interrupt(message, "guide_step", exc)
                         dirty |= old != guide.state
-                        if guide.state["phase"] in {"done","stopped"}:
+                        if guide.state["phase"] == "stopped":
+                            close_reason = "user_finish"
                             break
                     if dirty:
                         snapshot()
                     if not guide:
                         service_browser_command(folder, page, select_tool, options)
-                except BrowserError:
-                    break
+                except BrowserError as exc:
+                    if not guide or not connected or page.is_closed():
+                        break
+                    if guide.state["phase"] not in {"interrupted", "done"}:
+                        interrupt("Страница изменилась. Проверьте вкладку стенда.", "guide_step", exc)
+                    with suppress(BrowserTimeout):
+                        context.wait_for_event("close", timeout=120)
+            if (folder / "stop").exists():
+                with suppress(OSError):
+                    if (folder / "stop").read_bytes() == b"app_shutdown":
+                        close_reason = "app_shutdown"
+            elif not connected or page.is_closed():
+                close_reason = "browser_disconnect" if not connected else "page_closed"
+                if guide and guide.state["phase"] not in {"done","stopped"}:
+                    guide.stop("Связь с браузером прервана." if not connected else "Вкладка стенда закрыта.")
+            worker_event("browser_closed", close_reason)
+            close_reported = True
             if connected:
                 browser.close()
-    except BrowserError:
+    except BrowserError as exc:
+        worker_event("fatal_error", "browser_launch" if display is None else "worker", exc)
+        if browser and not close_reported:
+            worker_event("browser_closed", "unexpected")
         if not steps and not error:
             error = f"Не удалось открыть {BROWSERS.get(channel, channel)}. Проверьте установку или выберите другой браузер в настройках."
+    except Exception:
+        if browser and not close_reported:
+            worker_event("browser_closed", "unexpected")
+        raise  # The worker's exception hook records safe traceback coordinates.
     if guide and guide.state["phase"] not in {"done","stopped"}:
-        guide.stop("Запись остановлена до завершения кейса.")
+        reason = "Запись остановлена до завершения кейса."
+        if guide.state["phase"] == "interrupted":
+            reason += " " + guide.state["text"]
+        guide.stop(reason)
     if steps:
         Scenario(name="Новый UI-тест", url=start_url, steps=steps)
     snapshot()
@@ -511,6 +608,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
 
 
 if __name__ == "__main__":
+    install_worker_diagnostics()
+    worker_event("started", "worker")
     folder = Path(sys.argv[1])
     channel, before = (sys.argv[3:] + ["", ""])[:2]
     setup_path = folder / "setup.json"
@@ -518,3 +617,4 @@ if __name__ == "__main__":
     if options.pop("guided", False):
         options["guided_case"] = sys.stdin.buffer.read().decode("utf-8")
     capture(folder, sys.argv[2], channel, before or None, **options)
+    worker_event("finished", "worker")

@@ -117,6 +117,10 @@ def test_record_confirm_and_replay_link_destinations(tmp_path, monkeypatch, soci
             popup_listener_attached = True
         assert time.monotonic() < deadline, recorder.state
         original_tick(recorder)
+        if recorder.state["phase"] == "done" or (recorder.state["phase"] == "interrupted" and
+                                                 "Проверки ссылок с ошибками" in recorder.state["text"]):
+            (folder / "stop").touch()
+            return
         if recorder.state["phase"] == "link_failed":
             assert recorder.page.url == url
             panel = recorder.page.frame_locator('iframe[title="По шагам с ИИ"]')

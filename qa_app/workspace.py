@@ -81,7 +81,7 @@ class Workspace:
         if key == DEFAULT_PROJECT:
             # The original project shares the workspace root with the catalog.
             paths = [self.path / name for name in (
-                "runs", "recording-draft", "index.sqlite3", "index.sqlite3-wal",
+                "runs", "recording-draft", "recording-logs", "index.sqlite3", "index.sqlite3-wal",
                 "index.sqlite3-shm", "index.sqlite3-journal")]
         else:
             paths = [self.folder(key)]
