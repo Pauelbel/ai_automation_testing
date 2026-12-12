@@ -106,7 +106,11 @@ async function api(url, method='GET', body){
   const res = await fetch(url,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
   const data = await res.json();
   if(!catalog&&requestedProject!==project)throw new DOMException('Проект переключён.','AbortError');
-  if (!res.ok) throw Error(typeof data.detail==='string'?data.detail:'Не удалось выполнить действие.');
+  if (!res.ok){
+    const error=Error(typeof data.detail==='string'?data.detail:'Не удалось выполнить действие.');
+    error.status=res.status;
+    throw error;
+  }
   return data;
 }
 function notice(text, bad=false){
@@ -1217,6 +1221,7 @@ q('delete-case').addEventListener('click',()=>{
 });
 function resetLive(){
   guidedCase=guidedState=null;
+  legacyStepTools=false;
   paintInspector(null);
   liveEdits.clear();liveDeleted.clear();liveSteps=[];liveSignature='';liveStepDialog.close();
   recordingDraft=null;recordBefore=[];recordWithConditions=false;recordGroup=null;recordingName=recordingUrl='';
@@ -1280,13 +1285,41 @@ function iconButton(label,path,fn,cls){
   control.setAttribute('aria-label',label);control.title=label;
   return control;
 }
+// Servers already running during a UI update may only accept {mode} for pause and record.
+let legacyStepTools=false;
+async function legacyStepTool(mode,version,checkSteps){
+  const owner=project, deadline=performance.now()+4000;
+  while(project===owner&&!stopping){
+    const state=await api('/api/recording');
+    if(state.status!=='recording'||!state.inspector?.version||
+       (version&&version!==state.inspector.version)||(checkSteps&&!checkSteps(state.steps))||
+       (mode==='record'&&state.guided?.phase!=='paused'))break;
+    try{
+      const result=await api('/api/recording/tool','POST',{mode});
+      return {...result,was_paused:result.was_paused??state.inspector.paused,legacyTool:true};
+    }catch(error){
+      // Older workers reject commands while a locator lookup holds their lock.
+      if(error.status!==409||error.message!=='Дождитесь ответа браузера записи.'||performance.now()>=deadline)throw error;
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+  }
+  throw Error('Состояние записи изменилось. Открой шаг заново.');
+}
 async function pauseForStep(i){
   if(!guidedState)return null;
   const version=inspector?.version;
   if(toolBusy||!version)throw Error('Дождись состояния записи.');
   toolBusy=true;updateEditorControls();
   try{
-    const result=await api('/api/recording/tool','POST',{mode:'pause',version});
+    let result;
+    try{
+      result=legacyStepTools?await legacyStepTool('pause',version):
+        await api('/api/recording/tool','POST',{mode:'pause',version});
+    }catch(error){
+      if(legacyStepTools||error.status!==422)throw error;
+      result=await legacyStepTool('pause',version);
+      legacyStepTools=true;
+    }
     paintInspector(result.inspector);
     if(recordingState!=='recording'||!liveSteps[i])
       throw Error('Шаги изменились. Выбери шаг заново.');
@@ -1566,7 +1599,11 @@ async function openLiveStep(i,number){
     apply.disabled=cancel.disabled=true;
     if(pause&&!pause.was_paused&&!stopping){
       try{
-        const resumed=await api('/api/recording/tool','POST',{mode:'record',version});
+        const checkSaved=items=>items?.[i]?.action===raw.action&&items[i].title===saved.title&&
+          (!saved.locator||sameLocator(items[i].locator,saved.locator))&&
+          (saved.value===undefined||items[i].value===saved.value);
+        const resumed=pause.legacyTool?await legacyStepTool('record',version,saved&&!version?checkSaved:null):
+          await api('/api/recording/tool','POST',{mode:'record',version});
         if(active())paintInspector(resumed.inspector);
       }catch(error){
         if(active())notice((saved?'Изменения сохранены. ':'')+
@@ -1575,7 +1612,7 @@ async function openLiveStep(i,number){
     }
     if(active()){
       liveStepDialog.close();
-      if(version)await recording();
+      if(pause)await recording();
     }
   }
   cancel.onclick=work(()=>finish(false));
@@ -1595,12 +1632,12 @@ async function openLiveStep(i,number){
       if(version){
         const updated=await api('/api/recording/edit-step','POST',{version,index:i,...patch});
         version=updated.version;
-        if(active())paintInspector({...inspector,version});
+        if(active()&&version)paintInspector({...inspector,version});
       }else{
         updateLive(current,i,patch);
         paintLive(liveSteps,true);
       }
-      await finish(true);
+      await finish(patch);
     }catch(error){if(active())result.textContent=error.message;}
     finally{if(active())apply.disabled=cancel.disabled=false;}
   };

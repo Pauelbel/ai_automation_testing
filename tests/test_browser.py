@@ -333,6 +333,49 @@ def test_guided_table_gives_long_css_room(server):
             assert cells.nth(2).bounding_box()["y"] > cells.nth(1).bounding_box()["y"]
 
 
+@pytest.mark.parametrize("already_paused", [False, True])
+def test_pencil_with_running_older_recorder(server, already_paused):
+    base, _ = server
+    step = {"action":"has_text","title":"Проверить текст","value":"Products","locator":{"by":"css","value":"#header"}}
+    inspector = {"paused":already_paused,"version":"a"*32}
+    state = {"status":"recording","workflow":"draft","steps":[step],"inspector":inspector,
+             "guided":{"phase":"paused" if already_paused else "pending","number":2,"text":"Проверить текст"}}
+    commands = []
+
+    def tool(route):
+        body = route.request.post_data_json
+        if "version" in body:
+            route.fulfill(status=422,json={"detail":"Проверьте поля: "})
+            return
+        commands.append(body["mode"])
+        inspector["paused"] = body["mode"] == "pause"
+        state["guided"]["phase"] = "paused" if inspector["paused"] else "pending"
+        route.fulfill(json={"inspector":inspector})
+
+    def save(route):
+        body = route.request.post_data_json
+        assert body["version"] == inspector["version"] and body["index"] == 0
+        step["title"] = body["title"]
+        inspector["version"] = "b"*32
+        route.fulfill(json={"updated":True})
+
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page()
+        page.route("**/api/recording",lambda route:route.fulfill(json=state))
+        page.route("**/api/recording/tool",tool)
+        page.route("**/api/recording/edit-step",save)
+        page.route("**/api/recording/locator-options",lambda route:route.fulfill(json={"token":"base","options":[]}))
+        page.goto(base)
+        page.get_by_role("button",name="Вернуться к записи").click()
+        page.get_by_role("button",name="Править шаг 1").click()
+        dialog = page.locator("#live-step-dialog")
+        dialog.get_by_label("Название шага").fill("Проверить заголовок")
+        dialog.get_by_role("button",name="Применить").click()
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#live-steps")).to_contain_text("Проверить заголовок")
+        assert commands == (["pause"] if already_paused else ["pause","record"])
+
+
 def test_locator_tabs_keep_actions_and_counts_with_the_visible_list(server):
     base, _ = server
     original = {"by":"css","value":"#rating"}
