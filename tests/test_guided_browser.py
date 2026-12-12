@@ -650,7 +650,8 @@ def test_password_in_guided_case_is_filled_locally_and_replayed(recording_site, 
         editor.goto(base)
         editor.get_by_role("button", name="По шагам с ИИ").click()
         editor.get_by_label("Текстовый тест-кейс").fill(
-            "Введи логин qa-fixture-account и пароль: «fixture-pass-37». Нажми Войти. Проверь кнопку Подготовить.")
+            "**Тестовые данные:**\n- Логин: `qa-fixture-account`\n- Пароль: `fixture-pass-37`\n\n"
+            "## Шаги\n1. Авторизуйся с указанными учетными данными.\n2. Проверь кнопку Подготовить.")
         editor.get_by_role("button", name="Начать запись", exact=True).click()
         expect(editor.locator("#record-state")).to_contain_text("Подтвердите", timeout=15000)
         site = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0].pages[0]

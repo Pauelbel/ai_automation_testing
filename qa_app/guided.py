@@ -59,6 +59,7 @@ previous_rows служит контекстом. Проверка в преды�
 к предыдущему клику. Затем выбирай следующую непроверенную сеть. Не предлагай действия на внешнем сайте.
 press означает нажатие клавиши на клавиатуре. Используй только если кейс требует Enter, с value="Enter".
 fill заполняет поле текстом из кейса. Не считай клик доказательством результата.
+Для значений в блоке тестовых данных и шагах Markdown используй текст внутри обратных кавычек.
 Для ввода пароля скопируй ссылку [[PASSWORD_…]] из кейса в value действия fill для поля пароля.
 value содержит текст только для fill, has_text, has_value, select_option или press, иначе null.
 Для done или blocked укажи target=null, value=null и короткую причину на русском языке.
@@ -85,8 +86,8 @@ class Proposal(Strict):
 
 
 PASSWORD_ASSIGNMENT = re.compile(
-    r"""\b(?:пароль|password|passwd)[ \t]*(?:[:=][ \t]*|(?=["'«]))"""
-    r"""(?:"([^"\r\n]+)"|«([^»\r\n]+)»|'([^'\r\n]+)'|([^\s|"'«»]+))""",
+    r"""\b(?:пароль|password|passwd)[ \t]*(?:[:=][ \t]*|(?=["'«`]))"""
+    r"""(?:"([^"\r\n]+)"|«([^»\r\n]+)»|'([^'\r\n]+)'|`([^`\r\n]+)`(?!`)|([^\s|"'«»`]+))""",
     re.I,
 )
 
@@ -107,7 +108,7 @@ def parse_guided_case(text):
 
     case = PASSWORD_ASSIGNMENT.sub(protect, text)
     remaining = re.sub(r"\[\[PASSWORD_\d+\]\]", "", case)
-    if (re.search(r"""\b(?:пароль|password|passwd)[ \t]*[:="'«]""", remaining, re.I)
+    if (re.search(r"""\b(?:пароль|password|passwd)[ \t]*[:="'«`]""", remaining, re.I)
             or (not passwords and re.search(r"парол|password|passwd", remaining, re.I))):
         raise ValueError('Укажите пароль прямо в кейсе в формате пароль: «значение».')
     if re.search(r"bearer\s|api[ _-]?key|токен|\btoken\b|секретн|one.time.code", remaining, re.I):

@@ -37,7 +37,17 @@ def test_case_separates_passwords_from_model_instructions():
     assert parse_guided_case("Введите Тула в поле Город") == ("Введите Тула в поле Город", {})
 
 
-@pytest.mark.parametrize("case", ["API key: fixture", "password: «unfinished", 'пароль: ""', "пароль: " + "x"*2049])
+def test_markdown_login_block_preserves_password_without_formatting():
+    case = ("**Тестовые данные:**\n\n- Логин: `standard_user`\n- Пароль: `secret_sauce`\n\n"
+            "## Шаги\n\n1. Открой сайт [https://www.saucedemo.com/](https://www.saucedemo.com/).\n"
+            "2. Авторизуйся с указанными учетными данными.")
+    instructions, passwords = parse_guided_case(case)
+    assert passwords == {"[[PASSWORD_1]]":"secret_sauce"}
+    assert instructions == case.replace("Пароль: `secret_sauce`", "[[PASSWORD_1]]")
+
+
+@pytest.mark.parametrize("case", ["API key: fixture", "password: «unfinished", "Пароль: `unfinished",
+                                  'пароль: ""', "пароль: " + "x"*2049])
 def test_unrecognized_or_oversized_credentials_are_rejected(case):
     with pytest.raises(ValueError):
         parse_guided_case(case)
