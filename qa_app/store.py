@@ -75,6 +75,20 @@ class Store:
                     FROM runs, json_each(runs.content,'$.tests') AS test
                     WHERE test.value->>'$.status' IN ('passed','failed') ORDER BY runs.rowid""")
                 db.execute("PRAGMA user_version=2")
+            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+                db.execute("""CREATE TABLE IF NOT EXISTS ai_models (
+                    id INTEGER PRIMARY KEY, base_url TEXT NOT NULL, model TEXT NOT NULL,
+                    UNIQUE(base_url, model))""")
+                db.execute("""INSERT OR IGNORE INTO ai_models(base_url,model)
+                    SELECT '',value FROM settings WHERE key='model' AND value!=''""")
+                previous = db.execute("SELECT value FROM settings WHERE key='openai' AND value!=''").fetchone()
+                if previous:
+                    config = json.loads(previous[0])
+                    db.execute("INSERT OR IGNORE INTO ai_models(base_url,model) VALUES(?,?)",
+                               (config["base_url"], config["model"]))
+                    db.execute("INSERT OR IGNORE INTO settings VALUES(?,?)",
+                               ("ai_endpoint:" + config["base_url"], previous[0]))
+                db.execute("PRAGMA user_version=3")
 
     @contextmanager
     def connect(self):

@@ -174,6 +174,9 @@
     <section class="panel model">
       <h2>Подключение</h2>
       <p id="ai-state" role="status"></p>
+      <label id="ai-saved-row" hidden>Сохранённые модели
+        <select id="ai-saved"></select>
+      </label>
       <label>Провайдер
         <select id="ai-provider" disabled>
           <option value="ollama">Ollama</option>
@@ -183,7 +186,7 @@
       <div id="ollama-fields" hidden>
       <p>Выбери модель, установленную в Ollama.</p>
       <div class="row"><select id="model-choice" aria-label="Модель Ollama"></select>
-        <button id="select-model" type="button">Выбрать</button>
+        <button id="select-model" type="button">Сохранить модель</button>
         <button id="refresh-model" type="button" class="subtle">Обновить список</button></div>
       <p id="model-state" role="status"></p>
       </div>

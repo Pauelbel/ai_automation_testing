@@ -638,7 +638,15 @@ def create_app(data_dir=None, channel=None):
 
     @app.get("/api/settings/ai")
     def get_ai_settings(store=Depends(get_store)):
-        return connections.get(store).public()
+        return connections.settings(store)
+
+    @app.put("/api/settings/ai/saved/{key}")
+    def select_saved_model(key:int, store=Depends(get_store)):
+        try:
+            connections.select(store, key)
+        except KeyError:
+            raise HTTPException(404, "Модель не найдена в этом проекте.") from None
+        return connections.settings(store)
 
     @app.post("/api/settings/ai/models")
     def list_provider_models(payload:APIEndpoint, store=Depends(get_store)):
@@ -658,7 +666,8 @@ def create_app(data_dir=None, channel=None):
     @app.put("/api/settings/ai")
     def set_ai_settings(payload:APISettings, store=Depends(get_store)):
         try:
-            return connections.save(store, payload)
+            connections.save(store, payload)
+            return connections.settings(store)
         except PasswordError as exc:
             raise HTTPException(503, str(exc)) from None
 

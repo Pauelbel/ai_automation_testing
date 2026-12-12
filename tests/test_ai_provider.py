@@ -49,6 +49,61 @@ def test_key_is_write_only_bound_to_project_and_endpoint(client, tmp_path, monke
     assert client.get(SETTINGS).json()["provider"]=="ollama"
 
 
+def test_saved_models_switch_between_providers_and_survive_restart(client, tmp_path):
+    local_model = "test/chat"
+    other_url = "https://other.example/v1"
+    secret = "first-provider-key"
+    for model in (local_model, "another", "another"):
+        settings = {**CONFIG, "model":model, "verify_tls":True}
+        if model == local_model:
+            settings["api_key"] = secret
+        client.put(SETTINGS, json=settings).raise_for_status()
+    client.put(SETTINGS, json={**CONFIG, "base_url":other_url}).raise_for_status()
+    with patch("qa_app.ollama.models", return_value=[local_model]):
+        client.put("/api/ollama/model", json={"model":local_model}).raise_for_status()
+    with TestClient(create_app(tmp_path), base_url="http://localhost") as fresh:
+        settings = fresh.get(SETTINGS).json()
+        assert settings["provider"] == "ollama"
+        models = settings["saved_models"]
+        assert len(models) == 4 and secret not in json.dumps(settings)
+        assert all(set(item) == {"id","base_url","model"} for item in models)
+        other = {"X-QA-Project":fresh.post("/api/projects", json={"name":"Другой"}).json()["id"]}
+        assert fresh.get(SETTINGS, headers=other).json()["saved_models"] == []
+        for item in models:
+            url = SETTINGS+"/saved/"+str(item["id"])
+            assert fresh.put(url, headers=other).status_code == 404
+            active = fresh.put(url).json()
+            assert (active["base_url"], active["model"]) == (item["base_url"], item["model"])
+            assert active["has_key"] == active["verify_tls"] == (item["base_url"] == CONFIG["base_url"].rstrip("/"))
+        fresh.put(SETTINGS, json={**CONFIG, "clear_key":True}).raise_for_status()
+        sibling = next(item for item in models if item["model"] == "another")
+        assert not fresh.put(SETTINGS+"/saved/"+str(sibling["id"])).json()["has_key"]
+
+
+def test_existing_project_connections_appear_in_saved_models(tmp_path):
+    from qa_app.store import Store
+    from qa_app.passwords import seal_api_key
+    from qa_app.ai_provider import ProjectConnections
+
+    path = tmp_path / "index.sqlite3"
+    store = Store(path)
+    with patch.dict("os.environ", {"QA_KEY_DIR":str(tmp_path / "keys")}):
+        url = CONFIG["base_url"].rstrip("/")
+        legacy = {"model":"legacy", "base_url":url, "requires_key":True,
+                  "key_token":seal_api_key("legacy-key", tmp_path, url), "verify_tls":True}
+        store.set_settings({"model":"old-local", "openai":json.dumps(legacy)})
+        with store.connect() as db:
+            db.execute("PRAGMA user_version=2")
+        connections = ProjectConnections()
+        store = Store(path)
+        models = connections.settings(store)["saved_models"]
+        assert [(item["base_url"], item["model"]) for item in models] == [("", "old-local"), (url, "legacy")]
+        connections.select(store, models[0]["id"])
+        connections.select(store, models[1]["id"])
+        active = connections.get(store)
+        assert active.api_key == "legacy-key" and active.verify_tls
+
+
 def test_certificate_choice_and_key_survive_restart_only_for_saved_connection(client, tmp_path):
     assert client.get(SETTINGS).json()["verify_tls"] is False
     settings=CONFIG

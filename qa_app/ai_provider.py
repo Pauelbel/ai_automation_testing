@@ -88,23 +88,32 @@ class ProjectConnections:
 
     def get(self, store):
         with self.lock:
-            config = store.setting("openai")
-            if not config:
-                return Connection(store.setting("model"))
-            data = json.loads(config)
-            key = ""
-            if data.get("key_token"):
-                try:
-                    key = unseal_api_key(data["key_token"], store.path.parent, data["base_url"])
-                except PasswordError:
-                    # Keep the ciphertext if the profile is temporarily unavailable.
-                    return Connection(data["model"], data["base_url"], needs_key=True,
-                                      verify_tls=data.get("verify_tls", False))
-            return Connection(data["model"], data["base_url"], key, data["requires_key"] and not key,
-                              data.get("verify_tls", False))
+            settings = store.settings("openai", "model")
+            if not settings.get("openai"):
+                return Connection(settings.get("model"))
+            return self._connection(store, json.loads(settings["openai"]))
+
+    @staticmethod
+    def _connection(store, data):
+        key = ""
+        if data.get("key_token"):
+            try:
+                key = unseal_api_key(data["key_token"], store.path.parent, data["base_url"])
+            except PasswordError:
+                return Connection(data["model"], data["base_url"], needs_key=True,
+                                  verify_tls=data.get("verify_tls", False))
+        return Connection(data["model"], data["base_url"], key, data["requires_key"] and not key,
+                          data.get("verify_tls", False))
+
+    def settings(self, store):
+        with self.lock, store.connect() as db:
+            models = [{"id":key, "base_url":url, "model":model} for key,url,model in db.execute(
+                "SELECT id,base_url,model FROM ai_models ORDER BY base_url,model")]
+            return {**self.get(store).public(), "saved_models":models}
 
     def preview(self, store, settings):
-        old = self.get(store)
+        config = store.setting("ai_endpoint:" + settings.base_url)
+        old = self._connection(store, json.loads(config)) if config else Connection(None)
         same = old.base_url == settings.base_url
         key = old.api_key if same and not settings.clear_key else ""
         if settings.api_key:
@@ -114,8 +123,11 @@ class ProjectConnections:
                           settings.tls_for(old.base_url, old.verify_tls))
 
     def save(self, store, settings):
-        with self.lock:
-            previous = json.loads(store.setting("openai") or "{}")
+        with self.lock, store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            endpoint_key = "ai_endpoint:" + settings.base_url
+            row = db.execute("SELECT value FROM settings WHERE key=?", (endpoint_key,)).fetchone()
+            previous = json.loads(row[0]) if row else {}
             verify_tls = settings.tls_for(previous.get("base_url"), previous.get("verify_tls", False))
             config = {"base_url":settings.base_url, "model":settings.model,
                       "requires_key":False, "verify_tls":verify_tls}
@@ -126,13 +138,31 @@ class ProjectConnections:
             elif not settings.clear_key and previous.get("base_url") == settings.base_url:
                 config["key_token"] = previous.get("key_token")
                 config["requires_key"] = previous.get("requires_key", False)
-            store.set_setting("openai", json.dumps(config))
-            return self.get(store).public()
+            self._activate(db, settings.base_url, settings.model, config)
 
     def use_ollama(self, store, model):
-        with self.lock:
-            store.set_setting("model", model)
-            store.set_setting("openai", "")
+        with self.lock, store.connect() as db:
+            self._activate(db, "", model, None)
+
+    @staticmethod
+    def _activate(db, base_url, model, config):
+        db.execute("INSERT OR IGNORE INTO ai_models(base_url,model) VALUES(?,?)", (base_url, model))
+        active = json.dumps({**config, "model":model}) if config is not None else ""
+        provider_setting = ("ai_endpoint:" + base_url, active) if config is not None else ("model", model)
+        db.executemany("INSERT OR REPLACE INTO settings VALUES(?,?)", [provider_setting, ("openai", active)])
+
+    def select(self, store, key):
+        with self.lock, store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT base_url,model FROM ai_models WHERE id=?", (key,)).fetchone()
+            if row is None:
+                raise KeyError(key)
+            url, model = row
+            config = None
+            if url:
+                raw, = db.execute("SELECT value FROM settings WHERE key=?", ("ai_endpoint:" + url,)).fetchone()
+                config = json.loads(raw)
+            self._activate(db, url, model, config)
 
 
 @contextmanager

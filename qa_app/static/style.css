@@ -135,6 +135,7 @@ a { color: inherit }
   .api-model-row button { flex: 1 1 100% }
 }
 #ai-state { overflow-wrap: anywhere }
+#ai-saved { width: 100%; min-width: 0 }
 .model .row select { min-width: min(250px,100%) }
 .browser-toggles { margin-top: 12px }
 .wait-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin: 18px 0 4px }

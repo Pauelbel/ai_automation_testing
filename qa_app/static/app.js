@@ -383,6 +383,7 @@ function paintProjects(){
 }
 async function activateProject(id){
   cancelDiscovery();q('ai-connection').reset();q('ai-provider').disabled=true;
+  q('ai-saved-row').hidden=true;
   project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
   clearTimeout(progressTimer);progressRead++;lastStatuses={};liveStatuses={};folderPaths.clear();
   folders=[];folderView='all';casePage=1;caseTotal=0;caseCounts={};caseRead++;openFolders.clear();
@@ -2181,6 +2182,12 @@ function showProvider(){
   else discoverModels();
 }
 function paintConnection(data){
+  const saved=q('ai-saved'), models=data.saved_models||[];
+  saved.replaceChildren(...models.map(item=>option(String(item.id),item.model+' · '+(item.base_url||'Ollama'))));
+  const activeModel=models.find(item=>item.base_url===data.base_url&&item.model===data.model);
+  saved.value=activeModel?String(activeModel.id):'';
+  saved.dataset.active=saved.value;
+  saved.disabled=false;q('ai-saved-row').hidden=!models.length;
   q('ai-provider').disabled=false;q('ai-provider').value=data.provider;
   q('ai-state').textContent='Проект «'+currentProject().name+'». '+
     (data.model?'Активная модель — '+data.model+'.':'Модель не выбрана.')+
@@ -2196,6 +2203,7 @@ function paintConnection(data){
 }
 async function loadConnection(){
   cancelDiscovery();
+  q('ai-saved-row').hidden=true;
   q('ai-provider').disabled=true;q('ai-state').textContent='';
   q('ollama-fields').hidden=q('ai-connection').hidden=true;
   try{paintConnection(await api('/api/settings/ai'));}
@@ -2206,6 +2214,17 @@ async function loadConnection(){
   }
 }
 q('ai-provider').addEventListener('change',showProvider);
+q('ai-saved').addEventListener('change',work(async()=>{
+  const saved=q('ai-saved');
+  saved.disabled=true;
+  cancelDiscovery();
+  try{
+    paintConnection(await api('/api/settings/ai/saved/'+saved.value,'PUT'));
+  }catch(error){
+    if(error.name!=='AbortError'){saved.value=saved.dataset.active;saved.disabled=false;}
+    throw error;
+  }
+}));
 q('ai-clear').addEventListener('change',()=>{
   q('ai-key').disabled=q('ai-clear').checked;q('ai-key').value='';
   discoverModels();
