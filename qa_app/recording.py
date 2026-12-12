@@ -349,10 +349,13 @@ class BrowserRecorder:
         flush_worker_logs(self.process)
 
     def browser_command(self, **command):
-        if not self._check_lock.acquire(blocking=False):
+        # A locator lookup can still be finishing when the user closes the
+        # editor and resumes or picks another tool. Run the control command next.
+        process = self.process
+        if not self._check_lock.acquire(blocking="mode" in command):
             raise ValueError("Дождитесь ответа браузера записи.")
         try:
-            if self.status() != "recording":
+            if self.process is not process or self.status() != "recording":
                 raise ValueError("Запись не идёт. Откройте браузер записи.")
             request_id = uuid4().hex
             request = self.path / "locator-request.json"

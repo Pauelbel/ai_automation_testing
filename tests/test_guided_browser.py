@@ -421,6 +421,7 @@ def test_guided_live_editor_and_tools(recording_site):
         yes.click()
         expect(panel.get_by_role("status")).to_contain_text("Открыть")
         site.locator("#city").evaluate("input => input.title=input.value")
+        editor.get_by_role("button",name="Пауза",exact=True).click()
         editor.get_by_role("button",name="Править шаг 2").click()
         expect(site.locator('iframe[title="По шагам с ИИ"]')).to_have_count(0)
         expect(site.locator("dialog")).to_be_hidden()
@@ -428,7 +429,7 @@ def test_guided_live_editor_and_tools(recording_site):
         old_version=client.get("/api/recording").json()["inspector"]["version"]
         dialog.get_by_label("Название шага").fill("Ввести город")
         dialog.get_by_role("tab",name="ИИ",exact=True).click()
-        expect(dialog.get_by_role("radiogroup",name="Локаторы от ИИ").get_by_role("radio").first).to_be_visible()
+        expect(dialog.get_by_role("radiogroup",name="Локаторы от ИИ").get_by_role("radio").first).to_be_visible(timeout=15000)
         contexts=[ctx for ctx in requests if "basicLocators" in ctx]
         assert contexts and contexts[0]["target"]["title"]=="[данные]"
         assert "Тула" not in json.dumps(contexts,ensure_ascii=False)
@@ -438,6 +439,12 @@ def test_guided_live_editor_and_tools(recording_site):
         expect(dialog.locator("#live-step-result")).to_contain_text("подсвечен")
         editor.locator("#apply-live-step").click()
         expect(dialog).to_be_hidden()
+        expect(editor.get_by_role("button",name="Продолжить",exact=True)).to_be_visible()
+        assert client.get("/api/recording").json()["guided"]["phase"] == "paused"
+        editor.get_by_role("button",name="Править шаг 2").click()
+        dialog.get_by_role("button",name="Отмена").click()
+        expect(dialog).to_be_hidden()
+        assert client.get("/api/recording").json()["guided"]["phase"] == "paused"
         stale=client.post("/api/recording/edit-step",json={"index":1,"version":old_version,"delete":True})
         assert stale.status_code==409
         for mode, selector in [("pick","#open"),("visible","#open"),("has_text","#wrong"),("has_value","#city")]:
@@ -476,6 +483,98 @@ def test_guided_live_editor_and_tools(recording_site):
         editor.get_by_role("button",name="Сохранить тест",exact=True).click()
         expect(editor.locator("#editor")).to_be_hidden()
         key=client.get("/api/cases").json()[0]["id"]
+        assert client.post("/api/runs",json={"tests":[key],"headed":False}).json()["tests"][0]["status"]=="passed"
+
+
+@pytest.mark.parametrize("outcome", ["resume", "retry", "stop"])
+def test_resume_after_editing_earlier_ai_locator(recording_site, guided_model, outcome):
+    base, port, client, _ = recording_site
+    original_model = guided_model.side_effect
+
+    def with_visibility_check(context):
+        if [step["action"] for step in context["history"]] == ["fill"]:
+            target = next(item["id"] for item in context["elements"] if item["label"] == "Открыть")
+            return dict(action="visible", target=target, value=None, reason="")
+        return original_model(context)
+
+    guided_model.side_effect = with_visibility_check
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        editor = browser.new_page()
+        editor.goto(base)
+        editor.get_by_role("button", name="По шагам с ИИ").click()
+        editor.get_by_label("Текстовый тест-кейс").fill("Заполнить город, проверить видимость кнопки, открыть окно и проверить текст Готово.")
+        editor.get_by_role("button", name="Начать запись", exact=True).click()
+        expect(editor.locator("#record-state")).to_contain_text("Подтвердите", timeout=15000)
+        site = pw.chromium.connect_over_cdp(f"http://127.0.0.1:{port}").contexts[0].pages[0]
+        panel = site.frame_locator('iframe[title="По шагам с ИИ"]')
+        yes = panel.get_by_role("button", name="Да", exact=True)
+        yes.click()
+        expect(panel.get_by_role("status")).to_contain_text("видим")
+        yes.click()
+        expect(editor.locator("#live-steps tbody tr")).to_have_count(3)
+        before = client.get("/api/recording").json()["steps"]
+        edit = editor.get_by_role("button", name="Править шаг 2")
+        dialog = editor.locator("#live-step-dialog")
+        edit.click()
+        dialog.get_by_role("button", name="Отмена").click()
+        expect(yes).to_be_visible()
+        edit.click()
+        expect(dialog).to_be_visible()
+        dialog.press("Escape")
+        expect(dialog).to_be_hidden()
+        expect(yes).to_be_visible()
+        assert client.get("/api/recording").json()["steps"] == before
+
+        edit.click()
+        if outcome == "stop":
+            # Hold the AI response until the user has stopped the recorder elsewhere.
+            delayed = []
+            editor.route("**/api/recording/locator-ai", lambda route: delayed.append(route))
+            with editor.expect_request("**/api/recording/locator-ai"):
+                dialog.get_by_role("tab", name="ИИ", exact=True).click()
+            client.post("/api/recording/stop").raise_for_status()
+            expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
+            delayed[0].fulfill(json={"options":[]})
+            assert client.get("/api/recording").json()["status"] == "finished"
+            assert len(client.get("/api/recording/draft").json()["case"]["steps"]) == len(before)
+            return
+        dialog.get_by_role("tab", name="ИИ", exact=True).click()
+        candidate = dialog.get_by_role("radiogroup", name="Локаторы от ИИ").get_by_role("radio", name="CSS", exact=False)
+        candidate.check()
+        if outcome == "resume":
+            site.goto(base+"/about")
+            dialog.get_by_role("button", name="Применить").click()
+            expect(dialog.locator("#live-step-result")).to_contain_text("Обнови")
+            assert client.get("/api/recording").json()["steps"] == before
+            site.go_back()
+            dialog.get_by_role("button", name="Обновить").click()
+            candidate.check()
+        else:
+            def reject_resume(route):
+                assert route.request.post_data_json["mode"] == "record"
+                route.fulfill(status=409, json={"detail":"Вкладка загружается."})
+            editor.route("**/api/recording/tool", reject_resume, times=1)
+        dialog.get_by_role("button", name="Применить").click()
+        expect(dialog).to_be_hidden()
+        if outcome == "retry":
+            expect(editor.locator("#editor-notice")).to_contain_text("Изменения сохранены")
+            editor.get_by_role("button", name="Продолжить", exact=True).click()
+        expect(panel.get_by_role("status")).to_contain_text("Открыть")
+        after = client.get("/api/recording").json()["steps"]
+        assert after[0] == before[0] and after[2:] == before[2:]
+        assert after[1]["locator"] != before[1]["locator"]
+        yes.click()
+        expect(panel.get_by_role("status")).to_contain_text("Готово")
+        yes.click()
+        expect(editor.locator("#record-state")).to_contain_text("Запись завершена")
+        editor.locator("#stop-record").click()
+        expect(editor.get_by_role("dialog", name="Черновик теста")).to_be_visible()
+        steps = client.get("/api/recording/draft").json()["case"]["steps"]
+        assert [s["action"] for s in steps] == ["goto", "fill", "visible", "click", "has_text"]
+        assert steps[1]["locator"]["value"] == "input#city"
+        editor.get_by_role("button", name="Сохранить тест", exact=True).click()
+        expect(editor.locator("#editor")).to_be_hidden()
+        key = client.get("/api/cases").json()[0]["id"]
         assert client.post("/api/runs",json={"tests":[key],"headed":False}).json()["tests"][0]["status"]=="passed"
 
 

@@ -105,10 +105,8 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
             else:
                 result = {"locator":options.resolve(page, choice["token"], choice["index"], **lookup)}
         elif "mode" in job:
-            if recovering:
-                result = select_tool(job["mode"], version=job.get("version"))
-            else:
-                result = select_tool(RecorderTool(mode=job["mode"]).mode)
+            command = RecorderTool(mode=job["mode"], version=job.get("version"))
+            result = select_tool(command.mode, version=command.version)
         else:
             result = highlight_locator(page, Locator.model_validate(job["locator"]), **lookup)
         if guide and ("inspect" in job or "proposals" in job):
@@ -230,7 +228,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             selection = None
 
     def select_tool(mode, *, replacement=None, edit=None, version=None):
-        nonlocal can_merge_fill, selection, requested_recovery
+        nonlocal can_merge_fill, selection, requested_recovery, dirty
         if mode in {"retry_guided", "accept_guided_action", "reopen_guided"}:
             if not guide:
                 raise ValueError("Запись с ИИ не запущена.")
@@ -256,16 +254,16 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                 steps[:] = updated
             can_merge_fill = False
             snapshot()
-            return {"updated":True}
+            return {"updated":True, "version":inspector.get("version")}
         tool = None if mode in {"pause","record"} else mode
+        if version is not None and (not guide or inspector.get("version") != version):
+            raise ValueError("Состояние записи изменилось. Обновите окно записи.")
+        was_paused = inspector["paused"]
         if guide:
             if mode != "record":
-                inspector["paused"] = True
+                inspector.update(paused=True, version=uuid4().hex)
+                dirty = True
                 guide.pause()
-            elif guide.state["phase"] == "paused":
-                guide.state.update(phase="observe", token=None, text="Рассматриваю страницу после паузы.")
-                inspector["version"] = uuid4().hex
-                options.token = options.generated_token = None
             read_selection(close=True)
         page.hide_highlight()
         if guide and tool:
@@ -276,13 +274,17 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             }""", tool)
         else:
             page.evaluate("mode => window.__qaSetTool(mode)", tool)
+        if guide and mode == "record" and guide.state["phase"] == "paused":
+            guide.state.update(phase="observe", token=None, text="Рассматриваю страницу после паузы.")
+            inspector["version"] = uuid4().hex
+            options.token = options.generated_token = None
         inspector.update(tool=tool, locator=None)
         if not tool:
             inspector["paused"] = mode == "pause"
         snapshot()
         if tool:
             page.bring_to_front()
-        return {"inspector":inspector}
+        return {"inspector":inspector, "was_paused":was_paused}
 
     def add(data, coalesce=False):
         nonlocal skipped, dirty, can_merge_fill
@@ -403,6 +405,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             guide.revision += 1
             if inspector["paused"]:
                 guide.last_link_address = None
+                options.token = options.generated_token = None
         can_merge_fill = False
         if inspector["tool"] or inspector["locator"]:
             inspector.update(tool=None, locator=None)

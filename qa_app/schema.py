@@ -81,8 +81,10 @@ class RecorderTool(Strict):
     @model_validator(mode="after")
     def check_recovery_version(self):
         recovery = self.mode in {"retry_guided", "reopen_guided", "accept_guided_action"}
-        if recovery != (self.version is not None):
+        if recovery and self.version is None:
             raise ValueError("Для продолжения записи требуется текущая версия прерванного шага.")
+        if self.version is not None and not recovery and self.mode not in {"pause", "record"}:
+            raise ValueError("Этот инструмент не принимает версию записи.")
         return self
 
 

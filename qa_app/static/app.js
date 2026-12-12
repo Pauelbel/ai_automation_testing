@@ -1286,18 +1286,17 @@ async function pauseForStep(i){
   if(toolBusy||!version)throw Error('Дождись состояния записи.');
   toolBusy=true;updateEditorControls();
   try{
-    const result=await api('/api/recording/tool','POST',{mode:'pause'});
+    const result=await api('/api/recording/tool','POST',{mode:'pause',version});
     paintInspector(result.inspector);
-    await recording();
-    if(recordingState!=='recording'||result.inspector.version!==version||!liveSteps[i])
+    if(recordingState!=='recording'||!liveSteps[i])
       throw Error('Шаги изменились. Выбери шаг заново.');
-    return version;
+    return result;
   }finally{toolBusy=false;updateEditorControls();}
 }
 async function deleteLiveStep(i,number){
   const raw=liveSteps[i], owner=project;
   if(!raw||recordingState!=='recording'||isLiveDeleted(raw,i))return;
-  const version=await pauseForStep(i);
+  const pause=await pauseForStep(i), version=pause?.inspector.version;
   const paired=version&&raw.action==='click'&&liveSteps[i+1]?.action==='link_destination';
   openAction({heading:'Удалить шаг '+number+'?',description:paired?'Из записи будут удалены клик и связанная с ним проверка адреса перехода.':'Шаг будет исключён из записи без возможности восстановления.',danger:true,
     run:async()=>{
@@ -1545,12 +1544,13 @@ function liveLocatorChoices(root,original,active,title){
 }
 async function openLiveStep(i,number){
   const raw=liveSteps[i];if(!raw||recordingState!=='recording')return;
-  const version=await pauseForStep(i);
+  const pause=await pauseForStep(i);
+  let version=pause?.inspector.version;
   liveDialogIndex=i;
   const s={...raw,...livePatch(raw,i)}, root=q('live-step-body');
-  const apply=q('apply-live-step'), result=q('live-step-result');
+  const apply=q('apply-live-step'), cancel=q('close-live-step'), result=q('live-step-result');
   q('live-step-heading').textContent='Шаг '+number+' · '+actions[s.action];
-  root.replaceChildren();result.textContent='';apply.disabled=false;
+  root.replaceChildren();result.textContent='';apply.disabled=cancel.disabled=false;
   const input=wrappingField();input.value=s.title;input.maxLength=180;
   root.append(label('Название шага',input));
   const active=()=>liveStepDialog.open&&input.isConnected&&recordingState==='recording';
@@ -1561,8 +1561,27 @@ async function openLiveStep(i,number){
   }
   liveStepDialog.showModal();root.scrollTop=0;input.focus();
   const resolve=s.locator?liveLocatorChoices(root,s.locator,active,input):null;
+  async function finish(saved){
+    if(!active())return;
+    apply.disabled=cancel.disabled=true;
+    if(pause&&!pause.was_paused&&!stopping){
+      try{
+        const resumed=await api('/api/recording/tool','POST',{mode:'record',version});
+        if(active())paintInspector(resumed.inspector);
+      }catch(error){
+        if(active())notice((saved?'Изменения сохранены. ':'')+
+          'Не удалось продолжить запись. '+error.message+' Для повторной попытки нажми «Продолжить».',true);
+      }
+    }
+    if(active()){
+      liveStepDialog.close();
+      if(version)await recording();
+    }
+  }
+  cancel.onclick=work(()=>finish(false));
+  liveStepDialog.oncancel=work(()=>{if(!cancel.disabled)return finish(false);});
   apply.onclick=async()=>{
-    apply.disabled=true;
+    apply.disabled=cancel.disabled=true;
     try{
       const locator=resolve?await resolve():null;
       if(!active())return;
@@ -1574,18 +1593,18 @@ async function openLiveStep(i,number){
       if(locator)patch.locator=locator;
       if(expected)patch.value=expected.value;
       if(version){
-        await api('/api/recording/edit-step','POST',{version,index:i,...patch});
-        await recording();
+        const updated=await api('/api/recording/edit-step','POST',{version,index:i,...patch});
+        version=updated.version;
+        if(active())paintInspector({...inspector,version});
       }else{
         updateLive(current,i,patch);
         paintLive(liveSteps,true);
       }
-      liveStepDialog.close();
+      await finish(true);
     }catch(error){if(active())result.textContent=error.message;}
-    finally{if(active())apply.disabled=false;}
+    finally{if(active())apply.disabled=cancel.disabled=false;}
   };
 }
-q('close-live-step').addEventListener('click',()=>liveStepDialog.close());
 liveStepDialog.addEventListener('close',()=>{
   if(liveStepDialog.open)return;
   const i=liveDialogIndex;liveDialogIndex=-1;
