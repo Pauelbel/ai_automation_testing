@@ -252,7 +252,8 @@ def failure_parameters(page, step):
 def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, waits, precondition=False,
              on_fill=None, on_active_page=None, known_pages=()):
     navigation_s = waits.precondition_timeout_s if precondition else waits.navigation_timeout_s
-    if initialize and case.steps[0].action != "goto":
+    opens_page = bool(case.steps and case.steps[0].action == "goto")
+    if initialize and not opens_page:
         navigation = Step(action="goto", title="Открыть страницу стенда", value=case.url)
         try:
             row = {"name":navigation.title,"stage":"finished","start":now()}
@@ -267,7 +268,7 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
             row["stop"] = now()
     destination = None
     tabs = None
-    replay_stand = case.url if case.steps[0].action == "goto" else page.url
+    replay_stand = case.url if opens_page else page.url
     for index, step in enumerate(case.steps):
         if cancelled and cancelled():
             return None

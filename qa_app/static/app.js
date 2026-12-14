@@ -100,12 +100,12 @@ function setupSidebarResize(){
 }
 setupSidebarResize();
 
-async function api(url, method='GET', body){
+async function api(url, method='GET', body, signal){
   const requestedProject=project;
   const catalog=url.startsWith('/api/projects');
   const headers=new Headers(body===undefined?{}:{'Content-Type':'application/json'});
   if(!catalog&&requestedProject)headers.set('X-QA-Project',requestedProject);
-  const res = await fetch(url,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});
+  const res = await fetch(url,{method,headers,signal,body:body===undefined?undefined:JSON.stringify(body)});
   const data = res.ok&&res.headers.get('content-type')==='application/zip'?await res.blob():await res.json();
   if(!catalog&&requestedProject!==project)throw new DOMException('Проект переключён.','AbortError');
   if (!res.ok){
@@ -399,6 +399,7 @@ async function activateProject(id){
   q('folder-operation').close();moveDialog.close();
   manuals.reset();
   projectVariables.reset();
+  repairTarget?.controller?.abort();
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
@@ -2245,21 +2246,49 @@ function sameLocator(a,b){
   return ['by','value','exact','name','has_text'].every(key=>(a[key]??null)===(b[key]??null))
     &&sameLocator(a.within,b.within)&&sameLocator(a.has,b.has);
 }
+function resetLocatorReview(){
+  candidate=null;
+  q('locator-options').replaceChildren();
+  q('locator-review').hidden=q('locator-error').hidden=q('locator-settings').hidden=true;
+  q('review-suggestion').disabled=true;
+}
+function locatorBusy(busy){
+  q('locator-close').textContent=busy?'Остановить':'Закрыть';
+  q('stabilize').disabled=q('intent').disabled=busy;
+  q('request-suggestion').disabled=busy||!repairTarget?.url;
+  q('locator-progress').hidden=!busy;
+}
 function openSuggestion(target){
   locatorOrigin=document.activeElement;locatorGeneration++;
-  repairTarget=structuredClone(target);candidate=null;
+  repairTarget=structuredClone(target);
+  const saved=editor.dataset.mode==='draft'?recordingDraft:cases.find(item=>item.id===active);
+  const {id,...scenario}=saved||{};
+  const index=target.step_index;
+  const current={...stepEdit.step,title:target.title||actions[stepEdit.step.action]};
+  repairTarget.scenario={...scenario,name:q('case-name').value.trim()||'Проверка локатора',
+    url:q('case-url').value.trim(),steps:[...steps.slice(0,index),current]};
+  const {inherited,assigned}=effectiveConditions(saved,'precondition');
+  const before=saved?.role&&saved.role!=='test'?[]:[...inherited,...assigned];
+  const preparation=[];
+  if(before.length)preparation.push('Предусловия: '+before.map(c=>c.name).join(', ')+'.');
+  if(index)preparation.push(index===1?'Повторится шаг 1.':'Повторятся шаги 1–'+index+'.');
+  if(!preparation.length)preparation.push('Откроется страница стенда.');
+  else preparation.push('Эти действия могут изменить данные на стенде.');
+  preparation.push('Остановка перед шагом '+(index+1)+'.');
+  q('locator-plan').textContent=preparation.join(' ');
   q('locator-step').textContent='Шаг '+(target.step_index+1)+': '+target.title;
+  q('locator-original').textContent=locatorText(target.locator);
   q('intent').value=target.title.slice(0,700);
-  q('locator-review').hidden=q('locator-error').hidden=q('locator-progress').hidden=q('locator-settings').hidden=true;
-  q('request-suggestion').disabled=!target.url;
-  if(!target.url)showLocatorError(Error('Не удалось определить адрес страницы на стенде для этой вкладки. Проверь локатор во время записи.'));
-  q('review-suggestion').hidden=true;
+  resetLocatorReview();locatorBusy(false);
+  if(!target.url)showLocatorError(Error('Адрес вкладки неизвестен. Доступна стабилизация с повтором шагов.'));
   locatorDialog.showModal();q('intent').focus();
 }
+q('intent').addEventListener('input',resetLocatorReview);
 q('locator-close').addEventListener('click',()=>locatorDialog.close());
 q('locator-settings').addEventListener('click',()=>locatorDialog.close());
 locatorDialog.addEventListener('close',()=>{
   if(locatorDialog.open)return;
+  repairTarget?.controller?.abort();
   locatorGeneration++;repairTarget=null;candidate=null;
   if(locatorOrigin?.isConnected&&!locatorOrigin.closest('[hidden]'))locatorOrigin.focus();
   locatorOrigin=null;
@@ -2282,6 +2311,32 @@ q('review-suggestion').addEventListener('click',()=>{
   addLocatorField(q('step-fields'),step,index);
   q('step-fields').querySelector('.step-suggest').focus({preventScroll:true});
 });
+function showStabilized(result){
+  const {originalMatches:count,options}=result;
+  const list=q('locator-options');
+  const message=count==null?'Проверка завершена.':count===1?'Текущий локатор нашёл один видимый элемент.':
+    count===0?'Текущий локатор ничего не нашёл.':'Совпадений у текущего локатора: '+count+'.';
+  q('locator-match').textContent=message+' '+(options.length?'Выбери элемент. Каждый вариант проверен на странице.':
+    count===1?'Других однозначных локаторов нет.':'Однозначных вариантов нет. Уточни название элемента и повтори поиск.');
+  for(const item of options){
+    const row=el('div',null,'locator-option'), label=el('label',null,'inline');
+    const radio=el('input');radio.type='radio';radio.name='replacement';
+    const description=el('span',null,'locator-description');
+    const loc=item.locator;
+    const roles={button:'Кнопка',heading:'Заголовок',link:'Ссылка',textbox:'Поле ввода',checkbox:'Флажок',combobox:'Список'};
+    const rowName=loc.within?.has?.by==='text'?loc.within.has.value:null;
+    const caption=rowName||(loc.by==='role'?(roles[loc.value]||loc.value)+(loc.name?' · '+loc.name:''):locatorKind(loc));
+    description.append(el('span',caption,'locator-kind'),el('code',pyLocator(loc)),el('small',item.reason));
+    label.append(radio,description);row.append(label);list.append(row);
+    radio.addEventListener('change',()=>{
+      candidate=loc;q('review-suggestion').disabled=false;
+    });
+    if(options.length===1&&!(count>1)){radio.checked=true;candidate=loc;}
+  }
+  q('review-suggestion').hidden=!options.length;
+  q('review-suggestion').disabled=!candidate;
+  q('locator-review').hidden=false;
+}
 function promptEditor(item){
   const form=el('form',null,'prompt-editor settings-section');
   const title=el('h2',item.title), description=el('small',item.description,'settings-description');
@@ -2522,32 +2577,41 @@ async function loadModels(){
 }
 q('select-model').addEventListener('click',work(async()=>{await api('/api/ollama/model','PUT',{model:q('model-choice').value});await loadConnection();}));
 q('refresh-model').addEventListener('click',work(loadModels));
-q('suggest').addEventListener('submit',async e=>{
-  e.preventDefault();
-  const target=repairTarget, gen=locatorGeneration, button=q('request-suggestion');
-  if(!target?.url||button.disabled)return;
+q('suggest').addEventListener('submit',e=>e.preventDefault());
+q('stabilize').addEventListener('click',()=>requestLocator(false));
+q('request-suggestion').addEventListener('click',()=>requestLocator(true));
+async function requestLocator(ai){
+  const target=repairTarget, gen=locatorGeneration;
+  if(!target||q('stabilize').disabled||(ai&&!target.url))return;
   const current=()=>locatorDialog.open&&locatorGeneration===gen&&repairTarget===target;
-  button.disabled=true;candidate=null;
-  q('locator-error').hidden=q('locator-settings').hidden=q('locator-review').hidden=q('review-suggestion').hidden=true;
-  q('locator-progress').textContent='Модель подбирает локатор. Тест не меняется.';
-  q('locator-progress').hidden=false;
+  resetLocatorReview();locatorBusy(true);
+  target.controller=new AbortController();
+  const {signal}=target.controller;
+  const description=q('intent').value.trim()||target.title;
+  const replay={scenario:target.scenario,step_index:target.step_index,description};
+  q('locator-progress').textContent=(ai?'Модель подбирает локатор. ':'')+
+    'Восстанавливаю страницу перед шагом '+(target.step_index+1)+'…';
   try {
-    const out=await api('/api/ollama/suggest','POST',{
-      url:target.url,locator:target.locator,description:q('intent').value.trim()||target.title
-    });
+    if(!ai){
+      const out=await api('/api/locators/stabilize','POST',replay,signal);
+      if(current())showStabilized(out);
+      return;
+    }
+    const out=await api('/api/ollama/suggest','POST',{url:target.url,locator:target.locator,description,replay},signal);
     if(!current())return;
     const c=out.candidate, check=out.verification;
-    const valid=check.matches===1&&check.visible;
-    q('suggest-result').textContent=JSON.stringify(c,null,2);
-    q('locator-match').textContent=valid?'Найден один видимый элемент. Проверь, что это нужный.':
-      check.matches===null?'Не удалось проверить локатор на странице.':
-      check.matches===0?'Локатор ничего не нашёл.':
-      check.matches===1?'Найденный элемент скрыт.':'Найдено несколько элементов: '+check.matches+'.';
-    q('locator-review').hidden=false;
-    candidate=valid?c:null;q('review-suggestion').hidden=!valid;
+    if(check.matches===1&&check.visible){
+      showStabilized({originalMatches:check.originalMatches,options:[
+        {locator:c,reason:'Вариант ИИ. Проверь, что это нужный элемент.'}
+      ]});
+    }else{
+      showLocatorError(Error(check.matches===null?'Не удалось проверить локатор на странице.':
+        check.matches===0?'Локатор ничего не нашёл.':
+        check.matches===1?'Найденный элемент скрыт.':'Найдено несколько элементов: '+check.matches+'.'));
+    }
   }catch(error){if(current())showLocatorError(error);}
-  finally{if(current()){button.disabled=false;q('locator-progress').hidden=true;}}
-});
+  finally{if(current())locatorBusy(false);}
+}
 const codeDialog=q('code-dialog');
 const pyString=x=>JSON.stringify(String(x??''));
 

@@ -322,6 +322,20 @@ class Store:
         with self.connect() as db:
             return self._resolve_variables(db, case)
 
+    def locator_setup(self, case, step_index):
+        """Snapshot only actions that will actually execute, including inherited setup."""
+        with self.connect() as db:
+            db.execute("BEGIN")
+            before = []
+            if case.role == "test":
+                catalog = ProjectConditions(db)
+                for key in catalog.resolve("precondition", case.preconditions):
+                    before.append(Scenario.model_validate(catalog.cases[key]))
+            if step_index + sum(len(item.steps) for item in before) > 160:
+                raise ValueError("Для подбора локатора нужно выполнить больше 160 шагов.")
+            prefix = case.model_copy(update={"steps": case.steps[:step_index]})
+            return self._resolve_variables(db, prefix), [self._resolve_variables(db, item) for item in before]
+
     def run_selection(self, request):
         with self.connect() as db:
             db.execute("BEGIN")

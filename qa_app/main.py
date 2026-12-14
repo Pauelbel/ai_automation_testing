@@ -1,11 +1,12 @@
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 import json
 import os
 import re
-from threading import Lock
+from threading import Event, Lock
 from time import monotonic
 from uuid import uuid4
 
@@ -30,6 +31,8 @@ from .schema import AllureTemplate, LocatorLookup, ProjectConfig, PromptEdit, Wa
 from .browsers import BROWSERS, inventory
 from .compact_report import render_compact_report
 from .test_export import build_test_archive
+from .stabilization import inspect_step
+from .schema import EditorSuggestion, LocatorReplay
 from .execution import case_browser, execute, now as now_ms, render_report, verify_locator, write_case_result
 from .workspace import DEFAULT_PROJECT, Workspace
 from .schema import BrowserSettings, Key, Locator, LocatorBatch, LocatorChoice, ModelSettings, NamedItem, RecorderTool, RecordingRequest, RecordingSave, RunRequest, Scenario, Suggestion, origin
@@ -756,12 +759,52 @@ def create_app(data_dir=None, channel=None):
         connections.use_ollama(store, data.model)
         return {"selected":data.model}
 
+    async def watch_replay(request: Request):
+        # FastAPI has consumed the request body. Listen for an aborted fetch even
+        # while Playwright or a model is blocking in the worker thread.
+        stopped = Event()
+
+        async def watch():
+            while not stopped.is_set():
+                if (await request.receive())["type"] == "http.disconnect":
+                    stopped.set()
+
+        task = asyncio.create_task(watch())
+        try:
+            yield stopped.is_set
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    def replay_locator(store, replay, cancelled, candidate=None):
+        if not run_lock.acquire(blocking=False):
+            raise HTTPException(409, "Дождитесь окончания прогона или подбора локатора.")
+        try:
+            return inspect_step(store, channel, replay, candidate, cancelled=cancelled)
+        except PasswordError as exc:
+            raise HTTPException(503, str(exc)) from None
+        except BrowserError:
+            raise HTTPException(422, "Не удалось проверить элемент. Проверьте браузер, страницу и синтаксис локатора.") from None
+        except ValidationError:
+            raise HTTPException(422, "Не удалось составить локатор. Проверьте область поиска.") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        finally:
+            run_lock.release()
+
+    @app.post("/api/locators/stabilize")
+    def stabilize(payload: LocatorReplay, store=Depends(get_store), cancelled=Depends(watch_replay, scope="function")):
+        return replay_locator(store, payload, cancelled)
+
     @app.post("/api/ollama/suggest")
-    def suggest(payload:Suggestion, store=Depends(get_store)):
+    def suggest(payload: EditorSuggestion, store=Depends(get_store), cancelled=Depends(watch_replay, scope="function")):
         connection = selected_connection(store)
         try:
             origin(payload.url)
-            proposal = ollama.propose(connection.model, payload, prompt=system_prompt(store, "repair"), connection=connection)
+            # Keep the editor scenario, preceding inputs and credentials local.
+            prompt_data = Suggestion(**payload.model_dump(exclude={"replay"}))
+            proposal = ollama.propose(connection.model, prompt_data, prompt=system_prompt(store, "repair"), connection=connection)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         except RuntimeError as exc:
@@ -771,7 +814,8 @@ def create_app(data_dir=None, channel=None):
             "within":payload.locator.within, "has":payload.locator.has, "has_text":payload.locator.has_text
         })
         try:
-            check = verify_locator(payload.url, candidate, store.browser_settings(channel))
+            check = (replay_locator(store, payload.replay, cancelled, candidate) if payload.replay
+                     else verify_locator(payload.url, candidate, store.browser_settings(channel)))
         except BrowserError:
             check = {"matches":None, "visible":False}
         return {"candidate":candidate.model_dump(), "verification":check}

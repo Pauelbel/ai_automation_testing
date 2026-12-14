@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=79">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=80">
 <link rel="stylesheet" href="/static/variables.css?v=8">
 <script defer src="/static/manual.js?v=5"></script>
 <script defer src="/static/variables.js?v=5"></script>
-<script defer src="/static/app.js?v=97"></script></head>
+<script defer src="/static/app.js?v=98"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -287,22 +287,29 @@
   </form>
 </dialog>
 <dialog id="locator-dialog" aria-labelledby="locator-heading" aria-describedby="locator-step">
-  <h2 id="locator-heading">Подобрать локатор</h2>
-  <p id="locator-step"></p>
+  <div class="row">
+    <h2 id="locator-heading">Подобрать локатор</h2>
+    <button id="locator-close" type="button" class="subtle">Закрыть</button>
+  </div>
   <form id="suggest">
+    <p id="locator-step"></p>
+    <code id="locator-original"></code>
     <label>Какой элемент нужно найти? <input id="intent" maxlength="700" autocomplete="off"></label>
+    <p id="locator-plan" class="locator-note"></p>
+    <div class="row locator-methods">
+      <button id="request-suggestion" type="button" class="subtle">Предложить локатор с ИИ</button>
+      <button id="stabilize" type="button" aria-describedby="locator-plan">Стабилизировать</button>
+    </div>
     <p id="locator-progress" role="status" hidden></p>
     <div id="locator-review" hidden>
       <p id="locator-match" role="status"></p>
-      <pre id="suggest-result"></pre>
+      <div id="locator-options" class="locator-options" role="radiogroup" aria-label="Проверенные локаторы"></div>
+      <div class="row dialog-actions">
+        <button id="review-suggestion" type="button" disabled>Подставить в шаг</button>
+      </div>
     </div>
     <p id="locator-error" class="bad" role="alert" hidden></p>
-    <div class="row dialog-actions">
-      <a class="button subtle" id="locator-settings" href="#ollama" hidden>Настройки ИИ</a>
-      <button id="locator-close" type="button" class="subtle">Закрыть</button>
-      <button id="request-suggestion" type="submit">Предложить локатор</button>
-      <button id="review-suggestion" type="button" hidden>Подставить в шаг</button>
-    </div>
+    <a class="button subtle" id="locator-settings" href="#ollama" hidden>Настройки ИИ</a>
   </form>
 </dialog>
   <dialog id="record-before" aria-labelledby="before-heading">

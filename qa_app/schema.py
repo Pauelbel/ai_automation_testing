@@ -367,8 +367,27 @@ class ModelSettings(Strict):
     model: Short
 
 
+class LocatorReplay(Strict):
+    scenario: Scenario
+    step_index: Annotated[int, Field(ge=0, strict=True)]
+    description: Annotated[str, Field(max_length=700)] = ""
+
+    @model_validator(mode="after")
+    def check_target(self):
+        if self.step_index >= len(self.scenario.steps):
+            raise ValueError("Шаг не найден.")
+        step = self.scenario.steps[self.step_index]
+        if not step.locator or step.action == "link_destination":
+            raise ValueError("Выберите действие с собственным локатором.")
+        return self
+
+
 class Suggestion(Strict):
     url: Annotated[str, Field(min_length=8, max_length=2048)]
     locator: Locator
     description: Annotated[str, Field(min_length=1, max_length=700)]
     excerpt: Annotated[str, Field(max_length=3000)] = ""
+
+
+class EditorSuggestion(Suggestion):
+    replay: LocatorReplay | None = None

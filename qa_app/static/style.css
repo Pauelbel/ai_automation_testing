@@ -468,6 +468,22 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); p
 }
 #action-dialog::backdrop, #locator-dialog::backdrop, #move-case::backdrop, #record-before::backdrop, #code-dialog::backdrop, #editor::backdrop, #live-step-dialog::backdrop, #step-dialog::backdrop { background: #18181859 }
 .dialog-actions { justify-content: flex-end; margin-top: 16px }
+#locator-dialog { width: min(600px, calc(100% - 24px)); max-height: calc(100dvh - 24px); overflow-wrap: anywhere }
+#locator-close { margin-left: auto }
+#locator-step { margin: 14px 0 4px; font-weight: 600 }
+#locator-original { display: block; white-space: pre-wrap; font-size: 13px; color: var(--muted) }
+#locator-plan { padding: 10px 12px; border-radius: var(--radius); background: var(--soft) }
+.locator-methods { justify-content: flex-end }
+#locator-review { margin-top: 14px; border-top: 1px solid var(--line) }
+#locator-match, #locator-progress, #locator-error { margin: 12px 0; font-size: 14px }
+#locator-options .locator-option { display: block; padding: 0 }
+#locator-options .inline { padding: 10px }
+#locator-options .locator-description { flex: 1 }
+#locator-options .locator-kind { font-weight: 600 }
+@media (max-width: 540px) {
+  #locator-dialog { padding: 12px }
+  #locator-dialog .locator-methods button { width: 100% }
+}
 #live-step-dialog {
   width: min(720px,calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden
 }

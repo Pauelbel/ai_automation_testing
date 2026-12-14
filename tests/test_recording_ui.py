@@ -104,6 +104,92 @@ def test_suggestion_uses_the_last_known_address_in_the_step_tab(server, editor_p
         step.locator("#cancel-step").click()
 
 
+@pytest.fixture
+def stabilization_case(server, editor_page):
+    base, _ = server
+    page = editor_page
+    case = {"name": "Проверка карточки", "url": base + "/demo", "steps": [
+        {"action": "goto", "title": "Старт", "value": base + "/demo"},
+        {"action": "click", "title": "Открыть раздел", "locator": {"by": "css", "value": "#menu"}},
+        {"action": "visible", "title": "Проверить карточку", "locator": {"by": "css", "value": ".card"}},
+        {"action": "click", "title": "Закрыть", "locator": {"by": "css", "value": "#close"}},
+    ]}
+    saved = page.request.post(base + "/api/cases", data=case, fail_on_status_code=True).json()
+    page.route("**/api/locators/stabilize", lambda route: route.fulfill(json={
+        "originalMatches": 2,
+        "options": [
+            {"locator": {"by": "css", "value": "#one"}, "reason": "Первая карточка", "matches": 1},
+            {"locator": {"by": "css", "value": "#two"}, "reason": "Вторая карточка", "matches": 1},
+        ],
+    }))
+    page.goto(base + "/#tests")
+    page.get_by_role("button", name=case["name"], exact=True).click()
+    return base + "/api/cases/" + saved["id"]
+
+
+def test_stabilization_uses_edited_prefix_and_requires_explicit_selection(stabilization_case, editor_page):
+    page = editor_page
+    page.set_viewport_size({"width": 390, "height": 800})
+    step, dialog = page.locator("#step-dialog"), page.locator("#locator-dialog")
+    locator = step.get_by_role("textbox", name="Локатор", exact=True)
+    page.get_by_role("button", name="Править шаг 2", exact=True).click()
+    locator.fill("#updated-menu")
+    step.locator("#apply-step").click()
+    page.get_by_role("button", name="Править шаг 3", exact=True).click()
+    locator.fill(".new-card")
+    step.get_by_role("button", name="Подобрать локатор").click()
+    dialog.locator("#intent").fill("Карточка товара")
+    with page.expect_request("**/api/locators/stabilize") as request:
+        dialog.get_by_role("button", name="Стабилизировать").click()
+    assert request.value.method == "POST"
+    data = request.value.post_data_json
+    assert data["step_index"] == 2 and data["description"] == "Карточка товара"
+    prefix = data["scenario"]["steps"]
+    assert len(prefix) == 3 and prefix[0]["action"] == "goto"
+    assert [s["locator"]["value"] for s in prefix[1:]] == ["#updated-menu", ".new-card"]
+    choices = dialog.get_by_role("radio")
+    expect(choices).to_have_count(2)
+    expect(choices.first).not_to_be_checked()
+    expect(choices.last).not_to_be_checked()
+    expect(dialog.locator("#review-suggestion:visible:enabled")).to_have_count(0)
+    choices.last.check()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth")
+    dialog.get_by_role("button", name="Подставить в шаг").click()
+    expect(locator).to_have_value("#two")
+    step.locator("#apply-step").click()
+    expect(page.locator("#step-list .step-row").nth(2)).to_contain_text("#two")
+    original = page.request.get(stabilization_case, fail_on_status_code=True).json()
+    assert [s["locator"]["value"] for s in original["steps"][1:]] == ["#menu", ".card", "#close"]
+    page.locator("#save-edit").click()
+    expect(page.locator("#editor")).to_be_hidden()
+    saved = page.request.get(stabilization_case, fail_on_status_code=True).json()
+    assert [s["locator"]["value"] for s in saved["steps"][1:]] == ["#updated-menu", "#two", "#close"]
+
+
+def test_stabilization_stops_at_failed_step_and_allows_cancel(stabilization_case, editor_page):
+    page = editor_page
+    step, dialog = page.locator("#step-dialog"), page.locator("#locator-dialog")
+    message = "Предыдущий шаг 2 не выполнен. Проверь локатор."
+    page.route("**/api/locators/stabilize", lambda route: route.fulfill(
+        status=422, json={"detail": message}), times=1)
+    page.get_by_role("button", name="Править шаг 3", exact=True).click()
+    step.get_by_role("button", name="Подобрать локатор").click()
+    replay = dialog.get_by_role("button", name="Стабилизировать")
+    replay.click()
+    expect(dialog.get_by_text(message, exact=True)).to_be_visible()
+    expect(dialog.get_by_role("radio")).to_have_count(0)
+    expect(dialog.locator("#review-suggestion:visible:enabled")).to_have_count(0)
+    replay.click()
+    dialog.get_by_role("radio").last.check()
+    expect(dialog.get_by_text(message, exact=True)).to_be_hidden()
+    dialog.get_by_role("button", name="Подставить в шаг").click()
+    expect(step.get_by_role("textbox", name="Локатор", exact=True)).to_have_value("#two")
+    step.locator("#cancel-step").click()
+    expect(page.locator("#step-list .step-row").nth(2)).to_contain_text(".card")
+    saved = page.request.get(stabilization_case, fail_on_status_code=True).json()
+    assert saved["steps"][2]["locator"]["value"] == ".card"
+
+
 def test_accepted_start_recovers_after_first_status_request_fails(server, editor_page):
     page = editor_page
     base, _ = server

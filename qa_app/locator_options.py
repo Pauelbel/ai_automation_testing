@@ -252,10 +252,10 @@ SEARCH_NODES = r"""([nodes, hint]) => {
 }"""
 
 
-def search_nodes(page, original, step_title, matches=None):
+def search_nodes(page, original, step_title, matches=None, *, prefer_hint=False):
     name = original.name if original.by == "role" else original.value
     quoted = re.search("«([^»]+)»", step_title)
-    if original.by == "css" or not name or (original.by == "test_id" and quoted):
+    if prefer_hint or original.by == "css" or not name or (original.by == "test_id" and quoted):
         name = quoted[1] if quoted else step_title
     if not name:
         return {}, [], 0
