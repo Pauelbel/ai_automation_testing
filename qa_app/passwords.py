@@ -24,7 +24,12 @@ def _key(create):
         with NamedTemporaryFile(dir=directory, delete=False) as tmp:
             tmp.write(AESGCM.generate_key(bit_length=256))
         try:
-            os.link(tmp.name, path)
+            # Windows rename refuses to overwrite an existing destination, even
+            # on volumes where creating hard links isn't supported or permitted.
+            if os.name == "nt":
+                os.rename(tmp.name, path)
+            else:
+                os.link(tmp.name, path)
         except FileExistsError:
             pass
         finally:
