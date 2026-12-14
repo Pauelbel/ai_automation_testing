@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=78">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=79">
 <link rel="stylesheet" href="/static/variables.css?v=8">
 <script defer src="/static/manual.js?v=5"></script>
 <script defer src="/static/variables.js?v=5"></script>
-<script defer src="/static/app.js?v=96"></script></head>
+<script defer src="/static/app.js?v=97"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -416,7 +416,7 @@
         <div id="edit-steps">
         <div class="topline editor-step-toolbar"><h3>Шаги и локаторы</h3><button id="add-step" type="button" class="subtle">Добавить шаг</button></div>
         <p id="step-move-hint" role="status" hidden></p>
-        <div id="step-list"></div>
+        <div id="step-list" class="live-steps"></div>
         </div>
         <section id="live-code" class="live-code" aria-labelledby="live-code-heading" hidden>
           <div class="topline"><h3 id="live-code-heading">Предпросмотр кода · Python</h3>
@@ -455,6 +455,18 @@
         </div></footer>
       </form>
     </dialog>
+<dialog id="step-dialog" aria-labelledby="step-heading">
+  <form id="step-form" autocomplete="off">
+    <h2 id="step-heading" class="editor-heading">Шаг теста</h2>
+    <div id="step-fields"></div>
+    <div class="editor-footer">
+      <div class="row">
+        <button type="button" id="cancel-step" class="subtle">Отмена</button>
+        <button id="apply-step" type="submit">Применить</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 <dialog id="live-step-dialog" aria-labelledby="live-step-heading">
   <h2 id="live-step-heading">Шаг записи</h2>
   <div id="live-step-body"></div>

@@ -85,11 +85,10 @@ a { color: inherit }
 .live-steps th:nth-child(3):last-child { width: 58% }
 .live-steps th:nth-child(4) { width: 86px }
 .live-steps td { padding-block: 5px; vertical-align: top }
-.live-steps td span, .live-steps td code, .step-target {
+.live-steps td span, .live-steps td code {
   display: block; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.live-steps td code, .step-target { font-size: 12px }
-.step-target { color: var(--muted); font-weight: normal; margin-top: 3px }
+.live-steps td code { font-size: 12px }
 @media(max-width:600px) {
   .live-steps thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   .live-steps tbody tr { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 4px 8px; padding: 8px; border-top: 1px solid var(--line) }
@@ -380,12 +379,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); p
   background: transparent; padding-inline: 8px 4px; text-align: left; overflow-wrap: anywhere }
 .project-item[aria-pressed=true] { color: var(--ink); font-weight: 650 }
 .run-row td:last-child { width: 1%; text-align: right }
-.run-remove,.step-remove { min-height: 30px; color: var(--muted); background: transparent }
+.run-remove { min-height: 30px; color: var(--muted); background: transparent }
 @media (hover: hover) {
   :is(.project-row,.folder-row):not(:hover) > .tree-action:not(:focus-visible),
   .run-row:not(:hover) .run-remove:not(:focus-visible) { opacity: 0; pointer-events: none }
 }
-:is(.run-remove,.step-remove):is(:hover,:focus-visible) { color: #9c2031; background: #fff5f5 }
+.run-remove:is(:hover,:focus-visible) { color: #9c2031; background: #fff5f5 }
 #new-project { width: 100%; gap: 7px; min-height: 38px }
 #new-project span { font-size: 18px; line-height: 1 }
 .project-top { margin-bottom: 16px; border-bottom: 1px solid var(--line); padding-bottom: 5px; container-type: inline-size }
@@ -462,12 +461,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); p
   #draft-notice { flex-basis: 100% }
 }
 
-#action-dialog, #locator-dialog, #move-case, #record-before, #code-dialog, #editor, #live-step-dialog {
+#action-dialog, #locator-dialog, #move-case, #record-before, #code-dialog, #editor, #live-step-dialog, #step-dialog {
   box-sizing: border-box; width: min(440px, calc(100% - 24px));
   border: 1px solid var(--line); border-radius: 10px; padding: 18px;
   color: inherit; background: white; box-shadow: 0 16px 48px #0000002b;
 }
-#action-dialog::backdrop, #locator-dialog::backdrop, #move-case::backdrop, #record-before::backdrop, #code-dialog::backdrop, #editor::backdrop, #live-step-dialog::backdrop { background: #18181859 }
+#action-dialog::backdrop, #locator-dialog::backdrop, #move-case::backdrop, #record-before::backdrop, #code-dialog::backdrop, #editor::backdrop, #live-step-dialog::backdrop, #step-dialog::backdrop { background: #18181859 }
 .dialog-actions { justify-content: flex-end; margin-top: 16px }
 #live-step-dialog {
   width: min(720px,calc(100% - 24px)); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden
@@ -543,27 +542,45 @@ body:has(#editor[open]) { overflow: hidden }
 .case-row-actions { flex-wrap: nowrap; gap: 5px }
 .case-row-actions .icon-button { width: 32px; height: 32px }
 .case-row-actions .icon-button svg { width: 18px; height: 18px }
-.step-row { position: relative; border-top: 1px solid var(--line) }
-.step-row details { margin: 0 }
-.step-row details[open] { background: var(--soft); border-radius: var(--radius) }
-.step-row summary { overflow-wrap: anywhere; padding: 8px 38px 8px 34px; min-height: 38px }
-.step-row .grid-fields { padding: 0 8px 6px }
-.step-row label { font-size: 13px }
-.step-fill,.step-fill input,.step-variable { min-width: 0; width: 100% }
-.step-fill:has(> small) { align-self: center }
-.step-variable { text-overflow: ellipsis }
-.step-grip,.step-remove { position: absolute; top: 4px }
-.step-grip { left: 2px; width: 28px }
-.step-remove { right: 4px }
+#step-list th:first-child { width: 66px; padding-left: 35px }
+#step-list th:nth-child(3) { width: 40% }
+#step-list td { vertical-align: middle }
+#step-list td:first-child { padding-inline: 5px }
+#step-list td code { color: var(--ink-secondary) }
+.step-row { position: relative }
+.step-position { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums }
 .step-grip[aria-pressed=true] { background: var(--selected); color: var(--ink) }
-.step-locator { grid-column: 1 / -1; min-width: 0; margin-bottom: 4px }
-.locator-entry { display: flex; flex-wrap: wrap; align-items: end; column-gap: 8px }
-.locator-entry label { flex: 1 1 250px; min-width: 0 }
-.locator-entry .wrap-field { font: 13px/1.5 "Cascadia Mono", Consolas, monospace }
-.locator-info { gap: 4px 10px }
-.locator-info select { font-size: 12px; min-height: 28px; padding: 2px 6px }
+#step-dialog { width: min(680px,calc(100% - 24px)); padding: 0; overflow: hidden; max-height: calc(100dvh - 24px) }
+#step-form { display: flex; flex-direction: column; max-height: calc(100dvh - 26px) }
+#step-fields { overflow: auto; overscroll-behavior: contain; display: grid; grid-template-columns: minmax(0,1fr); gap: 14px; padding: 16px }
+#step-fields label,.field-caption { font-size: 13px; font-weight: 600; margin: 0 }
+#step-fields label { min-width: 0; grid-template-columns: minmax(0,1fr) }
+#step-fields :is(select,textarea,input) { min-width: 0; width: 100%; font-size: 14px; font-weight: 400 }
+#step-fields select { text-overflow: ellipsis }
+.step-intro { display: grid; grid-template-columns: minmax(0,2fr) minmax(0,3fr); align-items: start; gap: 12px }
+.locator-entry,.fill-source { display: flex; gap: 8px; align-items: center; margin-top: 5px }
+#step-fields .locator-entry .wrap-field { flex: 1; font: 13px/1.55 "Cascadia Mono", Consolas, monospace }
+.locator-info { gap: 4px 8px }
+.locator-detected { background: var(--soft); border-radius: 4px; padding: 1px 6px; overflow-wrap: anywhere }
+#step-fields .locator-info select { width: auto; margin-left: auto; font-size: 12px; min-height: 28px; padding-block: 2px }
 .locator-scope { display: block; overflow-wrap: anywhere; margin-top: 3px }
-.step-suggest { margin-bottom: 6px }
+.step-suggest { flex: none; font-size: 13px }
+.fill-source .capture-tools { flex: none; margin: 0; padding: 2px }
+.fill-source .capture-tools button { min-height: 28px; padding-inline: 10px; font-size: 13px; border: 1px solid transparent }
+.fill-source .capture-tools button[aria-pressed=true] { background: white; color: var(--ink); border-color: var(--line); font-weight: 600 }
+.fill-control { flex: 1; min-width: 0 }
+@media (max-width:600px) {
+  #step-list td:first-child { padding: 0 }
+  .step-position { gap: 3px }
+  #step-list .step-title { padding-top: 5px }
+  .step-intro { grid-template-columns: minmax(0,1fr) }
+  .locator-entry,.fill-source { flex-direction: column; align-items: stretch }
+  #step-fields .locator-entry .wrap-field { flex: none }
+  .step-suggest { align-self: flex-end }
+  #step-fields { padding: 12px }
+  .fill-source .capture-tools { width: 100% }
+  .fill-source .capture-tools button { flex: 1 }
+}
 .step-row.dragging { opacity: .5 }
 .step-row[data-drop]::after {
   content: ''; position: absolute; inset-inline: 0; height: 2px; background: var(--accent); pointer-events: none; z-index: 1

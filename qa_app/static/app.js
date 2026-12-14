@@ -173,7 +173,7 @@ function wrappingField(){
 }
 function field(value,onChange,attrs={},control=el('input')){
   const x=control; x.value=value??'';
-  Object.assign(x,attrs); x.addEventListener('input',()=>{onChange(x.value);syncDraftSteps();});
+  Object.assign(x,attrs); x.addEventListener('input',()=>onChange(x.value));
   return x;
 }
 function selectField(values, value, change){
@@ -573,6 +573,9 @@ function conditionSummary(entry){
     }
     group.append(sources);
     root.append(group);
+  }
+  if(!root.querySelector('li')){
+    root.replaceChildren(el('span','Предусловия и постусловия не назначены.','condition-empty'));
   }
 }
 let folderOperation=null;
@@ -1024,9 +1027,7 @@ function addLocatorField(grid,step,i){
   const line=el('div',null,'locator-entry');
   const info=el('div',null,'row locator-info'), hint=el('small',null,'locator-detected');
   hint.id='locator-kind-'+i;hint.setAttribute('aria-live','polite');
-  const mode=selectField({exact:'Совпадает целиком',partial:'Содержит фрагмент'},l.exact===false?'partial':'exact',v=>{
-    l.exact=v==='exact';syncDraftSteps();
-  });
+  const mode=selectField({exact:'Совпадает целиком',partial:'Содержит фрагмент'},l.exact===false?'partial':'exact',v=>l.exact=v==='exact');
   mode.setAttribute('aria-label','Совпадение');
   function describe(){
     mode.hidden=['test_id','css'].includes(l.by)||(l.by==='role'&&!l.name);
@@ -1038,27 +1039,26 @@ function addLocatorField(grid,step,i){
     Object.assign(l,parseLocatorInput(v));
     describe();
   },{required:true,spellcheck:false,placeholder:'#rating, //a[@id="rating"] или text=Рейтинг'},wrappingField());
+  input.id='step-locator-input';
   input.setAttribute('aria-describedby',hint.id);
-  line.append(label('Локатор',input),button('Подобрать локатор',()=>{
+  const caption=el('label','Локатор');caption.htmlFor=input.id;
+  line.append(input,button('Подобрать локатор',()=>{
     if(!input.reportValidity())return;
     openSuggestion({step_index:i,title:step.title,url:stepUrl(steps,i,q('case-url').value.trim()),locator:l});
   },'subtle step-suggest'));
-  info.append(hint,mode);
-  block.append(line,info);
+  info.append(caption,hint,mode);
+  block.append(info,line);
   if(l.within||l.has||l.has_text)block.append(el('small',locatorDetails(l,false).join(' · '),'locator-scope'));
-  grid.append(block);
+  const previous=grid.querySelector('.step-locator');
+  if(previous)previous.replaceWith(block);else grid.append(block);
   describe();
-}
-function expandedStep(){
-  return [...q('step-list').children].findIndex(row=>row.querySelector('details').open);
 }
 function moveStep(from,to){
   if(from===to||to<0||to>=steps.length)return;
-  const opened=steps[expandedStep()];
   const [step]=steps.splice(from,1);
   steps.splice(to,0,step);
-  paintSteps(steps.indexOf(opened));
-  q('step-list').children[to].querySelector('.step-grip').focus();
+  paintSteps();
+  q('step-list').querySelectorAll('.step-grip')[to].focus();
 }
 function stepReordering(root){
   const hint=q('step-move-hint');
@@ -1128,104 +1128,163 @@ function stepReordering(root){
     return grip;
   };
 }
+const stepDialog=q('step-dialog'), stepFields=q('step-fields');
+let stepEdit=null;
 async function refreshStepVariables(){
   await projectVariables.load();
-  for(const picker of q('step-list').querySelectorAll('.step-variable'))picker.refreshOptions();
+  stepFields.querySelector('.step-variable')?.refreshOptions();
 }
+// Retain the local source only for this editing session, never in the stored variable binding.
 const localFills=new WeakMap();
-function fillFields(grid,step){
-  const value=el('div',null,'step-fill');
+function fillFields(grid,step,original){
+  const block=el('div',null,'step-fill'), line=el('div',null,'fill-source');
+  const toolbar=el('div',null,'capture-tools'), output=el('div',null,'fill-control');
+  toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label','Источник значения');
+  const literal=button('Значение',()=>choose(false),'');
+  const variable=button('Переменная',()=>choose(true),'');
+  toolbar.append(literal,variable);
+  const fallback=step.variable_id?localFills.get(original):step;
+  const local={value:fallback?.value??'',secret:fallback?.secret,password_token:fallback?.password_token,
+    input_origin:fallback?.input_origin??step.input_origin};
+  let manual;
+  if(local.password_token){
+    local.value=null;
+    manual=el('small','Пароль сохранён локально и подставится при запуске.');
+  }else if(local.secret){
+    local.value=null;
+    manual=field(local.secret,v=>local.secret=v,{required:true,placeholder:'Имя переменной окружения'});
+    manual.setAttribute('aria-label','Переменная окружения');
+  }else{
+    manual=field(local.value,v=>local.value=v,{maxLength:2048,placeholder:'Введи значение'});
+    manual.setAttribute('aria-label','Значение');
+  }
   const picker=el('select',null,'step-variable');
-  const source=label('Переменная проекта',picker);
+  picker.required=true;
+  picker.setAttribute('aria-label','Переменная проекта');
+  let selected=step.variable_id||'', bound=Boolean(selected);
   picker.refreshOptions=()=>{
     const items=projectVariables.items();
-    picker.replaceChildren(option('',step.variable_id?'Без переменной':items.length?'Выбрать переменную':'Нет переменных'));
+    picker.replaceChildren(option('',items.length?'Выбери переменную':'Нет переменных в проекте'));
     for(const item of items)picker.append(option(item.id,item.name));
-    if(step.variable_id&&!items.some(item=>item.id===step.variable_id)){
-      picker.append(option(step.variable_id,'Переменная недоступна'));
-    }
-    picker.value=step.variable_id||'';
-    picker.disabled=!items.length&&!step.variable_id;
-    picker.title=picker.disabled?'Создай переменную в настройках проекта.':'';
+    if(selected&&!items.some(item=>item.id===selected))picker.append(option(selected,'Переменная недоступна'));
+    picker.value=selected;
+    picker.title=items.length?'':'Создай переменную в настройках проекта.';
   };
-  function render(){
-    value.replaceChildren();
-    if(step.variable_id){
-      value.append(el('small','Значение подставится из настроек при запуске.'));
-    }else if(step.password_token){
-      value.append(el('small','Пароль сохранён локально и подставится при запуске.'));
-    }else if(step.secret){
-      value.append(label('Переменная окружения',field(step.secret,v=>step.secret=v,{required:true})));
-    }else{
-      value.append(label('Значение',field(step.value,v=>step.value=v,{maxLength:2048})));
-    }
-    picker.refreshOptions();
+  picker.onchange=()=>{selected=picker.value;};
+  const heading=el('div','Данные для ввода','field-caption');
+  function choose(useVariable){
+    bound=useVariable;
+    literal.setAttribute('aria-pressed',String(!bound));
+    variable.setAttribute('aria-pressed',String(bound));
+    heading.textContent=bound?'Переменная проекта':local.secret?'Переменная окружения':'Данные для ввода';
+    if(bound)picker.refreshOptions();
+    output.replaceChildren(bound?picker:manual);
   }
-  picker.addEventListener('change',()=>{
-    if(picker.value){
-      if(!step.variable_id){
-        const {value,secret,password_token,input_origin}=step;
-        localFills.set(step,{value,secret,password_token,input_origin});
-        if(!input_origin){
-          try{step.input_origin=new URL(q('case-url').value).origin;}catch{/* Проверит форма сохранения. */}
-        }
-      }
-      Object.assign(step,{variable_id:picker.value,value:null,secret:null,password_token:null});
-    }else{
+  choose(bound);
+  line.append(toolbar,output);block.append(heading,line);grid.append(block);
+  return ()=>{
+    if(!bound){
       delete step.variable_id;
-      Object.assign(step,localFills.get(step)||{value:''});
+      Object.assign(step,local);
+      return;
     }
-    render();syncDraftSteps();
-  });
-  render();
-  grid.append(value,source);
+    localFills.set(step,local);
+    if(!step.input_origin){
+      try{step.input_origin=new URL(q('case-url').value).origin;}catch{/* The test form validates the URL. */}
+    }
+    Object.assign(step,{variable_id:picker.value,value:null,secret:null,password_token:null});
+  };
 }
-function paintSteps(expand=null){
-  const root=q('step-list');
-  const opened=expand??expandedStep();
-  const createGrip=stepReordering(root);
-  root.replaceChildren();
-  steps.forEach((s,i)=>{
-    const row=el('div',null,'step-row'), details=el('details');
-    details.name='editor-step';details.open=i===opened;
-    const grip=createGrip(row,i);
-    const remove=iconButton('Удалить шаг '+(i+1),binPath,()=>{
-      const current=steps[expandedStep()];
-      steps.splice(i,1);
-      paintSteps(steps.indexOf(current));
-      const next=root.children[Math.min(i,steps.length-1)];
-      (next?.querySelector('summary')??q('add-step')).focus();
-    },'step-remove');
-    const grid=el('div',null,'grid-fields');
-    grid.append(label('Действие',selectField(actions,s.action,(v)=>{
-      steps[i]=newStep(v);
-      if(v==='link_destination'&&steps[i-1]?.action==='click')steps[i].locator=structuredClone(steps[i-1].locator);
-      paintSteps();
-    })),
-      label('Описание в отчёте',field(s.title,v=>s.title=v,{required:true,maxLength:180},wrappingField())));
-    const clicked=steps[i-1];
-    if(s.action==='link_destination'&&clicked?.action==='click'&&sameLocator(clicked.locator,s.locator)){
-      s.locator=clicked.locator;
-      grid.append(el('small','Локатор задаётся в предыдущем шаге «'+clicked.title+'».'));
-    }else if(s.locator)addLocatorField(grid,s,i);
-    if(s.action==='fill')fillFields(grid,s);
-    else if(needsValue.has(s.action)){
-      const caption={goto:'Адрес страницы',link_destination:'Ожидаемый адрес перехода',has_url:'Ожидаемый адрес страницы'}[s.action]||'Значение';
-      grid.append(label(caption,field(s.value,v=>s.value=v,{required:!['fill','has_value','select_option'].includes(s.action),maxLength:2048})));
-    }
-    const summary=el('summary');
-    function updateSummary(){
-      summary.textContent=(i+1)+'. '+s.title;
-      if(editor.dataset.mode==='draft'&&(s.locator||s.action==='goto')){
-        summary.append(el('code',s.locator?locatorText(s.locator):s.value,'step-target'));
-      }
-    }
-    updateSummary();
-    row.addEventListener('input',updateSummary);
-    row.addEventListener('change',updateSummary);
-    details.append(summary,grid);
-    row.append(grip,details,remove);root.append(row);
+function stepFieldsForEdit(){
+  const {step,index,original}=stepEdit;
+  const grid=stepFields;
+  grid.replaceChildren();
+  stepEdit.applyValue=null;
+  const kind=selectField(actions,step.action,action=>{
+    const next=action===original?.action?structuredClone(original):newStep(action);
+    if(step.title!==actions[step.action])next.title=step.title;
+    if(next.locator&&step.locator)next.locator=step.locator;
+    if(action==='link_destination'&&steps[index-1]?.action==='click')next.locator=structuredClone(steps[index-1].locator);
+    stepEdit.step=next;
+    stepFieldsForEdit();
+    grid.querySelector('select').focus();
   });
+  const description=field(step.title,v=>step.title=v,{required:true,maxLength:180},wrappingField());
+  const intro=el('div',null,'step-intro');
+  intro.append(label('Действие',kind),label('Описание в отчёте',description));
+  grid.append(intro);
+  const clicked=steps[index-1];
+  if(step.action==='link_destination'&&clicked?.action==='click'&&sameLocator(clicked.locator,step.locator)){
+    grid.append(el('small','Локатор задаётся в предыдущем шаге «'+clicked.title+'».'));
+  }else if(step.locator)addLocatorField(grid,step,index);
+  if(step.action==='fill')stepEdit.applyValue=fillFields(grid,step,original);
+  else if(needsValue.has(step.action)){
+    const caption={goto:'Адрес страницы',has_url:'Ожидаемый адрес страницы',has_text:'Ожидаемый текст',has_value:'Ожидаемое значение',
+      link_destination:'Ожидаемый адрес перехода',press:'Клавиша',select_option:'Значение варианта'}[step.action]||'Значение';
+    grid.append(label(caption,field(step.value,v=>step.value=v,{required:!['has_value','select_option'].includes(step.action),maxLength:2048})));
+  }
+}
+function openStep(index){
+  const original=steps[index];
+  stepEdit={index,original,source:steps,step:original?structuredClone(original):newStep('visible')};
+  q('step-heading').textContent=original?'Шаг '+(index+1):'Новый шаг';
+  stepFieldsForEdit();
+  stepDialog.showModal();
+  stepFields.scrollTop=0;
+}
+q('cancel-step').onclick=()=>stepDialog.close();
+stepDialog.addEventListener('close',()=>{
+  if(stepDialog.open)return;
+  stepEdit=null;
+  stepFields.replaceChildren();
+});
+editor.addEventListener('close',()=>{
+  if(editor.open)return;
+  locatorDialog.close();
+  stepDialog.close();
+});
+q('step-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  const {step,original,index,source,applyValue}=stepEdit;
+  if(source!==steps||steps[index]!==original){
+    stepDialog.close();notice('Шаг изменился. Открой его заново.',true);return;
+  }
+  applyValue?.();
+  const check=steps[index+1];
+  if(step.action==='click'&&original?.action==='click'&&check?.action==='link_destination'&&sameLocator(check.locator,original.locator)){
+    check.locator=structuredClone(step.locator);
+  }
+  steps[index]=step;
+  stepDialog.close();
+  paintSteps();
+  q('step-list').querySelectorAll('.step-edit')[index].focus();
+});
+function stepActions(edit,remove){
+  const buttons=el('div',null,'live-row-actions');
+  buttons.append(edit,remove);
+  return buttons;
+}
+function paintSteps(){
+  const root=q('step-list');
+  const {wrap,body}=table(['№','Шаг','Локатор','Действия'],'Шаги и локаторы');
+  const createGrip=stepReordering(body);
+  steps.forEach((step,i)=>{
+    const row=body.insertRow();row.className='step-row';
+    const position=el('div',null,'step-position');
+    position.append(createGrip(row,i),String(i+1));
+    row.insertCell().append(position);
+    row.insertCell().append(el('span',step.title||actions[step.action],'step-title'));
+    const target=step.action==='goto'?step.value:locatorText(step.locator);
+    row.insertCell().append(el('code',target));
+    const edit=iconButton('Править шаг '+(i+1),pencilPath,()=>openStep(i),'subtle step-edit');
+    const remove=iconButton('Удалить шаг '+(i+1),binPath,()=>{
+      steps.splice(i,1);paintSteps();
+      const next=root.querySelectorAll('.step-edit')[Math.min(i,steps.length-1)];
+      (next||q('add-step')).focus();
+    },'subtle live-remove');
+    row.insertCell().append(stepActions(edit,remove));
+  });
+  root.replaceChildren(steps.length?wrap:el('p','Добавь первый шаг теста.','case-section-note'));
   syncDraftSteps();
 }
 function edit(current, {draft=false}={}){
@@ -1235,13 +1294,13 @@ function edit(current, {draft=false}={}){
   setEditorMode(draft?'draft':'case',current);
   conditionSummary(current);
   q('editor-notice').hidden=true;
-  paintSteps(-1);
+  paintSteps();
   if(!editor.open)editor.showModal();
   if(draft&&draftWarning)notice(draftWarning,true);
   q('edit-case').querySelector('.editor-body').scrollTop=0;
   q('case-name').focus({preventScroll:true});
 }
-q('add-step').addEventListener('click',()=>{steps.push(newStep('visible'));paintSteps(steps.length-1);});
+q('add-step').addEventListener('click',()=>openStep(steps.length));
 q('close-edit').addEventListener('click',()=>editor.close());
 editor.addEventListener('cancel',e=>{if(q('close-edit').disabled)e.preventDefault();});
 q('case-name').addEventListener('input',()=>{
@@ -1777,7 +1836,7 @@ function paintLive(captured,force=false){
     edit.dataset.liveEdit=String(i);
     const remove=iconButton('Удалить шаг '+index,binPath,()=>deleteLiveStep(i,index),'subtle live-remove');
     remove.dataset.liveDelete=String(i);
-    const buttons=el('div',null,'live-row-actions');buttons.append(edit,remove);row.insertCell().append(buttons);
+    row.insertCell().append(stepActions(edit,remove));
   }
   const focused=document.activeElement?.dataset;
   const focusSelector=focused?.liveEdit!==undefined?'[data-live-edit="'+focused.liveEdit+'"]':focused?.liveDelete!==undefined?'[data-live-delete="'+focused.liveDelete+'"]':null;
@@ -2213,19 +2272,15 @@ function showLocatorError(error){
 q('review-suggestion').addEventListener('click',()=>{
   if(!candidate||!repairTarget)return;
   const {step_index:index,locator}=repairTarget;
-  const step=steps[index];
-  if(!step||!sameLocator(step.locator,locator)){
+  const step=stepEdit?.step;
+  if(!stepDialog.open||!step||stepEdit.index!==index||!sameLocator(step.locator,locator)){
     showLocatorError(Error('Шаг изменился. Подбери локатор ещё раз.'));
     return;
   }
-  const check=steps[index+1];
-  if(step.action==='click'&&check?.action==='link_destination'&&sameLocator(check.locator,step.locator)){
-    check.locator=structuredClone(candidate);
-  }
   step.locator=structuredClone(candidate);
-  locatorDialog.close();paintSteps(index);
-  q('step-list').children[index]?.querySelector('.step-suggest')?.focus({preventScroll:true});
-  notice('Локатор подставлен в редактор. Чтобы применить его, сохрани тест.');
+  locatorDialog.close();
+  addLocatorField(q('step-fields'),step,index);
+  q('step-fields').querySelector('.step-suggest').focus({preventScroll:true});
 });
 function promptEditor(item){
   const form=el('form',null,'prompt-editor settings-section');
@@ -2734,7 +2789,7 @@ q('apply-code').addEventListener('click',async()=>{
       showCode(saved);
       q('code-hint').textContent='Изменения сохранены. Шаги теста обновлены.';
     }else{
-      if(mode==='draft'){steps=result.steps;paintSteps(-1);}
+      if(mode==='draft'){steps=result.steps;paintSteps();}
       else{liveEdits.clear();liveDeleted.clear();liveSignature='';}
       notice('Шаги обновлены. Для сохранения нажми «Сохранить тест».');
       await exitCode(result);

@@ -22,6 +22,52 @@ def editor_page():
         assert not errors
 
 
+def test_step_dialog_commits_only_applied_steps_in_draft(server, editor_page):
+    base, _ = server
+    page = editor_page
+    page.set_viewport_size({"width":320,"height":640})
+    case = {"name":"Черновик", "url":base+"/demo", "steps":[
+        {"action":"goto", "title":"Начало", "value":base+"/demo"}
+    ]}
+    page.route("**/api/recording", lambda r: r.fulfill(json={"status":"finished", "workflow":"draft"}))
+    page.route("**/api/recording/draft", lambda r: r.fulfill(json={"case":case,"skipped":0}))
+    page.goto(base)
+    page.locator("#open-recorder").click()
+    rows, code = page.locator("#step-list .step-row"), page.locator("#live-code-output")
+    step = page.locator("#step-dialog")
+    expect(rows).to_have_count(1)
+    expect(code).to_contain_text("Начало")
+    page.locator("#add-step").click()
+    step.get_by_label("Описание в отчёте").fill("Отменённый шаг")
+    page.keyboard.press("Escape")
+    expect(page.locator("#add-step")).to_be_focused()
+    expect(rows).to_have_count(1)
+    expect(code).not_to_contain_text("Отменённый шаг")
+    page.locator("#add-step").click()
+    step.get_by_role("combobox", name="Действие", exact=True).select_option("fill")
+    step.get_by_label("Описание в отчёте").fill("Заполнить поле")
+    locator = step.get_by_role("textbox", name="Локатор", exact=True)
+    locator.fill("")
+    step.locator("#apply-step").click()
+    expect(step).to_be_visible()
+    locator.fill("#login")
+    step.get_by_role("textbox",name="Значение",exact=True).fill("example")
+    assert page.locator("#step-fields").evaluate("el=>el.scrollWidth<=el.clientWidth")
+    expect(rows).to_have_count(1)
+    expect(code).not_to_contain_text("Заполнить поле")
+    step.locator("#apply-step").click()
+    expect(rows).to_have_count(2)
+    expect(rows.last).to_contain_text("#login")
+    expect(code).to_contain_text("Заполнить поле")
+    edit = rows.last.get_by_role("button", name="Править шаг 2")
+    expect(edit).to_be_focused()
+    edit.click()
+    locator.fill("#other")
+    step.locator("#cancel-step").click()
+    expect(rows.last).to_contain_text("#login")
+    expect(code).not_to_contain_text("#other")
+
+
 def test_suggestion_uses_the_last_known_address_in_the_step_tab(server, editor_page):
     base, _ = server
     page = editor_page
@@ -41,10 +87,11 @@ def test_suggestion_uses_the_last_known_address_in_the_step_tab(server, editor_p
     page.goto(base+"/#tests")
     page.get_by_role("button", name=case["name"], exact=True).click()
     dialog = page.locator("#locator-dialog")
+    step = page.locator("#step-dialog")
     for index, path in [(7, "/product"), (9, "/catalog"), (5, None), (11, None)]:
         row = page.locator("#step-list .step-row").nth(index)
-        row.locator("summary").click()
-        row.get_by_role("button", name="Подобрать локатор").click()
+        row.get_by_role("button", name=f"Править шаг {index + 1}", exact=True).click()
+        step.get_by_role("button", name="Подобрать локатор").click()
         submit = dialog.get_by_role("button", name="Предложить локатор")
         if path:
             with page.expect_request(base+"/api/ollama/suggest") as request:
@@ -54,6 +101,7 @@ def test_suggestion_uses_the_last_known_address_in_the_step_tab(server, editor_p
             expect(submit).to_be_disabled()
             expect(dialog.locator("#locator-error")).to_be_visible()
         dialog.get_by_role("button", name="Закрыть").click()
+        step.locator("#cancel-step").click()
 
 
 def test_accepted_start_recovers_after_first_status_request_fails(server, editor_page):
