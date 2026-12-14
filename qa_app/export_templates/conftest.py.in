@@ -1,0 +1,83 @@
+"""Каждый тест получает отдельный контекст браузера и свою активную вкладку."""
+from functools import partial
+import json
+import os
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import sync_playwright
+
+
+SETTINGS = json.loads(Path(__file__).with_name("settings.json").read_text(encoding="utf-8"))
+
+
+class Run:
+    action_ms = SETTINGS["action_timeout_s"] * 1000
+    navigation_ms = SETTINGS["navigation_timeout_s"] * 1000
+    assertion_ms = SETTINGS["assertion_timeout_s"] * 1000
+    precondition_ms = SETTINGS["precondition_timeout_s"] * 1000
+
+    def __init__(self, request, page):
+        self.request = request
+        self.pages = set()
+        self.activate(page)
+
+    def activate(self, page):
+        self.page = page
+        self.pages.add(page)
+
+    def after(self, *conditions):
+        # pytest выполняет финализаторы в обратном порядке даже при ошибках.
+        for condition in reversed(conditions):
+            self.request.addfinalizer(partial(condition, self))
+
+
+def launch(pw, browser, headless, window):
+    options = {"headless": headless, "timeout": SETTINGS["launch_timeout_s"] * 1000}
+    if browser == "firefox":
+        args = ["-width", str(window["width"]), "-height", str(window["height"])] if window else []
+        return pw.firefox.launch(args=args, **options)
+    if browser not in ("chromium", "chrome", "msedge"):
+        raise ValueError("QA_BROWSER должен быть chromium, chrome, msedge, firefox или recorded.")
+    args = [f"--window-size={window['width']},{window['height']}"] if window else []
+    return pw.chromium.launch(channel=None if browser == "chromium" else browser, args=args, **options)
+
+
+def restore_window(page, window):
+    # При эмуляции области просмотра Chromium может изменить размер внешнего окна.
+    session = page.context.new_cdp_session(page)
+    try:
+        target = session.send("Browser.getWindowForTarget")
+        bounds = target["bounds"]
+        width, height = page.evaluate("() => [outerWidth, outerHeight]")
+        if bounds["windowState"] == "normal" and (width, height) != (window["width"], window["height"]):
+            session.send("Browser.setWindowBounds", {
+                "windowId": target["windowId"],
+                "bounds": {"width": max(1, bounds["width"] + window["width"] - width),
+                           "height": max(1, bounds["height"] + window["height"] - height)},
+            })
+    finally:
+        session.detach()
+
+
+@pytest.fixture
+def run(request):
+    display = SETTINGS["recording_display"].get(request.function.__name__, {})
+    browser = os.environ.get("QA_BROWSER", "chromium")
+    if browser == "recorded":
+        browser = display.get("browser", SETTINGS["browser"])
+    headless = display.get("headless", SETTINGS["headless"])
+    if "QA_HEADLESS" in os.environ:
+        if os.environ["QA_HEADLESS"] not in ("0", "1"):
+            raise ValueError("Для QA_HEADLESS укажите 1 или 0.")
+        headless = os.environ["QA_HEADLESS"] == "1"
+    window = display.get("window")
+    geometry = {key: display[key] for key in ("viewport", "screen", "device_scale_factor") if key in display}
+    with sync_playwright() as pw, launch(pw, browser, headless, window) as instance:
+        with instance.new_context(accept_downloads=False, service_workers="block", **geometry) as context:
+            context.set_default_timeout(Run.action_ms)
+            context.set_default_navigation_timeout(Run.navigation_ms)
+            page = context.new_page()
+            if window and browser != "firefox":
+                restore_window(page, window)
+            yield Run(request, page)

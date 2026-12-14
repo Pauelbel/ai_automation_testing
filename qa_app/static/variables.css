@@ -1,0 +1,25 @@
+#variables { container-type: inline-size }
+#variables p:empty { display: none }
+#variable-form h3, #variable-list strong { overflow-wrap: anywhere }
+.variable-fields {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) auto;
+  align-items: end; gap: var(--control-gap); margin-top: 12px;
+}
+.variable-fields label { margin: 0; min-width: 0 }
+.variable-fields input { min-width: 0; width: 100%; font-weight: 400 }
+#variable-usage { font-size: 13px; margin: 8px 0 0 }
+#variable-list { margin: 6px 0 0; padding: 0; list-style: none }
+#variable-list li {
+  display: grid; grid-template-columns: minmax(0,1fr) auto;
+  align-items: center; gap: 8px; padding-block: 10px;
+}
+#variable-list li + li { border-top: 1px solid var(--line) }
+#variable-list small { display: block; font-size: 13px }
+#variable-list button { font-size: 13px }
+@container (max-width: 600px) {
+  .variable-fields { grid-template-columns: minmax(0,1fr) }
+}
+@container (max-width: 420px) {
+  #variable-list li { grid-template-columns: minmax(0,1fr) }
+  #variables button { min-height: 38px }
+}

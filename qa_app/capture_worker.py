@@ -456,6 +456,11 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                 if not before or before.role != "precondition":
                     setup_failure = "Предусловие недоступно в проекте."
                     break
+                try:
+                    before = store.resolve_variables(before)
+                except (ValueError, PasswordError) as exc:
+                    setup_failure = f"Предусловие «{before.name}». {exc}"
+                    break
                 rows = []
                 failed = sequence(page, before, rows, initialize=index == 0,
                                   waits=prefs, precondition=True,

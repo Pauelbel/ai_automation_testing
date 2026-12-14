@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from .schema import BrowserSettings, Scenario
 from .manual import revision, snapshot_hash
+from .passwords import seal, seal_variable, unseal_variable
 
 
 # Expressions shared by the indexes and queries, including rows saved before
@@ -53,6 +54,8 @@ class Store:
                 CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, content TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS groups (id TEXT PRIMARY KEY, name TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS variables (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, folded_name TEXT NOT NULL UNIQUE, token TEXT NOT NULL);
             """)
             db.execute("BEGIN IMMEDIATE")
             if "parent_id" not in {row[1] for row in db.execute("PRAGMA table_info(groups)")}:
@@ -102,6 +105,49 @@ class Store:
         with self.connect() as db:
             return [{"id": key, **json.loads(body)}
                     for key, body in db.execute(f"SELECT id,content FROM {table} ORDER BY rowid DESC")]
+
+    @staticmethod
+    def _variable_usage(db):
+        return dict(db.execute("""
+            SELECT step.value->>'$.variable_id' AS variable_id, count(DISTINCT cases.id)
+            FROM cases, json_each(cases.content, '$.steps') AS step
+            WHERE variable_id IS NOT NULL GROUP BY variable_id
+        """))
+
+    def variables(self):
+        with self.connect() as db:
+            db.execute("BEGIN")
+            rows = db.execute("SELECT id,name FROM variables ORDER BY rowid").fetchall()
+            usage = self._variable_usage(db) if rows else {}
+            return [{"id": key, "name": name, "usage_count": usage.get(key, 0)} for key, name in rows]
+
+    def save_variable(self, name, value, key=None):
+        create = key is None
+        if create:
+            key = uuid4().hex
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            token = seal_variable(value, self.path.parent, key) if value is not None else None
+            # SQLite NOCASE does not fold Cyrillic letters.
+            try:
+                if create:
+                    db.execute("INSERT INTO variables (id,name,folded_name,token) VALUES (?,?,?,?)",
+                               (key, name, name.casefold(), token))
+                elif not db.execute("UPDATE variables SET name=?,folded_name=?,token=coalesce(?,token) WHERE id=?",
+                                    (name, name.casefold(), token, key)).rowcount:
+                    raise KeyError(key)
+            except sqlite3.IntegrityError:
+                raise ValueError("Переменная с таким именем уже есть в проекте.") from None
+            usage = 0 if create else self._variable_usage(db).get(key, 0)
+            return {"id": key, "name": name, "usage_count": usage}
+
+    def delete_variable(self, key):
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if key in self._variable_usage(db):
+                raise ValueError("Сначала отвяжите переменную от всех сценариев.")
+            if not db.execute("DELETE FROM variables WHERE id=?", (key,)).rowcount:
+                raise KeyError(key)
 
     def groups(self):
         with self.connect() as db:
@@ -188,6 +234,11 @@ class Store:
             return [dict(Scenario.model_validate_json(raw).model_dump(), id=key) for key, raw in db.execute(
                 f"SELECT id,content FROM cases WHERE {CASE_ROLE} IN ('precondition','postcondition') ORDER BY rowid")]
 
+    def export_cases(self):
+        with self.connect() as db:
+            return {key: Scenario.model_validate_json(raw) for key, raw in db.execute(
+                "SELECT id,content FROM cases ORDER BY rowid")}
+
     def move_tests(self, tests, folder):
         keys = list(dict.fromkeys(tests))
         with self.connect() as db:
@@ -243,11 +294,45 @@ class Store:
         ids = catalog.resolve("precondition", assigned)
         return ids, catalog.cases[ids[0]]["url"] if ids else None
 
+    @staticmethod
+    def _variable_tokens(db, case):
+        keys = {step.variable_id for step in case.steps if step.variable_id}
+        if not keys:
+            return {}
+        tokens = dict(db.execute("SELECT id,token FROM variables WHERE id IN (SELECT value FROM json_each(?))",
+                                 (json.dumps(list(keys)),)))
+        if len(tokens) != len(keys):
+            raise ValueError("Переменная не найдена в этом проекте.")
+        return tokens
+
+    def _resolve_variables(self, db, case):
+        tokens = self._variable_tokens(db, case)
+        if not tokens:
+            return case
+        steps = []
+        for step in case.steps:
+            if step.variable_id:
+                value = unseal_variable(tokens[step.variable_id], self.path.parent, step.variable_id)
+                password = seal(value, self.path.parent, case.url, step.input_origin or case.url)
+                step = step.model_copy(update={"variable_id": None, "password_token": password})
+            steps.append(step)
+        return case.model_copy(update={"steps": steps})
+
+    def resolve_variables(self, case: Scenario) -> Scenario:
+        with self.connect() as db:
+            return self._resolve_variables(db, case)
+
     def run_selection(self, request):
         with self.connect() as db:
             db.execute("BEGIN")
             catalog = ProjectConditions(db)
-            conditions = {key: Scenario.model_validate(raw) for key, raw in catalog.cases.items()}
+            conditions = {}
+
+            def condition(key):
+                if key not in conditions:
+                    conditions[key] = self._resolve_variables(db, Scenario.model_validate(catalog.cases[key]))
+                return conditions[key]
+
             selection = []
             if "folder" in request.model_fields_set:
                 self._require_folder(db, request.folder)
@@ -263,15 +348,16 @@ class Store:
                 case = Scenario.model_validate_json(raw)
                 if case.role != "test":
                     raise ValueError("Выберите тесты, а не условия.")
-                before = [conditions[k] for k in catalog.resolve("precondition", case.preconditions)]
-                after = [conditions[k] for k in catalog.resolve("postcondition", case.postconditions)]
-                selection.append((key, case, before, after))
+                before = [condition(k) for k in catalog.resolve("precondition", case.preconditions)]
+                after = [condition(k) for k in catalog.resolve("postcondition", case.postconditions)]
+                selection.append((key, self._resolve_variables(db, case), before, after))
             if not selection:
                 raise ValueError("В этой папке нет тестов для запуска.")
         return selection
 
     def _validate_case_links(self, db, case, key=None):
         self._require_folder(db, case.group)
+        self._variable_tokens(db, case)
         for role in ("precondition", "postcondition"):
             for dependency in getattr(case, role + "s"):
                 row = db.execute("SELECT json_extract(content,'$.role') FROM cases WHERE id=?", (dependency,)).fetchone()
@@ -379,10 +465,9 @@ class Store:
                     raise KeyError(key)
                 if old[0] != case.source_id:
                     raise ValueError("Связь с автотестом изменилась. Открой ручной тест заново.")
-            if case.source_id:
-                parts = self._manual_source(db, case.source_id)
-                if (not key or old[1] != case.revision) and revision(parts) != case.revision:
-                    raise ValueError("Автотест изменился. Обнови черновик.")
+            parts = self._manual_source(db, case.source_id)
+            if (not key or old[1] != case.revision) and revision(parts) != case.revision:
+                raise ValueError("Автотест изменился. Обнови черновик.")
             if key:
                 db.execute("UPDATE manual_cases SET content=?,revision=? WHERE id=?", (body, case.revision, key))
             else:
@@ -390,7 +475,7 @@ class Store:
                 try:
                     db.execute("INSERT INTO manual_cases VALUES (?,?,?,?)", (key,case.source_id,case.revision,body))
                 except sqlite3.IntegrityError:
-                    raise ValueError("У этого автотеста уже есть ручной тест. Открой его в разделе «Ручные тесты».") from None
+                    raise ValueError("У этого автотеста уже есть ручной тест-кейс. Нажми «Ручной тест-кейс» в редакторе автотеста.") from None
         return key
 
     def delete_manual(self, key):

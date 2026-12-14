@@ -38,8 +38,8 @@ class ManualCase(Strict):
     before: Text
     after: Text
     steps: list[ManualStep] = Field(min_length=1, max_length=150)
-    source_id: Key | None
-    revision: str | None = Field(pattern=r"^[a-f0-9]{64}$")
+    source_id: Key
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def snapshot_hash(parts):
@@ -80,7 +80,7 @@ def describe(scenario, inputs):
         locator = step.get("locator") or {}
         caption = locator.get("name") if locator.get("by")=="role" else (
             locator.get("value") if locator.get("by") in {"label","placeholder","title","alt"} else None)
-        if step.get("secret") or step.get("password_token"):
+        if step.get("secret") or step.get("password_token") or step.get("variable_id"):
             item["title"] = "Заполнить пароль" if step.get("password_token") else "Защищённое поле"
         elif caption:
             item["caption"] = clean(caption, inputs)

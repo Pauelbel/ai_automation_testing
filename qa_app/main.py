@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from playwright.sync_api import Error as BrowserError
 from pydantic import ValidationError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -23,11 +23,13 @@ from .guided import parse_guided_case
 from .recording import parse_recording
 from .schema import CodeEdit, ConditionAssignment, RecordedStepEdit, ScenarioFields
 from .schema import FolderCreate, FolderMove, FolderPlacement
+from .schema import VariableCreate, VariableEdit
 from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models, probe_model
 from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, LocatorLookup, ProjectConfig, PromptEdit, WaitSettings
 from .browsers import BROWSERS, inventory
 from .compact_report import render_compact_report
+from .test_export import build_test_archive
 from .execution import case_browser, execute, now as now_ms, render_report, verify_locator, write_case_result
 from .workspace import DEFAULT_PROJECT, Workspace
 from .schema import BrowserSettings, Key, Locator, LocatorBatch, LocatorChoice, ModelSettings, NamedItem, RecorderTool, RecordingRequest, RecordingSave, RunRequest, Scenario, Suggestion, origin
@@ -130,6 +132,39 @@ def create_app(data_dir=None, channel=None):
             run_lock.release()
         return {"deleted": True}
 
+    @app.get("/api/variables")
+    def variables(store=Depends(get_store)):
+        return store.variables()
+
+    def write_variable(store, payload, key=None):
+        value = payload.value.get_secret_value() if payload.value is not None else None
+        try:
+            return store.save_variable(payload.name, value, key)
+        except KeyError:
+            raise HTTPException(404, "Переменная не найдена.") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        except PasswordError as exc:
+            raise HTTPException(503, str(exc)) from None
+
+    @app.post("/api/variables", status_code=201)
+    def create_variable(payload: VariableCreate, store=Depends(get_store)):
+        return write_variable(store, payload)
+
+    @app.put("/api/variables/{key}")
+    def edit_variable(key: Key, payload: VariableEdit, store=Depends(get_store)):
+        return write_variable(store, payload, key)
+
+    @app.delete("/api/variables/{key}")
+    def delete_variable(key: Key, store=Depends(get_store)):
+        try:
+            store.delete_variable(key)
+        except KeyError:
+            raise HTTPException(404, "Переменная не найдена.") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"deleted": True}
+
     @app.get("/api/folders")
     @app.get("/api/groups")
     def groups(store=Depends(get_store)):
@@ -201,6 +236,21 @@ def create_app(data_dir=None, channel=None):
     @app.get("/api/cases")
     def list_cases(store=Depends(get_store)):
         return store.all("cases")
+
+    @app.get("/api/export/tests.zip", response_class=Response)
+    def export_tests(store=Depends(get_store)):
+        try:
+            cases = store.export_cases()
+            names = {item["id"]: item["name"] for item in store.variables()}
+            archive = build_test_archive(cases, store.browser_settings(channel), names)
+        except ValidationError:
+            raise HTTPException(422, "Проверьте сохранённые сценарии и настройки браузера.") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return Response(archive, media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="playwright-tests.zip"',
+            "Cache-Control": "no-store",
+        })
 
     @app.get("/api/case-page")
     def case_page(folder: str = Query(default="unfiled", pattern=r"^(unfiled|all|[a-f0-9]{32})$"),
@@ -472,6 +522,8 @@ def create_app(data_dir=None, channel=None):
         try:
             try:
                 selection = store.run_selection(payload)
+            except PasswordError as exc:
+                raise HTTPException(503, str(exc)) from None
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
             if payload.tests and sum(len(s.steps) for _, case, before, after in selection for s in (case, *before, *after)) > 160:

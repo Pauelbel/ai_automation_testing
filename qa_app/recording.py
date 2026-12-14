@@ -215,7 +215,7 @@ def parse_recording(source, url, name, *, project_dir=None, originals=None):
                 if n and not isinstance(value, str):
                     raise ValueError("Значение должно быть строкой.")
                 if action=="fill" and originals and any(
-                    s.locator==locator and (s.secret or s.password_token or s.input_origin) for s in originals
+                    s.locator==locator and (s.secret or s.password_token or s.input_origin or s.variable_id) for s in originals
                 ):
                     raise ValueError("Для данных входа оставьте stored_value с номером исходного шага.")
             token = None

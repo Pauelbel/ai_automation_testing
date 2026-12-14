@@ -1,0 +1,43 @@
+# UI-тесты на pytest и Playwright
+
+Распакуйте архив и откройте эту папку в терминале. Нужны Python 3.11+ и доступ к стенду.
+Проверьте адреса и действия в `test_project.py` до запуска. Тесты могут менять данные.
+Обычные тестовые данные и локаторы включены в код.
+
+{{credentials}}
+
+## Windows · PowerShell
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m playwright install chromium
+{{powershell}}.\.venv\Scripts\python.exe -m pytest -v
+```
+
+## Linux и macOS · Bash
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m playwright install chromium
+{{bash}}python -m pytest -v
+```
+
+Если в Linux не хватает системных библиотек, выполните `python -m playwright install --with-deps chromium`.
+
+## Повторный запуск
+
+В активном окружении выполните `python -m pytest` или `python -m pytest test_project.py::test_001`.
+В PowerShell можно использовать `.\.venv\Scripts\python.exe` вместо `python`.
+Функции `before_…` выполняют подготовку. `run.after(...)` заранее регистрирует постусловия
+для выполнения даже в случае сбоя.
+
+По умолчанию используется Chromium. Переменная `QA_BROWSER` принимает `recorded` для исходного
+браузера записи или проекта, `chromium`, `firefox`, `chrome` либо `msedge`.
+Установите Firefox через `python -m playwright install firefox`. Для Chrome и Edge нужны локальные установки.
+Размеры экрана и режим запуска берутся из `settings.json`. Ожидания заданы в секундах.
+
+Чтобы запустить без окна, задайте `$env:QA_HEADLESS = '1'` в PowerShell или
+`export QA_HEADLESS=1` в Bash. Для запуска с окном замените `1` на `0`.

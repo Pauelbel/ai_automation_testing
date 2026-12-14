@@ -1,82 +1,90 @@
 'use strict';
 function setupManual(){
-  const dialog=q('manual-dialog'), form=q('manual-form'), source=q('manual-source');
-  const status=q('manual-status'), fields=q('manual-fields'), save=q('manual-save');
-  const again=q('manual-again'), copy=q('manual-copy'), shortcut=q('case-manual');
+  const toggle=q('editor-switch'), auto=q('case-auto'), manual=q('case-manual');
+  const form=q('manual-form'), fields=q('manual-fields'), status=q('manual-status');
+  const again=q('manual-again'), copy=q('manual-copy'), save=q('manual-save');
   const columns={action:'Действие',data:'Тестовые данные',expected:'Ожидаемый результат'};
-  let items=[], current=null, pending=false, generation=0, read=0, dirty=false;
-  let sourceItems=[], sourcePage=1, sourceTotal=0, sourceRead=0;
-  let editorManual, lookupRead=0, lookupPending=false;
-  const linked=id=>items.find(x=>x.source_id===id);
-  const title=id=>linked(id)?'Открыть ручной тест':'Создать ручной тест';
-  function editorButton(mode,busy){
-    shortcut.hidden=mode!=='case'||!cases.some(c=>c.id===active&&c.role==='test');
-    shortcut.disabled=busy||lookupPending;
-    shortcut.textContent=editorManual===undefined?'Ручной тест':editorManual?'Открыть ручной тест':'Создать ручной тест';
-    shortcut.title='Используется сохранённая версия автотеста';
+  let current=null, pending='', version=0, dirty=false, generated=false;
+
+  function switchView(isManual){
+    auto.setAttribute('aria-pressed',String(!isManual));
+    manual.setAttribute('aria-pressed',String(isManual));
+    q('edit-case').hidden=isManual;
+    form.hidden=!isManual;
   }
-  async function loadShortcut(id){
-    const read=++lookupRead;
-    editorManual=undefined;lookupPending=true;updateEditorControls();
+  function reset(entry){
+    version++;
+    current=null;pending='';dirty=generated=false;
+    toggle.hidden=entry?.role!=='test'||!entry.id;
+    switchView(false);
+    fields.hidden=again.hidden=copy.hidden=save.hidden=true;
+    form.reset();q('manual-steps').replaceChildren();
+    status.textContent='';
+    q('manual-origin').textContent=toggle.hidden?'':'Автотест · '+entry.name;
+  }
+  editor.addEventListener('close',()=>{if(!editor.open)reset();});
+  function changed(){
+    dirty=true;status.textContent='';
+  }
+  function update(){
+    const busy=Boolean(pending);
+    fields.inert=busy;
+    again.disabled=copy.disabled=save.disabled=busy;
+    save.hidden=copy.hidden=fields.hidden;
+    again.hidden=pending==='load';
+    again.classList.toggle('subtle',!fields.hidden);
+    again.textContent=!current?'Повторить загрузку':fields.hidden?'Создать ручной тест':'Сгенерировать заново';
+    updateEditorControls();
+  }
+  async function request(kind){
+    if(pending||toggle.hidden)return;
+    const session=version, id=active;
+    const valid=()=>session===version&&editor.open&&active===id;
+    pending=kind;
+    update();
     try{
-      const item=await api('/api/manual/by-source/'+id);
-      if(read===lookupRead&&active===id)editorManual=item;
+      if(kind==='save'){
+        const {id:key,source_id,revision,steps}=current;
+        const data={source_id,revision,steps};
+        for(const key of ['name','before','after'])data[key]=q('manual-'+key).value.trim();
+        if(!data.name||steps.some(step=>!step.action.trim()))throw Error('Укажи название и действие для каждого шага.');
+        const result=await api('/api/manual'+(key?'/'+key:''),key?'PUT':'POST',data);
+        if(!valid())return;
+        current={...data,id:result.id};
+        dirty=generated=false;
+        status.textContent='Ручной тест сохранён.';
+        return;
+      }
+      const generate=kind==='generate';
+      status.textContent=generate?'Модель готовит черновик по сохранённому автотесту…':'Открываю ручной тест-кейс…';
+      const entry=generate?await api('/api/manual/generate/'+id,'POST'):await api('/api/manual/by-source/'+id);
+      if(!valid())return;
+      if(!entry){
+        current={source_id:id};
+        status.textContent='Ручного тест-кейса пока нет. ИИ создаст черновик по последней сохранённой версии автотеста.';
+        return;
+      }
+      current=generate?{...entry,id:current.id}:entry;
+      dirty=false;generated=generate;
+      for(const key of ['name','before','after'])q('manual-'+key).value=current[key];
+      rows();fields.hidden=false;
+      status.textContent=generate?'Черновик ИИ. Проверь шаги и ожидаемые результаты перед сохранением.':
+        entry.stale?'Автотест изменён. Проверь актуальность шагов.':'';
+    }catch(error){
+      if(valid())status.textContent=error.message;
     }finally{
-      if(read===lookupRead){lookupPending=false;updateEditorControls();}
+      if(valid()){
+        pending='';
+        update();
+        form.querySelector('.editor-body').scrollTop=0;
+      }
     }
   }
-  function sources(){
-    const available=sourceItems;
-    const selected=source.value;
-    source.replaceChildren(...available.map(x=>new Option(x.name,x.id)));
-    if(available.some(x=>x.id===selected))source.value=selected;
-    if(!available.length)source.append(new Option('Сначала сохрани автотест',''));
-    q('manual-generate').disabled=!available.length;
-    q('manual-generate').textContent=title(source.value);
-    editorButton(editor.dataset.mode,editorBusy);
-    pageControls(q('manual-source-pages'),sourcePage,sourceTotal,loadSources);
-  }
-  async function loadSources(page=sourcePage){
-    const read=++sourceRead;
-    const result=await api('/api/case-page?'+new URLSearchParams({folder:'all',page,size:pageSize}));
-    if(read!==sourceRead||location.hash!=='#manual')return;
-    const last=Math.max(1,Math.ceil(result.total/pageSize));
-    if(page>last){await loadSources(last);return;}
-    sourcePage=page;sourceItems=result.items;sourceTotal=result.total;sources();
-  }
-  source.onchange=()=>q('manual-generate').textContent=title(source.value);
-  function paint(){
-    const root=q('manual-list');
-    sources();
-    if(!items.length){root.replaceChildren(el('p','Ручных тестов пока нет.','empty'));return;}
-    const {wrap,body}=table(['Название','Автотест','Шагов','Действия'],'Ручные тесты');
-    for(const entry of items){
-      const row=body.insertRow();
-      row.insertCell().append(button(entry.name,()=>open(entry),'text-button'));
-      const origin=row.insertCell();
-      origin.textContent=entry.source_name||'Без связи';
-      if(entry.stale)origin.append(el('small','Автотест изменён','manual-stale'));
-      row.insertCell().textContent=entry.steps.length;
-      const remove=button('Удалить',()=>openAction({
-        heading:'Удалить ручной тест?',description:'«'+entry.name+'». Автотест сохранится.',danger:true,
-        run:async()=>{await api('/api/manual/'+entry.id,'DELETE');await load();}
-      }));
-      remove.setAttribute('aria-label','Удалить '+entry.name);
-      row.insertCell().append(remove);
-    }
-    root.replaceChildren(wrap);
-  }
-  async function load(){
-    if(location.hash!=='#manual')return;
-    const version=++read;
-    const data=await api('/api/manual');
-    if(version===read&&location.hash==='#manual'){items=data;paint();await loadSources();}
-  }
-  function reset(){
-    lookupRead++;lookupPending=false;editorManual=undefined;
-    generation++;read++;sourceRead++;sourcePage=1;sourceItems=[];sourceTotal=0;items=[];current=null;dialog.close();form.reset();
-    q('manual-list').replaceChildren();q('manual-steps').replaceChildren();
-  }
+  auto.onclick=()=>switchView(false);
+  manual.onclick=()=>{
+    switchView(true);
+    if(!current)request('load');
+  };
   function rows(){
     const list=q('manual-steps');
     list.replaceChildren();
@@ -94,7 +102,7 @@ function setupManual(){
         row.append(label(name,area));
       }
       const remove=iconButton('Удалить шаг '+(i+1),binPath,()=>{
-        current.steps.splice(i,1);dirty=true;rows();
+        current.steps.splice(i,1);changed();rows();
         list.querySelectorAll('textarea[required]')[Math.min(i,current.steps.length-1)].focus();
       },'subtle');
       remove.disabled=current.steps.length===1;
@@ -102,70 +110,15 @@ function setupManual(){
     });
     q('manual-add').disabled=current.steps.length>=150;
   }
-  function show(entry){
-    current=structuredClone(entry);
-    for(const key of ['name','before','after'])q('manual-'+key).value=current[key];
-    rows();fields.hidden=false;
-    dirty=false;
-    q('manual-heading').textContent=entry.id?'Ручной тест':'Новый ручной тест';
-    status.textContent=entry.stale?'Автотест изменён. Проверь актуальность шагов.':'';
-    dialog.querySelector('.editor-body').scrollTop=0;
-  }
-  function busy(value){
-    pending=value;fields.inert=value;
-    again.disabled=save.disabled=copy.disabled=value;
-    save.hidden=copy.hidden=fields.hidden;
-    again.hidden=!current?.source_id;
-    q('manual-close').disabled=value&&!fields.hidden;
-  }
-  async function generate(){
-    if(pending)return;
-    const version=++generation;
-    busy(true);
-    status.textContent='Модель готовит черновик по сохранённому автотесту…';
-    try{
-      const data=await api('/api/manual/generate/'+current.source_id,'POST');
-      if(!dialog.open||version!==generation)return;
-      show({...data,id:current.id});
-      status.textContent='Черновик ИИ. Проверь примеры данных и результаты с пометкой «Уточнить». Изменения ещё не сохранены.';
-    }catch(error){
-      if(version===generation)status.textContent=error.message;
-    }finally{if(version===generation)busy(false);}
-  }
-  function open(entry,auto=false){
-    generation++;
-    const name=entry.source_name||sourceItems.find(x=>x.id===entry.source_id)?.name||cases.find(x=>x.id===entry.source_id)?.name;
-    q('manual-origin').textContent=name?'Автотест · '+name:'Без связи с автотестом';
-    show(entry);
-    fields.hidden=auto;
-    busy(false);
-    dialog.showModal();
-    if(auto)generate();
-  }
-  function fromTest(id,existing){
-    if(existing)open(existing);
-    else open({source_id:id,steps:[],name:'',before:'',after:''},true);
-  }
-  shortcut.onclick=work(async()=>{
-    const id=active;
-    if(editorManual===undefined)await loadShortcut(id);
-    if(editor.open&&active===id&&editorManual!==undefined)fromTest(id,editorManual);
-  });
-  q('manual-generate').onclick=()=>fromTest(source.value,linked(source.value));
-  const blank=()=>({action:'',data:'',expected:''});
-  q('manual-new').onclick=()=>open({name:'',before:'',after:'',steps:[blank()],source_id:null,revision:null});
-  form.oninput=()=>{dirty=true;};
+  form.oninput=changed;
   again.onclick=()=>{
-    if(dirty){status.textContent='Сохрани правки или закрой тест без сохранения перед новой генерацией.';return;}
-    generate();
+    if(dirty){status.textContent='Сохрани правки перед новой генерацией.';return;}
+    request(current?'generate':'load');
   };
   q('manual-add').onclick=()=>{
-    current.steps.push(blank());dirty=true;rows();
+    current.steps.push({action:'',data:'',expected:''});changed();rows();
     q('manual-steps').lastChild.querySelector('textarea').focus();
   };
-  q('manual-close').onclick=()=>dialog.close();
-  dialog.oncancel=e=>{if(pending&&!fields.hidden)e.preventDefault();};
-  dialog.onclose=()=>{if(!dialog.open){generation++;current=null;pending=false;}};
   copy.onclick=async()=>{
     const lines=[Object.values(columns),...current.steps.map(s=>Object.keys(columns).map(k=>s[k]||'—'))];
     const cell=value=>value.replace(/[\t\r\n]+/g,' ').replace(/^\s*[=+@-]/,"'$&");
@@ -174,24 +127,15 @@ function setupManual(){
       status.textContent='Таблица скопирована.';
     }catch{status.textContent='Нет доступа к буферу обмена. Разреши копирование в браузере.';}
   };
-  form.onsubmit=async event=>{
+  form.onsubmit=event=>{
     event.preventDefault();
-    if(pending||fields.hidden)return;
-    const {id,source_id,revision,steps}=current;
-    const data={source_id,revision,steps};
-    for(const key of ['name','before','after'])data[key]=q('manual-'+key).value.trim();
-    if(!data.name||steps.some(step=>!step.action.trim())){
-      status.textContent='Укажи название и действие для каждого шага.';return;
-    }
-    busy(true);
-    try{
-      await api('/api/manual'+(id?'/'+id:''),id?'PUT':'POST',data);
-      dialog.close();
-      if(editor.open&&active===source_id)await loadShortcut(active);
-      else await load();
-      notice('Ручной тест сохранён в разделе «Ручные тесты».');
-    }catch(error){if(dialog.open)status.textContent=error.message;else notice(error.message,true);}
-    finally{busy(false);}
+    if(!form.hidden&&!fields.hidden)request('save');
   };
-  return {load,reset,editorButton,loadShortcut};
+  return {
+    reset, saving:()=>pending==='save', hasDraft:()=>dirty,
+    beforeAutoSave(){
+      if(pending==='generate')throw Error('Дождись генерации ручного тест-кейса.');
+      if(generated&&dirty)throw Error('Сначала сохрани правки в черновике ручного тест-кейса. После изменения автотеста понадобится новый черновик.');
+    }
+  };
 }

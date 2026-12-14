@@ -2,7 +2,7 @@ from enum import StrEnum
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
 
 Short = Annotated[str, Field(min_length=1, max_length=180)]
 Key = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
@@ -109,11 +109,17 @@ class Step(Strict):
     value: Annotated[str, Field(max_length=2048)] | None = None
     secret: Annotated[str, Field(pattern=r"^[A-Z_][A-Z0-9_]{0,80}$")] | None = None
     password_token: Annotated[str, Field(min_length=40, max_length=12000, pattern=r"^[A-Za-z0-9_=-]+$")] | None = None
+    variable_id: Key | None = Field(default=None, exclude_if=lambda key: key is None)
     input_origin: Annotated[str, Field(max_length=512)] | None = None
     wait_for_content: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
 
     @model_validator(mode="after")
     def verify(self):
+        if self.variable_id:
+            if self.action != "fill" or self.value is not None or self.secret or self.password_token:
+                raise ValueError("Переменная проекта выбирается вместо значения и только для заполнения поля.")
+            if self.input_origin:
+                origin(self.input_origin)
         if self.wait_for_content and self.action not in {"click", "goto"}:
             raise ValueError("Ожидание содержимого доступно при открытии страницы и после клика.")
         if self.action == "goto":
@@ -136,7 +142,7 @@ class Step(Strict):
         if self.action == "link_destination":
             validate_destination_url(self.value)
         valued = {"fill", "press", "select_option", "has_text", "has_value", "link_destination", "has_url"}
-        if self.action in valued and self.value is None and not (self.secret or self.password_token):
+        if self.action in valued and self.value is None and not (self.secret or self.password_token or self.variable_id):
             raise ValueError("Укажите значение для действия.")
         if self.action != "goto" and self.action not in valued and self.value is not None:
             raise ValueError("У этого действия нет значения.")
@@ -149,6 +155,25 @@ class CodeEdit(Strict):
     url: Annotated[str, Field(min_length=8, max_length=2048)]
     originals: list[Step] = Field(default_factory=list, max_length=150)
     live: bool = False
+
+
+VariableValue = Annotated[SecretStr, Field(min_length=1, max_length=2048)]
+
+
+class VariableCreate(Strict):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+    value: VariableValue = Field(exclude=True)
+
+
+class VariableEdit(VariableCreate):
+    value: VariableValue | None = Field(default=None, exclude=True)
+
+    @field_validator("value")
+    @classmethod
+    def check_value(cls, value):
+        if value is None:
+            raise ValueError("Чтобы сохранить прежнее значение, не передавайте поле value.")
+        return value
 
 
 class NamedItem(Strict):

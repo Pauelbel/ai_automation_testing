@@ -18,6 +18,15 @@ def example():
                      {"action":"Сохранить","data":"","expected":"Создано","checks":[3]}]}
 
 
+def test_manual_creation_requires_autotest_and_revision(client):
+    draft={"name":"Регистрация","before":"","after":"","source_id":None,"revision":None,
+           "steps":[{"action":"Открыть форму","data":"","expected":""}]}
+    assert client.post("/api/manual",json=draft).status_code==422
+    draft["source_id"]=client.post("/api/demo-case").json()["id"]
+    assert client.post("/api/manual",json=draft).status_code==422
+    assert client.get("/api/manual").json()==[]
+
+
 def test_manual_generation_lifecycle(client):
     url="https://internal.example.com/?secret=hidden"
     locator={"by":"css","value":"#private-selector"}
@@ -51,10 +60,12 @@ def test_manual_generation_lifecycle(client):
     draft=response.json()
     assert client.get(path).json()==[]
     assert draft["steps"][0]["data"]=="test@example.com"
+    assert client.post(path,json={**draft,"source_id":before["id"]}).status_code==404
     saved=client.post(path,json=draft).json()
     assert client.get(lookup).json() == client.get(path).json()[0]
     assert client.post(path,json=draft).status_code==409
     record=path+"/"+saved["id"]
+    assert client.put(record,json={**draft,"source_id":None}).status_code==422
     other={"X-QA-Project":client.post("/api/projects",json={"name":"Другой"}).json()["id"]}
     assert client.get(path,headers=other).json()==[]
     assert client.get(lookup,headers=other).json() is None

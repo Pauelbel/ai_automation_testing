@@ -1,9 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=70">
-<script defer src="/static/manual.js?v=3"></script>
-<script defer src="/static/app.js?v=84"></script></head>
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=73">
+<link rel="stylesheet" href="/static/variables.css?v=1">
+<script defer src="/static/manual.js?v=5"></script>
+<script defer src="/static/variables.js?v=1"></script>
+<script defer src="/static/app.js?v=90"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -23,9 +25,7 @@
   <div id="project-top" class="project-top" hidden>
     <div class="topline">
       <nav class="project-tabs" aria-label="Вкладки проекта">
-        <a href="#project-main" data-tab="project-main">Основной</a>
-        <a href="#tests" data-tab="tests">Автотесты</a>
-        <a href="#manual" data-tab="manual">Ручные тесты</a>
+        <a href="#tests" data-tab="tests">Тесты</a>
         <a href="#runs" data-tab="runs">Результаты</a>
         <a href="#browsers" data-tab="settings">Настройки</a>
       </nav>
@@ -46,33 +46,11 @@
     </div>
   </div>
   <p id="notice" role="status" hidden></p>
-  <section id="project-main" class="view" aria-labelledby="project-main-title" hidden>
-    <header class="project-heading"><h1 id="project-main-title">Параметры проекта</h1><p>Значения используются только в этом проекте.</p></header>
-    <form id="project-config" class="panel model">
-      <div class="stand-row">
-        <label>Название основного стенда <input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка" disabled></label>
-        <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
-      </div>
-      <div id="additional-urls"></div>
-      <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
-      <label>Шаблон отчёта
-        <select id="allure-template" aria-describedby="allure-hint" disabled>
-          <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>
-          <option value="compact" data-hint="Обзор, ошибки по шагам, аналитика и вложения в одном HTML. Установка Allure не требуется.">Компактный</option>
-          <option value="allure2" data-hint="Обзор в стиле Allure 2 с категориями ошибок, графиками и временной шкалой.">Allure 2</option>
-          <option value="classic" data-hint="Список тестов и подробности выбранного теста рядом.">Classic</option>
-          <option value="dashboard" data-hint="Сводка с диаграммами без подробных шагов. Графики истории для одного прогона пусты.">Dashboard</option>
-        </select>
-      </label>
-      <small id="allure-hint" role="status"></small>
-      <div class="browser-settings-actions"><button type="submit" id="save-project-config">Сохранить</button></div>
-    </form>
-  </section>
   <section id="tests" class="view" aria-labelledby="tests-title" hidden>
     <header class="project-heading tests-heading" id="tests-heading">
       <div class="topline">
         <div>
-          <h1 id="tests-title">Автотесты</h1>
+          <h1 id="tests-title">Тесты</h1>
           <p>Записывай, редактируй и запускай проверки интерфейса</p>
         </div>
         <dl class="case-stats" aria-label="Сценарии проекта" aria-live="polite" aria-atomic="true">
@@ -111,16 +89,6 @@
       <div id="cases"></div>
     </div>
   </section>
-  <section id="manual" class="view" aria-labelledby="manual-title" hidden>
-    <header class="project-heading"><h1 id="manual-title">Ручные тесты</h1><p>Кейсы сохраняются в проекте и остаются после удаления автотеста.</p></header>
-    <div class="row manual-tools">
-      <label>Автотест <select id="manual-source"></select></label>
-      <button type="button" id="manual-generate" disabled>Создать ручной тест</button>
-      <button type="button" class="subtle" id="manual-new">Пустой тест</button>
-    </div>
-    <div id="manual-source-pages" class="row page-controls" aria-label="Страницы автотестов для ручного теста"></div>
-    <div id="manual-list"></div>
-  </section>
   <section id="runs" class="view" aria-labelledby="runs-title" hidden>
     <header class="project-heading"><h1 id="runs-title">Результаты</h1><p>Прогоны, шаги тестов и HTML-отчёты</p></header>
     <div class="toolbar"><label class="inline">Статус прогона <select id="run-filter"><option value="all">Любой</option><option value="passed">Пройден</option><option value="failed">С ошибками</option></select></label></div>
@@ -132,6 +100,9 @@
       <a href="#browsers">Браузеры</a>
       <a href="#ollama">Модели ИИ</a>
       <a href="#prompts">Системные промпты</a>
+      <a href="#variables">Переменные</a>
+      <a href="#reports">Отчёты</a>
+      <a href="#export">Экспорт</a>
     </nav>
     <section id="browsers" class="view" hidden>
       <form id="browser-settings" class="panel model">
@@ -213,6 +184,48 @@
     <section id="prompts" class="view" hidden>
       <p id="prompt-project"></p>
       <div id="prompt-list"></div>
+    </section>
+    <section id="variables" class="view" aria-label="Адреса стендов и переменные" hidden>
+      <h2 id="stands-title">Адреса стендов</h2>
+      <p>Выбери стартовую страницу перед записью, если в проекте несколько адресов.</p>
+      <form id="project-config" class="panel model" aria-labelledby="stands-title">
+        <div class="stand-row">
+          <label>Название основного стенда <input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка" disabled></label>
+          <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
+        </div>
+        <div id="additional-urls"></div>
+        <div class="topline">
+          <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
+          <button type="submit" id="save-project-config" disabled>Сохранить адреса</button>
+        </div>
+      </form>
+    </section>
+    <section id="reports" class="view" aria-labelledby="reports-title" hidden>
+      <h2 id="reports-title">Отчёты проекта</h2>
+      <form id="report-settings" class="panel model">
+        <div class="row">
+          <label class="inline">Шаблон отчёта
+            <select id="allure-template" aria-describedby="allure-hint" disabled>
+              <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>
+              <option value="compact" data-hint="Обзор, ошибки по шагам, аналитика и вложения в одном HTML. Установка Allure не требуется.">Компактный</option>
+              <option value="allure2" data-hint="Обзор в стиле Allure 2 с категориями ошибок, графиками и временной шкалой.">Allure 2</option>
+              <option value="classic" data-hint="Список тестов и подробности выбранного теста рядом.">Classic</option>
+              <option value="dashboard" data-hint="Сводка с диаграммами без подробных шагов. Графики истории для одного прогона пусты.">Dashboard</option>
+            </select>
+          </label>
+          <button type="submit" id="save-report-settings" disabled>Сохранить</button>
+        </div>
+        <small id="allure-hint" role="status"></small>
+      </form>
+    </section>
+    <section id="export" class="view panel" aria-labelledby="export-title" hidden>
+      <div class="topline">
+        <h2 id="export-title">Тесты Playwright</h2>
+        <span id="export-count"></span>
+      </div>
+      <p>В архив войдут автотесты из всех папок проекта, их предусловия, постусловия и настройки запуска. В README есть команды для установки зависимостей и запуска через pytest без платформы.</p>
+      <p>Перед передачей проверь адреса стендов и тестовые данные в коде. Защищённые пароли и значения переменных получатель задаёт на своём компьютере.</p>
+      <button id="export-tests" type="button" disabled>Скачать ZIP</button>
     </section>
   </section>
 </main></div>
@@ -315,6 +328,10 @@
         <div><h2 id="edit-title">Редактор теста</h2><p id="record-state" role="status" hidden></p></div>
         <button type="button" id="close-edit" class="subtle">Закрыть</button>
       </div>
+      <div class="segmented" id="editor-switch" role="group" aria-label="Вид теста" hidden>
+        <button id="case-auto" type="button" aria-controls="edit-case" aria-pressed="true">Автотест</button>
+        <button id="case-manual" type="button" aria-controls="manual-form" aria-pressed="false">Ручной тест-кейс</button>
+      </div>
       <form id="edit-case">
         <div class="editor-body">
         <div id="guided-recovery" class="row" role="group" aria-label="Продолжение записи" hidden>
@@ -372,10 +389,27 @@
             <button type="button" class="danger" id="delete-case" hidden>Удалить тест</button>
             <button type="button" id="start-record" hidden>Начать запись</button>
             <button type="button" id="stop-record" hidden>Остановить</button>
-            <button id="case-manual" type="button" class="subtle" hidden>Создать ручной тест</button>
             <button id="save-edit" type="submit">Сохранить тест</button>
           </div>
         </div>
+      </form>
+      <form id="manual-form" aria-labelledby="case-manual" hidden>
+        <div class="editor-body">
+          <p id="manual-origin"></p>
+          <p id="manual-status" role="status"></p>
+          <div id="manual-fields" hidden>
+            <label>Название <textarea class="wrap-field" rows="1" id="manual-name" required maxlength="180"></textarea></label>
+            <label>Предусловия <textarea class="wrap-field" rows="1" id="manual-before" maxlength="2048"></textarea></label>
+            <div class="topline editor-step-toolbar"><h3>Шаги</h3><button type="button" class="subtle" id="manual-add">Добавить шаг</button></div>
+            <div id="manual-steps"></div>
+            <label>Постусловия <textarea class="wrap-field" rows="1" id="manual-after" maxlength="2048"></textarea></label>
+          </div>
+        </div>
+        <footer class="editor-footer"><div class="row">
+          <button id="manual-again" type="button" hidden>Создать ручной тест</button>
+          <button id="manual-copy" class="subtle" type="button" hidden>Скопировать таблицу</button>
+          <button id="manual-save" type="submit" hidden>Сохранить</button>
+        </div></footer>
       </form>
     </dialog>
 <dialog id="live-step-dialog" aria-labelledby="live-step-heading">
@@ -388,29 +422,5 @@
       <button type="button" id="apply-live-step">Применить</button>
     </div>
   </div>
-</dialog>
-<dialog id="manual-dialog" aria-labelledby="manual-heading">
-  <form id="manual-form">
-    <header class="topline editor-heading">
-      <h2 id="manual-heading">Ручной тест</h2>
-      <button id="manual-close" class="subtle" type="button">Закрыть</button>
-    </header>
-    <div class="editor-body">
-      <p id="manual-origin"></p>
-      <p id="manual-status" role="status"></p>
-      <div id="manual-fields">
-        <label>Название <textarea class="wrap-field" rows="1" id="manual-name" required maxlength="180"></textarea></label>
-        <label>Предусловия <textarea class="wrap-field" rows="1" id="manual-before" maxlength="2048"></textarea></label>
-        <div class="topline editor-step-toolbar"><h3>Шаги</h3><button type="button" class="subtle" id="manual-add">Добавить шаг</button></div>
-        <div id="manual-steps"></div>
-        <label>Постусловия <textarea class="wrap-field" rows="1" id="manual-after" maxlength="2048"></textarea></label>
-      </div>
-    </div>
-    <footer class="editor-footer"><div class="row">
-      <button id="manual-again" class="subtle" type="button">Сгенерировать заново</button>
-      <button id="manual-copy" class="subtle" type="button">Скопировать таблицу</button>
-      <button id="manual-save" type="submit">Сохранить</button>
-    </div></footer>
-  </form>
 </dialog>
 </body></html>

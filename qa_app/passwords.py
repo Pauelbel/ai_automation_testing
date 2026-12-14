@@ -37,9 +37,12 @@ def _key(create):
     return AESGCM(path.read_bytes())
 
 
+def _project(project_dir):
+    return os.path.normcase(str(Path(project_dir).resolve()))
+
+
 def _scope(project_dir, stand, form):
-    project = os.path.normcase(str(Path(project_dir).resolve()))
-    return json.dumps([project, origin(stand), origin(form)]).encode()
+    return json.dumps([_project(project_dir), origin(stand), origin(form)]).encode()
 
 
 def _encrypt(value, scope):
@@ -54,8 +57,25 @@ def _decrypt(token, scope):
 
 
 def _api_scope(project_dir, base_url):
-    project = os.path.normcase(str(Path(project_dir).resolve()))
-    return json.dumps(["api-key-v1", project, base_url]).encode()
+    return json.dumps(["api-key-v1", _project(project_dir), base_url]).encode()
+
+
+def _variable_scope(project_dir, variable_id):
+    return json.dumps(["project-variable-v1", _project(project_dir), variable_id]).encode()
+
+
+def seal_variable(value, project_dir, variable_id):
+    try:
+        return _encrypt(value, _variable_scope(project_dir, variable_id))
+    except (OSError, ValueError):
+        raise PasswordError("Не удалось защитить переменную. Проверьте доступ к папке профиля.") from None
+
+
+def unseal_variable(token, project_dir, variable_id):
+    try:
+        return _decrypt(token, _variable_scope(project_dir, variable_id))
+    except (OSError, ValueError, InvalidTag, TypeError):
+        raise PasswordError("Значение переменной недоступно в этом профиле или проекте.") from None
 
 
 def seal_api_key(value, project_dir, base_url):
