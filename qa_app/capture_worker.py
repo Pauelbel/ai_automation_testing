@@ -17,7 +17,7 @@ from .passwords import PasswordError, seal
 from .locator_options import LiveOptions, highlight_target
 from .browsers import BROWSERS, launch_browser
 from .guided import GuidedRecorder, StaleObservation
-from .page_activity import DocumentResponses, StandHttpError, open_guided_page
+from .page_activity import DocumentResponses, StandHttpError, open_guided_page, open_page
 from .worker_diagnostics import install_worker_diagnostics, worker_event
 from .manual import redact_inputs
 
@@ -428,7 +428,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             browser = launch_browser(pw, channel, headless=headless, timeout_s=prefs.launch_timeout_s)
             browser.on("disconnected", disconnected)
             context, page = select_page(browser, recording=True, waits=prefs)
-            responses = DocumentResponses(context, page) if guided_case is not None else None
+            responses = DocumentResponses(context, page)
             visited_pages = {page}
             def activate(new_page):
                 nonlocal page
@@ -463,7 +463,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     break
                 rows = []
                 failed = sequence(page, before, rows, initialize=index == 0,
-                                  waits=prefs, precondition=True,
+                                  waits=prefs, precondition=True, documents=responses,
                                   project_dir=folder.parent,
                                   cancelled=(folder / "stop").exists,
                                   known_pages=visited_pages, on_active_page=activate,
@@ -512,7 +512,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     open_guided_page(page, url, prefs.navigation_timeout_s*1000,
                                      cancelled=guide.cancelled, on_wait=waiting_for_stand)
                 else:
-                    page.goto(url, wait_until="domcontentloaded")
+                    open_page(page, url, prefs.navigation_timeout_s * 1000)
 
             def record_entry():
                 add({"action":"goto", "title":"Открыть страницу", "value":start_url, "wait_for_content":bool(guide)})

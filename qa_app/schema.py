@@ -290,6 +290,30 @@ class Scenario(ScenarioFields):
         return self
 
 
+class CaseFields(Strict):
+    """Only fields editable from the table and the two scenario editors."""
+    name: Short | None = None
+    url: StandUrl | None = None
+    steps: list[Step] | None = Field(default=None, min_length=1, max_length=150)
+    preconditions: list[Key] | None = None
+    postconditions: list[Key] | None = None
+    scope: Literal["selected", "all"] | None = None
+    role: Literal["test", "precondition", "postcondition"] | None = None
+    group: Key | None = None
+
+
+class CasePatch(Strict):
+    previous: CaseFields
+    changes: CaseFields
+
+    @model_validator(mode="after")
+    def same_fields(self):
+        fields = self.changes.model_fields_set
+        if not fields or fields != self.previous.model_fields_set:
+            raise ValueError("Для изменяемых полей нужны исходные значения.")
+        return self
+
+
 class RunRequest(Strict):
     tests: list[Key] | None = Field(default=None, min_length=1, max_length=20)
     folder: Key | None = None

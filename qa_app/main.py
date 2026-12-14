@@ -22,7 +22,8 @@ from . import manual, ollama
 from .passwords import PasswordError
 from .guided import parse_guided_case
 from .recording import parse_recording
-from .schema import CodeEdit, ConditionAssignment, RecordedStepEdit, ScenarioFields
+from .schema import CasePatch, CodeEdit, ConditionAssignment, RecordedStepEdit, ScenarioFields
+from .store import CaseConflict
 from .schema import FolderCreate, FolderMove, FolderPlacement
 from .schema import VariableCreate, VariableEdit
 from .ai_provider import APIEndpoint, APISettings, ProjectConnections, discover_models, probe_model
@@ -302,16 +303,25 @@ def create_app(data_dir=None, channel=None):
             raise HTTPException(422, str(exc)) from None
         return {"updated": len(set(payload.tests))}
 
-    @app.put("/api/cases/{key}")
-    def edit_case(key:Key, payload:ScenarioFields, store=Depends(get_store)):
+    def update_case(key, payload, store):
         try:
             return {"id":key, **store.edit_case(key, payload).model_dump()}
         except KeyError:
             raise HTTPException(404, "Тест не найден.") from None
+        except CaseConflict as exc:
+            raise HTTPException(409, str(exc)) from None
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
+
+    @app.put("/api/cases/{key}")
+    def edit_case(key:Key, payload:ScenarioFields, store=Depends(get_store)):
+        return update_case(key, payload, store)
+
+    @app.patch("/api/cases/{key}")
+    def patch_case(key:Key, payload:CasePatch, store=Depends(get_store)):
+        return update_case(key, payload, store)
 
     @app.delete("/api/cases/{key}")
     def delete_case(key:Key, store=Depends(get_store)):

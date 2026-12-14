@@ -55,7 +55,7 @@ def _choices(node, original, multiple, recovering):
 def _options(page, step, hint, timeout, cancelled):
     original = step.locator
     target = locate(page, original)
-    wait_for_target(target, timeout, cancelled)
+    wait_for_target(target, timeout, cancelled, replay=True)
     count = target.count()
     if count == 1:
         nodes = [target.element_handle(timeout=800)]
@@ -110,7 +110,7 @@ def _inspect(page, prefix, before, project_dir, waits, replay, candidate, cancel
         initialize = i == 0 or (not setup and page.url == "about:blank")
         failure = sequence(page, case, [], initialize=initialize, project_dir=project_dir, waits=waits,
                            precondition=setup or case.role == "precondition",
-                           on_active_page=activate, known_pages=visited, cancelled=cancelled)
+                           on_active_page=activate, known_pages=visited, cancelled=cancelled, documents=documents)
         if failure:
             failed, message = failure
             stage = f"Предусловие «{case.name}»" if setup else "Тест"
@@ -122,7 +122,7 @@ def _inspect(page, prefix, before, project_dir, waits, replay, candidate, cancel
     step = replay.scenario.steps[replay.step_index]
     if candidate is not None:
         target = locate(page, candidate)
-        wait_for_target(target, waits.locator_timeout_s, cancelled)
+        wait_for_target(target, waits.locator_timeout_s, cancelled, replay=True)
         count = target.count()
         result = {"matches": count, "visible": count == 1 and target.is_visible(),
                   "originalMatches": locate(page, step.locator).count()}

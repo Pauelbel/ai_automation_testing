@@ -709,6 +709,13 @@ def sign_in_stand():
         def do_POST(self):
             data = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
             submissions.append(self.path)
+            if data.get("pw") == ["wrong-html"]:
+                # Some sites show a rejected login on an otherwise healthy document.
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<p>Invalid credentials</p>")
+                return
             if data != {"user":["qa-fixture-account"], "pw":["fixture-pass-37"]}:
                 self.send_error(403)
                 return
@@ -874,7 +881,8 @@ def test_guided_sign_in_conditions(recording_site, sign_in_stand, monkeypatch, t
     base, debug_port, client, requests = recording_site
     stand, auth, submissions = sign_in_stand
     client.put("/api/project/config", json={"url":stand+"/account/start", "additional_urls":[base+"/stand"]}).raise_for_status()
-    monkeypatch.setenv("QA_GUIDED_FIXTURE_PASSWORD", "wrong" if start in {"failed","http_error"} else "fixture-pass-37")
+    fixture_password = {"failed": "wrong-html", "http_error": "wrong"}.get(start, "fixture-pass-37")
+    monkeypatch.setenv("QA_GUIDED_FIXTURE_PASSWORD", fixture_password)
     monkeypatch.setenv("QA_KEY_DIR", str(tmp_path/"profile"))
     settings = client.get("/api/settings/browsers").json()
     client.put("/api/settings/browsers", json={"browser":settings["browser"], "precondition_timeout_s":2}).raise_for_status()
@@ -926,7 +934,8 @@ def test_guided_sign_in_conditions(recording_site, sign_in_stand, monkeypatch, t
         expect(text).to_have_value(test_case)
         dialog.get_by_role("button", name="Начать запись").click()
         if start in {"failed","http_error"}:
-            failure = "HTTP 403" if start == "http_error" else "Предусловие «Вход в стенд», шаг 4 «Проверить вход»"
+            failure = ("Предусловие «Вход в стенд», шаг 3 «Отправить форму». Стенд вернул HTTP 403."
+                       if start == "http_error" else "Предусловие «Вход в стенд», шаг 4 «Проверить вход»")
             expect(editor.locator("#record-state")).to_contain_text(failure, timeout=15000)
             assert client.get("/api/recording").json()["status"] == "recording"
             editor.locator("#stop-record").click()

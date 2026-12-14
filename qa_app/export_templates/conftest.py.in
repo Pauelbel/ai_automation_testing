@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import sync_playwright
 
+from support.page_activity import DocumentResponses
+
 
 SETTINGS = json.loads(Path(__file__).with_name("settings.json").read_text(encoding="utf-8"))
 
@@ -19,6 +21,7 @@ class Run:
 
     def __init__(self, request, page):
         self.request = request
+        self.documents = DocumentResponses(page.context, page)
         self.pages = set()
         self.activate(page)
 

@@ -16,7 +16,8 @@ from .browsers import launch_browser
 from .link_visit import LinkVisit, LinkVisitError, display_url
 from .passwords import PasswordError, unseal
 from .tab_navigation import TabNavigation
-from .page_activity import StandHttpError, click_and_wait_for_content, open_guided_page
+from .page_activity import (DocumentResponses, StandHttpError, click_and_wait_for_content,
+                            open_guided_page, open_page, wait_for_single)
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
        "test_id":"get_by_test_id", "title":"get_by_title", "alt":"get_by_alt_text"}
@@ -43,9 +44,13 @@ def locate(page, locator):
     return found
 
 
-def wait_for_target(target, timeout_s, cancelled=None):
-    """Wait once for visibility, then let callers count all matches, including hidden ones."""
-    if not timeout_s or target.count() > 1:
+def wait_for_target(target, timeout_s, cancelled=None, *, replay=False):
+    """Live inspection shows duplicates immediately. Replays may still be transitioning."""
+    if not timeout_s:
+        return
+    if replay:
+        timeout_s = wait_for_single(target, timeout_s * 1000, cancelled=cancelled, required=False) / 1000
+    elif target.count() > 1:
         return
     deadline = time.monotonic() + timeout_s
     while (remaining := deadline - time.monotonic()) > 0:
@@ -108,7 +113,7 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bou
         expect(page).to_have_url(step.value, timeout=timeout_ms)
         return
     if step.action == "goto":
-        page.goto(step.value, wait_until="domcontentloaded", timeout=timeout_ms)
+        open_page(page, step.value, timeout_ms)
         return
     if step.action == "link_destination":
         raise LinkVisitError("Проверка адреса требует результата предыдущего клика.")
@@ -250,7 +255,8 @@ def failure_parameters(page, step):
 
 
 def sequence(page, case, records, initialize=False, *, cancelled=None, project_dir=None, waits, precondition=False,
-             on_fill=None, on_active_page=None, known_pages=()):
+             on_fill=None, on_active_page=None, known_pages=(), documents=None):
+    documents = documents or DocumentResponses(page.context, page)
     navigation_s = waits.precondition_timeout_s if precondition else waits.navigation_timeout_s
     opens_page = bool(case.steps and case.steps[0].action == "goto")
     if initialize and not opens_page:
@@ -260,7 +266,7 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
             records.append(row)
             apply_step(page, navigation, timeout_ms=navigation_s * 1000)
             row["status"] = "passed"
-        except BrowserError as exc:
+        except (BrowserError, StandHttpError) as exc:
             message = step_error(exc, navigation, navigation_s)
             row.update(status="failed",statusDetails={"message":message})
             return None, message
@@ -285,9 +291,15 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
         try:
             if tabs and step.action != "switch_to_popup":
                 tabs.check(page)
+            timeout_ms = timeout_s * 1000
+            if step.locator and step.action != "link_destination":
+                target = locate(page, step.locator)
+                if step.action == "nonempty_text":
+                    target = target.filter(visible=True)
+                timeout_ms = wait_for_single(target, timeout_ms, cancelled=cancelled)
             if step.action == "click" and index + 1 < len(case.steps) and case.steps[index+1].action == "switch_to_popup":
                 tabs = tabs or TabNavigation(page, replay_stand, known=known_pages, on_active_page=on_active_page)
-                tabs.click(page, locate(page, step.locator), navigation_s*1000, timeout_s*1000, cancelled)
+                tabs.click(page, target, navigation_s*1000, timeout_ms, cancelled)
             elif step.action == "switch_to_popup":
                 page = tabs.enter(page, navigation_s*1000, cancelled)
             elif step.action == "return_to_opener":
@@ -296,16 +308,16 @@ def sequence(page, case, records, initialize=False, *, cancelled=None, project_d
                 destination.check(step.value)
             elif (step.action == "click" and index + 1 < len(case.steps)
                   and case.steps[index+1].action == "link_destination"):
-                destination = click_and_observe(page, locate(page, step.locator), timeout_ms=navigation_s*1000,
-                                                click_timeout_ms=timeout_s*1000)
+                destination = click_and_observe(page, target, timeout_ms=navigation_s*1000, click_timeout_ms=timeout_ms)
             elif step.action == "goto" and step.wait_for_content:
                 open_guided_page(page, step.value, timeout_s*1000, cancelled=cancelled)
             elif step.wait_for_content:
-                click_and_wait_for_content(page, locate(page, step.locator), navigation_s*1000,
-                                           click_timeout_ms=timeout_s*1000, cancelled=cancelled)
+                click_and_wait_for_content(page, target, navigation_s*1000,
+                                           click_timeout_ms=timeout_ms, cancelled=cancelled)
             else:
-                apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_s * 1000,
+                apply_step(page, step, project_dir=project_dir, stand=case.url, timeout_ms=timeout_ms,
                            on_fill=on_fill)
+            documents.check(page)
         except (BrowserError, AssertionError, RuntimeError, ValueError) as exc:
             message = str(exc) if type(exc) is ValueError else step_error(exc, step, timeout_s)
             row.update(status="failed", statusDetails={"message":message})
@@ -342,14 +354,15 @@ def write_case_result(results, summary, start, attachments=()):
     write_json(results / (uid + "-result.json"), result)
 
 
-def run_fixture(page, condition, records, *, before, initialize, project_dir, waits, on_active_page=None, known_pages=()):
+def run_fixture(page, condition, records, *, before, initialize, project_dir, waits, on_active_page=None, known_pages=(),
+                documents=None):
     label = "Предусловие" if before else "Постусловие"
     fixture = {"name": f"{label}: {condition.name}", "stage": "finished", "start": now(), "steps": []}
     records.append(fixture)
     try:
         failure = sequence(page, condition, fixture["steps"], initialize=initialize,
                            project_dir=project_dir, waits=waits, precondition=before,
-                           on_active_page=on_active_page, known_pages=known_pages)
+                           on_active_page=on_active_page, known_pages=known_pages, documents=documents)
     except (BrowserError, AssertionError, RuntimeError) as exc:
         failure = (None, step_error(exc, None))
     fixture.update(stop=now(), status="failed" if failure else "passed")
@@ -395,6 +408,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 before_rows, after_rows, steps, attachments = [], [], [], []
                 start = now()
                 context, page = select_page(browser, video_dir, waits=waits, display=display)
+                documents = DocumentResponses(context, page)
                 visited_pages = {page}
                 def activate(new_page):
                     nonlocal page
@@ -408,13 +422,15 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                     for index, condition in enumerate(before):
                         failed_phase = "precondition"
                         failure = run_fixture(page, condition, before_rows, before=True, initialize=index == 0,
-                                              project_dir=project_dir, waits=waits, on_active_page=activate, known_pages=visited_pages)
+                                              project_dir=project_dir, waits=waits, on_active_page=activate, known_pages=visited_pages,
+                                              documents=documents)
                         if failure:
                             break
                     if not failure:
                         failed_phase = "test"
                         failure = sequence(page, case, steps, initialize=not before or page.url == "about:blank",
-                                           project_dir=project_dir, waits=waits, on_active_page=activate, known_pages=visited_pages)
+                                           project_dir=project_dir, waits=waits, on_active_page=activate, known_pages=visited_pages,
+                                           documents=documents)
                 except (BrowserError, AssertionError, RuntimeError) as exc:
                     failure = (None, step_error(exc, None))
                 finally:
@@ -436,7 +452,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                         for condition in after:
                             failed_after = run_fixture(page, condition, after_rows, before=False,
                                                        initialize=page.url == "about:blank", project_dir=project_dir, waits=waits,
-                                                       on_active_page=activate, known_pages=visited_pages)
+                                                       on_active_page=activate, known_pages=visited_pages, documents=documents)
                             if failed_after:
                                 failure_screenshot(after_rows[-1]["steps"])
                                 if not failure:
@@ -487,7 +503,7 @@ def verify_locator(url, locator, prefs):
                 if response is None or response.status >= 400:
                     return {"matches":None, "visible":False}
                 candidate = locate(page, locator)
-                wait_for_target(candidate, prefs.locator_timeout_s)
+                wait_for_target(candidate, prefs.locator_timeout_s, replay=True)
                 total = candidate.count()
                 return {"matches":total, "visible":total == 1 and candidate.is_visible()}
             finally:

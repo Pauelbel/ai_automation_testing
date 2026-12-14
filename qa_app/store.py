@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from .schema import BrowserSettings, Scenario
+from .schema import BrowserSettings, CasePatch, Scenario
 from .manual import revision, snapshot_hash
 from .passwords import seal, seal_variable, unseal_variable
 
@@ -15,6 +15,10 @@ from .passwords import seal, seal_variable, unseal_variable
 # the role and group fields existed.
 CASE_ROLE = "coalesce(json_extract(content, '$.role'), 'test')"
 CASE_FOLDER = "json_extract(content, '$.group')"
+
+
+class CaseConflict(ValueError):
+    pass
 
 
 class ProjectConditions:
@@ -378,6 +382,24 @@ class Store:
                 if dependency == key or not row or row[0] != role:
                     raise ValueError("Выбранное условие не найдено или имеет другой тип.")
 
+    @staticmethod
+    def _apply_patch(current, patch):
+        fields = patch.changes.model_fields_set
+        if any(getattr(current, field) != getattr(patch.previous, field) for field in fields):
+            if fields.isdisjoint({"name", "url", "steps"}):
+                raise CaseConflict("Условия или расположение сценария уже изменились. "
+                                   "Обнови страницу и повтори действие.")
+            raise CaseConflict("Это поле уже изменили в другой вкладке. Изменения не сохранены. "
+                               "Скопируй правки и обнови страницу.")
+        data = current.model_dump()
+        for field in fields:
+            data[field] = getattr(patch.changes, field)
+        # Rebuild the legacy aliases even when the user clears the last assignment.
+        for role in ("precondition", "postcondition"):
+            if role + "s" in fields:
+                data.pop(role, None)
+        return Scenario.model_validate(data)
+
     def edit_case(self, key, fields):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -385,7 +407,7 @@ class Store:
             if not row:
                 raise KeyError(key)
             previous = Scenario.model_validate_json(row[0])
-            case = fields.resolve_edit(previous)
+            case = self._apply_patch(previous, fields) if isinstance(fields, CasePatch) else fields.resolve_edit(previous)
             self._validate_case_links(db, case, key)
             if previous.role != case.role:
                 self._protect_assignments(db, key, previous.role)

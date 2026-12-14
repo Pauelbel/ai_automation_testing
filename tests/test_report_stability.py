@@ -15,6 +15,20 @@ from qa_app.schema import Scenario, WaitSettings
 URL = "http://127.0.0.1:8765/demo"
 
 
+@pytest.mark.parametrize("status", [404, 503])
+def test_opening_error_document_stops_before_header_check(status):
+    page = Mock()
+    page.goto.return_value.status = status
+    case = Scenario(name="Проверка шапки", url=URL, steps=[
+        {"action":"visible", "title":"Шапка", "locator":{"by":"css", "value":"header"}}
+    ])
+    rows = []
+    _, message = sequence(page, case, rows, waits=WaitSettings(), initialize=True)
+    assert f"HTTP {status}" in message
+    assert len(rows) == 1 and rows[0]["status"] == "failed"
+    page.locator.assert_not_called()
+
+
 def test_http_error_is_preserved_in_failed_step():
     case = Scenario(name="Стенд", url=URL, steps=[
         {"action":"goto", "title":"Открыть стенд", "value":URL, "wait_for_content":True}
@@ -46,8 +60,10 @@ def interrupted_run(tmp_path, template):
         }).raise_for_status().json()["id"] for name, tag in [
             ("Первый", "fast"), ("Прерванный", "slow"), ("Ожидает", "queued")
         ]]
+        page = Mock()
+        page.goto.return_value.status = 200
         with patch("qa_app.execution.sync_playwright"), patch("qa_app.execution.launch_browser"), \
-             patch("qa_app.execution.select_page", side_effect=[(Mock(), Mock()), BrowserError("private")]), \
+             patch("qa_app.execution.select_page", side_effect=[(Mock(), page), BrowserError("private")]), \
              patch("qa_app.main.render_report"):
             run = client.post("/api/runs", json={"tests":ids}).raise_for_status().json()
         assert [test["case_id"] for test in run["tests"]] == ids[:2]

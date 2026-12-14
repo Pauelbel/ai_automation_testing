@@ -2,7 +2,7 @@
 from time import monotonic
 from urllib.parse import urldefrag
 
-from playwright.sync_api import Error as BrowserError
+from playwright.sync_api import Error as BrowserError, expect
 
 from .schema import origin
 
@@ -17,6 +17,34 @@ class StandHttpError(ValueError):
     def __init__(self, status, message=None):
         self.http_status = status
         super().__init__(message or f"Стенд вернул HTTP {status}.")
+
+
+def open_page(page, url, timeout_ms):
+    """Check the final document, not redirects, images or background requests."""
+    response = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+    if response is not None and response.status >= 400:
+        raise StandHttpError(response.status)
+
+
+def wait_for_single(locator, timeout_ms, *, cancelled=None, required=True):
+    """Spend part of the step budget waiting for a unique target. Never retry an action."""
+    deadline = monotonic() + timeout_ms / 1000
+    while (count := locator.count()) != 1:
+        if cancelled and cancelled():
+            raise ValueError("Ожидание остановлено пользователем.")
+        remaining = (deadline - monotonic()) * 1000
+        if remaining <= 0:
+            if not required:
+                return 0
+            problem = f"Локатор нашёл несколько элементов. Совпадений: {count}." if count else "Элемент не найден."
+            raise ValueError(f"Время ожидания шага истекло ({timeout_ms / 1000:g} с). {problem} "
+                             "Проверьте локатор и раздел «Настройки → Браузеры → Ожидания».")
+        try:
+            expect(locator).to_have_count(1, timeout=max(1, min(remaining, 400) if cancelled else remaining))
+        except AssertionError:
+            # Recheck the count at the deadline and between cancellation checks.
+            continue
+    return max(1, int((deadline - monotonic()) * 1000))
 
 
 class DocumentResponses:

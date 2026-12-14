@@ -42,49 +42,50 @@ def _locator(loc):
 
 def _command(step, following, variable, stand, before):
     action = step.action
-    target = _locator(step.locator) if step.locator else "page"
     nav = "run.precondition_ms" if before else "run.navigation_ms"
-    click = "run.precondition_ms" if before else "run.action_ms"
     check = "run.precondition_ms" if before else "run.assertion_ms"
     if action == "goto":
         if step.wait_for_content:
             return f"open_guided_page(page, {step.value!r}, {nav})"
-        return f"page.goto({step.value!r}, wait_until='domcontentloaded', timeout={nav})"
+        return f"open_page(page, {step.value!r}, {nav})"
     if action == "switch_to_popup":
         return f"page = tabs.enter(page, {nav})"
     if action == "return_to_opener":
         return f"page = tabs.back(page, {nav})"
     if action == "link_destination":
         return f"destination.check({step.value!r})"
+    if action == "has_url":
+        return f"expect(page).to_have_url({step.value!r}, timeout={check})"
     if action == "click" and following == "switch_to_popup":
-        return f"tabs.click(page, {target}, {nav}, {click})"
+        return f"tabs.click(page, target, {nav}, remaining_ms)"
     if action == "click" and following == "link_destination":
-        return f"destination = click_and_observe(page, {target}, {nav}, click_timeout_ms={click})"
+        return f"destination = click_and_observe(page, target, {nav}, click_timeout_ms=remaining_ms)"
     if step.wait_for_content:
-        return f"click_and_wait_for_content(page, {target}, {nav}, click_timeout_ms={click})"
+        return f"click_and_wait_for_content(page, target, {nav}, click_timeout_ms=remaining_ms)"
     if action == "nonempty_text":
-        return f"expect_nonempty_text({target}, timeout_ms={check})"
+        return "expect_nonempty_text(target, timeout_ms=remaining_ms)"
     if action in ASSERTIONS:
         value = f"{step.value!r}, " if step.value is not None else ""
-        return f"expect({target}).{ASSERTIONS[action]}({value}timeout={check})"
+        return f"expect(target).{ASSERTIONS[action]}({value}timeout=remaining_ms)"
     if variable:
         expected = origin(step.input_origin or stand)
-        return f"fill_from_env({target}, {variable!r}, {expected!r}, {click})"
+        return f"fill_from_env(target, {variable!r}, {expected!r}, remaining_ms)"
     if action not in {"fill", "check", "uncheck", "click", "press", "select_option"}:
         raise ValueError("Неизвестное действие сценария.")
     args = [] if step.value is None else [repr(step.value)]
-    if before:
-        args.append(f"timeout={click}")
-    return f"{target}.{action}({', '.join(args)})"
+    args.append("timeout=remaining_ms")
+    return f"target.{action}({', '.join(args)})"
 
 
 def _activity_source(waits, tabs):
-    parts = ["from time import monotonic"]
-    if tabs or "click" in waits:
-        parts.append("from playwright.sync_api import Error as BrowserError")
+    parts = ["from time import monotonic\nfrom urllib.parse import urldefrag",
+             "from playwright.sync_api import Error as BrowserError, expect"]
     if "goto" in waits:
-        parts += ["from .schema import origin", getsource(page_activity.StandHttpError),
-                  getsource(page_activity.open_guided_page)]
+        parts.append("from .schema import origin")
+    parts += [getsource(page_activity.StandHttpError), getsource(page_activity.DocumentResponses),
+              getsource(page_activity.open_page), getsource(page_activity.wait_for_single)]
+    if "goto" in waits:
+        parts.append(getsource(page_activity.open_guided_page))
     if tabs or "click" in waits:
         parts += [f"QUIET_SECONDS = {page_activity.QUIET_SECONDS!r}\nBUSY = {page_activity.BUSY!r}",
                   getsource(page_activity.PageActivity)]
@@ -167,7 +168,7 @@ class _Suite:
         opens = case.steps[0].action == "goto"
         if not opens:
             nav = "run.precondition_ms" if before else "run.navigation_ms"
-            goto = f"page.goto({case.url!r}, wait_until='domcontentloaded', timeout={nav})"
+            goto = f"open_page(page, {case.url!r}, {nav})"
             if setup or case.role != "test":
                 guard = "initialize" if before else "page.url == 'about:blank'"
                 lines.extend([f"    if {guard}:", f"        {goto}"])
@@ -190,7 +191,14 @@ class _Suite:
             if not tabs and following == "switch_to_popup":
                 lines.append("    tabs = TabNavigation(page, stand, known=run.pages, on_active_page=run.activate)")
                 tabs = True
+            if step.locator and step.action != "link_destination":
+                budget = "run.assertion_ms" if step.action in ASSERTIONS or step.action == "nonempty_text" else "run.action_ms"
+                target = "target.filter(visible=True)" if step.action == "nonempty_text" else "target"
+                lines.append(f"    target = {_locator(step.locator)}")
+                lines.append(f"    remaining_ms = wait_for_single({target}, {'run.precondition_ms' if before else budget})")
             lines.append("    " + _command(step, following, variable, case.url, before))
+            if step.action not in ("goto", "link_destination"):
+                lines.append("    run.documents.check(page)")
         return "\n".join(lines)
 
     def sources(self):
@@ -207,8 +215,8 @@ class _Suite:
         if self.credentials:
             files["support/credentials.py"] = _template("credentials.py")
             imports.append("from support.credentials import fill_from_env")
-        if self.waits or tabs:
-            files["support/page_activity.py"] = _activity_source(self.waits, tabs)
+        files["support/page_activity.py"] = _activity_source(self.waits, tabs)
+        imports.append("from support.page_activity import open_page, wait_for_single")
         if "goto" in self.waits:
             imports.append("from support.page_activity import open_guided_page")
         if "click" in self.waits:

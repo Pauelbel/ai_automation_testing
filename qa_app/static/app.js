@@ -633,11 +633,20 @@ q('operation-form').addEventListener('submit',async event=>{
   }catch(error){q('operation-error').textContent=error.message;q('operation-error').hidden=false;}
   finally{submit.disabled=false;}
 });
+function patchCase(entry,changes){
+  const previous=Object.fromEntries(Object.keys(changes).map(field=>[field,entry[field]]));
+  return api('/api/cases/'+entry.id,'PATCH',{previous,changes});
+}
+function saveEditedFields(entry,values){
+  const changes=Object.fromEntries(Object.entries(values).filter(([field,value])=>
+    JSON.stringify(value)!==JSON.stringify(entry[field])));
+  return Object.keys(changes).length?patchCase(entry,changes):api('/api/cases/'+entry.id);
+}
 function conditionScope(entry){
   const input=selectField({selected:'Для выбранных тестов',all:'Для всех тестов проекта'},entry.scope||'selected',
     ()=>work(async()=>{
       input.disabled=true;
-      try{const {id,...data}=entry;await api('/api/cases/'+id,'PUT',{...data,scope:input.value});await loadCases();}
+      try{await patchCase(entry,{scope:input.value});await loadCases();}
       finally{input.disabled=false;input.value=entry.scope||'selected';}
     })());
   input.className='case-condition';input.setAttribute('aria-label','Область действия для '+entry.name);return input;
@@ -669,13 +678,13 @@ function appendCondition(meta,entry,role,title){
   group.append(select);
   select.addEventListener('change',work(async()=>{
     if(select.value===current)return;
-    const {id,...data}=entry, row=select.closest('tr');
+    const row=select.closest('tr');
     row.inert=true;
     try {
       const ids=assignedIds(entry,role).filter(id=>inherited.some(x=>x.id===id));
       if(select.value)ids.push(select.value);
-      const updated=await api('/api/cases/'+id,'PUT',{...data,[role]:ids[0]||null,[role+'s']:ids});
-      Object.assign(entry,updated);paintCases();
+      await patchCase(entry,{[role+'s']:ids});
+      await loadCases();
       notice(title+(select.value?' сохранено.':' снято.'));
     }catch(error){
       select.value=current;throw error;
@@ -695,10 +704,9 @@ const moveDialog=q('move-case');
 let draggedCase=null;
 async function moveCase(entry,role,heading){
   if(!cases.includes(entry)||entry.role===role)return;
-  const {id,...data}=entry;
-  await api('/api/cases/'+id,'PUT',{...data,role,precondition:null,postcondition:null,preconditions:[],postconditions:[],
+  await patchCase(entry,{role,preconditions:[],postconditions:[],
     scope:'selected',group:role==='test'?namedFolder():null});
-  selected.delete(id);
+  selected.delete(entry.id);
   await loadCases();
   notice('Сценарий перенесён в таблицу «'+heading+'».');
 }
@@ -1241,6 +1249,7 @@ stepDialog.addEventListener('close',()=>{
 });
 editor.addEventListener('close',()=>{
   if(editor.open)return;
+  editorSource=null;
   locatorDialog.close();
   stepDialog.close();
 });
@@ -1288,8 +1297,10 @@ function paintSteps(){
   root.replaceChildren(steps.length?wrap:el('p','Добавь первый шаг теста.','case-section-note'));
   syncDraftSteps();
 }
+let editorSource=null;
 function edit(current, {draft=false}={}){
   active=current?.id??null;
+  editorSource=active?current:null;
   q('case-name').value=current?.name??'';q('case-url').value=current?.url??demoUrl;
   steps=current?structuredClone(current.steps):[newStep()];
   setEditorMode(draft?'draft':'case',current);
@@ -1326,19 +1337,23 @@ q('edit-case').addEventListener('submit',work(async()=>{
     const invalid=steps.findIndex((s,i)=>s.action==='link_destination'&&
       (steps[i-1]?.action!=='click'||!sameLocator(steps[i-1].locator,s.locator)));
     if(invalid>=0)throw Error('Шаг '+(invalid+1)+' с проверкой адреса должен идти сразу после клика по той же ссылке.');
-    const saved=mode==='draft'?recordingDraft:cases.find(x=>x.id===active);
-    const {id,...original}=saved||{};
-    const data={...original,name:q('case-name').value.trim(),url:q('case-url').value.trim(),steps};
+    const data={name:q('case-name').value.trim(),url:q('case-url').value.trim(),steps};
     if(mode==='draft'){
-      await api('/api/recording/save','POST',data);
+      const {id,...original}=recordingDraft;
+      await api('/api/recording/save','POST',{...original,...data});
     }else if(mode==='capture'){
       await api('/api/recording/finish','POST',{name:data.name});
+    }else if(active){
+      await saveEditedFields(editorSource,data);
     }else{
-      await api(active?'/api/cases/'+active:'/api/cases',active?'PUT':'POST',data);
+      await api('/api/cases','POST',data);
     }
     const keepManual=mode==='case'&&manuals.hasDraft();
-    if(keepManual)q('manual-origin').textContent='Автотест · '+data.name;
-    if(!keepManual)editor.close();
+    if(keepManual){
+      // The editor stays open. Compare the next edit with the fields still on screen.
+      editorSource={...editorSource,...data,steps:structuredClone(steps)};
+      q('manual-origin').textContent='Автотест · '+data.name;
+    }else editor.close();
     if(mode!=='case'){recordingState='idle';resetLive();}
     await loadCases();
     notice(keepManual?'Автотест сохранён. В ручном тест-кейсе остались несохранённые изменения.':'Тест сохранён.');
@@ -2845,10 +2860,7 @@ q('apply-code').addEventListener('click',async()=>{
     const result=await api('/api/code/steps','POST',{source:codeSource.value,url:entry.url,
       live:mode==='live',version:mode==='live'?codeSession.version:undefined,originals:mode==='live'?[]:entry.steps});
     if(mode==='saved'){
-      const {id,...data}=entry;
-      const {id:latestId,...latest}=await api('/api/cases/'+id);
-      if(latestId!==id||JSON.stringify(latest)!==JSON.stringify(data))throw Error('Тест изменился. Скопируй правки и открой тест заново.');
-      const saved=await api('/api/cases/'+id,'PUT',{...data,steps:result.steps});
+      const saved=await saveEditedFields(entry,{steps:result.steps});
       await loadCases();
       showCode(saved);
       q('code-hint').textContent='Изменения сохранены. Шаги теста обновлены.';
