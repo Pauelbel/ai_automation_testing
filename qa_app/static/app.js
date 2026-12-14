@@ -610,22 +610,23 @@ function appendCondition(meta,entry,role,title){
     const shared=el('span',title+': '+inherited.map(c=>c.name).join(', '),'case-inherited');
     shared.append(' ',el('span','Наследуется от проекта','case-source'));
     group.append(shared);
-  }else if(assigned.length)group.append(el('span',title+':'));
+  }
   if(!choices.length)return;
+  group.append(el('span',inherited.length?'Дополнительно:':title+':'));
   const select=el('select',null,'case-condition');
   select.setAttribute('aria-label',title+' для '+entry.name);
-  if(assigned.length>1)select.append(option('multiple',assigned[0].name+' +'+(assigned.length-1)));
-  else{
-    const empty=assigned.length?'Снять назначение':inherited.length?'Добавить':title;
-    select.append(option('',empty),...choices.map(x=>option(x.id,x.name)));
+  select.append(option('','Нет'),...choices.map(x=>option(x.id,x.name)));
+  if(assigned.length>1){
+    const summary=option('multiple',assigned[0].name+' +'+(assigned.length-1));
+    summary.hidden=true;
+    select.append(summary);
   }
-  select.append(option('manage','Назначить или снять…'));
   const current=assigned.length>1?'multiple':assigned[0]?.id||'';
   select.value=current;
   select.title=title+(assigned.length?': '+assigned.map(c=>c.name).join(', '):'');
   group.append(select);
   select.addEventListener('change',work(async()=>{
-    if(select.value==='manage'){openOperation('assign',[entry.id]);select.value=current;return;}
+    if(select.value===current)return;
     const {id,...data}=entry, row=select.closest('tr');
     row.inert=true;
     try {

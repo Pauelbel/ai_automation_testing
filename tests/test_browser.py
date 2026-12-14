@@ -652,7 +652,9 @@ def test_long_conditions_fit_under_the_test_name(server):
         page.goto(base + "/#tests")
         info = page.locator("#cases .case-info")
         expect(info.locator(".case-inherited")).to_have_text("Предусловие: Вход Наследуется от проекта")
-        expect(info.get_by_role("combobox", name="Предусловие для Карточка заказа")).to_have_value(other)
+        picker = info.get_by_role("combobox", name="Предусловие для Карточка заказа")
+        expect(picker).to_have_value(other)
+        expect(picker.locator("option")).to_have_text(["Нет", long_name])
         expect(info.get_by_role("combobox", name="Постусловие для Карточка заказа")).to_have_attribute(
             "title", "Постусловие: Убрать товар, Выйти")
         expect(page.locator("#cases .case-status")).to_have_text("В очереди")
@@ -661,6 +663,17 @@ def test_long_conditions_fit_under_the_test_name(server):
             assert page.locator(".case-grid").evaluate_all("grids => grids.every(g => g.scrollWidth <= g.clientWidth)")
             assert page.locator(".case-condition").evaluate_all("""fields => fields.every(field =>
                 field.scrollHeight <= field.clientHeight + 1 && field.scrollWidth <= field.clientWidth + 1)""")
+
+        picker.select_option(label="Нет")
+        expect(page.get_by_text("Предусловие снято.", exact=True)).to_be_visible()
+        expect(page.locator("#folder-operation")).to_be_hidden()
+        page.reload()
+        expect(picker).to_have_value("")
+        expect(picker.locator("option:checked")).to_have_text("Нет")
+        expect(info.locator(".case-inherited")).to_have_text("Предусловие: Вход Наследуется от проекта")
+        saved = page.request.get(base + "/api/cases/" + key).json()
+        assert saved["preconditions"] == [shared]
+        assert saved["postconditions"] == [first, second]
 
 
 def test_table_shows_folder_and_live_test_results(server):
@@ -2326,12 +2339,26 @@ def test_test_properties_code_and_browser_settings(server):
             expect(test_table.get_by_role("checkbox",name="Выбрать "+scenario["name"],exact=True)).to_be_visible()
             info = test_table.locator(".case-info")
             picker = info.get_by_role("combobox",name="Предусловие для "+scenario["name"],exact=True)
+            post = info.get_by_role("combobox",name="Постусловие для "+scenario["name"],exact=True)
+            for select, condition in ((picker, before), (post, after)):
+                expect(select.locator("option")).to_have_text(["Нет", condition["name"]])
+                expect(select).to_have_value("")
+                expect(select.locator("option:checked")).to_have_text("Нет")
             picker.select_option(before["id"])
             expect(page.get_by_text("Предусловие сохранено.")).to_be_visible()
             assert next(item for item in client.get("/api/cases").json() if item["id"]==scenario["id"])["role"] == "test"
             page.reload()
             expect(picker).to_have_value(before["id"])
-            post = info.get_by_role("combobox",name="Постусловие для "+scenario["name"],exact=True)
+            post.select_option(after["id"])
+            expect(page.get_by_text("Постусловие сохранено.")).to_be_visible()
+            expect(post.locator("option")).to_have_text(["Нет", after["name"]])
+            post.select_option(label="Нет")
+            expect(page.get_by_text("Постусловие снято.", exact=True)).to_be_visible()
+            expect(page.locator("#folder-operation")).to_be_hidden()
+            page.reload()
+            expect(post).to_have_value("")
+            expect(post.locator("option:checked")).to_have_text("Нет")
+            expect(picker).to_have_value(before["id"])
             post.select_option(after["id"])
             expect(page.get_by_text("Постусловие сохранено.")).to_be_visible()
             page.reload()
