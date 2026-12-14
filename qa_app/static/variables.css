@@ -1,13 +1,17 @@
-#variables { container-type: inline-size }
-#variables p:empty { display: none }
-#variable-form h3, #variable-list strong { overflow-wrap: anywhere }
-.variable-fields {
-  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)) auto;
-  align-items: end; gap: var(--control-gap); margin-top: 12px;
+#variables .panel { container-type: inline-size }
+#variable-status:empty, #variable-list:empty { display: none }
+#variable-heading, #variable-list strong { overflow-wrap: anywhere }
+#variable-retry { display: block; margin: 12px 0 0 auto }
+#variables :is(.stand-row,.variable-fields) {
+  display: grid; grid-template-columns: calc((100% - 12px) / 3) minmax(0,1fr);
+  align-items: end; gap: 8px 12px; margin-top: 10px;
 }
-.variable-fields label { margin: 0; min-width: 0 }
-.variable-fields input { min-width: 0; width: 100%; font-weight: 400 }
-#variable-usage { font-size: 13px; margin: 8px 0 0 }
+#variables #additional-urls .stand-row {
+  grid-template-columns: calc((100% - 12px) / 3) minmax(0,1fr) auto;
+  border-top: 1px solid var(--line); padding-top: 10px;
+}
+#variables label { margin: 0 }
+#variable-usage { display: block; margin-top: 6px }
 #variable-list { margin: 6px 0 0; padding: 0; list-style: none }
 #variable-list li {
   display: grid; grid-template-columns: minmax(0,1fr) auto;
@@ -16,10 +20,12 @@
 #variable-list li + li { border-top: 1px solid var(--line) }
 #variable-list small { display: block; font-size: 13px }
 #variable-list button { font-size: 13px }
-@container (max-width: 600px) {
-  .variable-fields { grid-template-columns: minmax(0,1fr) }
+@container (max-width: 560px) {
+  #variables :is(.stand-row,.variable-fields),#variables #additional-urls .stand-row { grid-template-columns: minmax(0,1fr) }
+  .stand-row button { justify-self: end }
 }
 @container (max-width: 420px) {
   #variable-list li { grid-template-columns: minmax(0,1fr) }
+  #variable-list .row { justify-content: flex-end }
   #variables button { min-height: 38px }
 }

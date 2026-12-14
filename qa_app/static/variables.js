@@ -14,38 +14,12 @@ function setupVariables(){
     return button;
   }
 
-  const title=el('h2','Переменные проекта');
-  title.id='variables-title';
-  const intro=el('p','Выбери переменную вручную в шаге «Заполнить». При запуске подставится её текущее значение.');
-  const form=el('form',null,'panel model');
-  form.id='variable-form';form.autocomplete='off';
-  const heading=el('h3');
-  heading.id='variable-heading';
-  form.setAttribute('aria-labelledby',heading.id);
-  const fields=el('div',null,'variable-fields');
-  const name=el('input'), value=el('input');
-  Object.assign(name,{id:'variable-name',required:true,maxLength:64,spellcheck:false,autocomplete:'off'});
-  Object.assign(value,{id:'variable-value',type:'password',maxLength:2048,autocomplete:'new-password'});
-  const nameLabel=el('label','Название'), valueLabel=el('label'), valueTitle=el('span');
-  nameLabel.append(name);valueLabel.append(valueTitle,value);
-  const usage=el('p');
-  usage.id='variable-usage';usage.setAttribute('aria-live','polite');
-  value.setAttribute('aria-describedby',usage.id);
-  const actions=el('div',null,'row'), save=el('button');
-  save.id='variable-save';save.type='submit';
-  const cancel=control('Отмена',()=>{edit();name.focus();});
-  cancel.id='variable-cancel';
-  actions.append(save,cancel);
-  fields.append(nameLabel,valueLabel,actions);
-  form.append(heading,fields,usage);
-
-  const listTitle=el('h3','Сохранённые переменные'), list=el('ul');
-  listTitle.id='variable-list-title';
-  list.id='variable-list';list.setAttribute('aria-labelledby',listTitle.id);
-  const status=el('p'), retry=control('Повторить',load);
-  status.setAttribute('role','status');
-  root.append(title,intro,form,listTitle,status,retry,list);
-
+  const form=q('variable-form'), heading=q('variable-heading'), usage=q('variable-usage');
+  const name=q('variable-name'), value=q('variable-value'), valueTitle=q('variable-value-title');
+  const save=q('variable-save'), cancel=q('variable-cancel'), list=q('variable-list');
+  const status=q('variable-status'), retry=q('variable-retry');
+  cancel.onclick=()=>{edit();name.focus();};
+  retry.onclick=load;
   function describe(item){
     if(!item){
       usage.textContent='После сохранения значение будет скрыто.';
@@ -60,7 +34,7 @@ function setupVariables(){
     editing=item?.id??null;
     name.value=item?.name??'';name.setCustomValidity('');
     value.value='';value.required=!item;
-    heading.textContent=item?'Изменить «'+item.name+'»':'Новая переменная';
+    heading.textContent=item?'Изменить «'+item.name+'»':'Переменные проекта';
     valueTitle.textContent=item?'Новое значение':'Значение';
     save.textContent=item?'Сохранить':'Добавить';
     cancel.hidden=!item;

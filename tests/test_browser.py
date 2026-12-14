@@ -802,7 +802,7 @@ def test_recording_uses_selected_project_url(server, with_conditions):
         expect(page.get_by_label("Название дополнительного стенда")).to_have_value("Приёмка")
         for width in (390, 1440):
             page.set_viewport_size({"width":width, "height":900})
-            assert page.locator("#project-config").bounding_box()["width"] == pytest.approx(
+            assert page.locator("#variables .panel").bounding_box()["width"] == pytest.approx(
                 page.locator("#variables").bounding_box()["width"], abs=1)
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.get_by_role("link", name="Тесты", exact=True).click()

@@ -2270,8 +2270,8 @@ q('review-suggestion').addEventListener('click',()=>{
   notice('Локатор подставлен в редактор. Чтобы применить его, сохрани тест.');
 });
 function promptEditor(item){
-  const form=el('form',null,'prompt-editor');
-  const title=el('h2',item.title), description=el('p',item.description);
+  const form=el('form',null,'prompt-editor settings-section');
+  const title=el('h2',item.title), description=el('small',item.description);
   title.id='prompt-'+item.key;description.id=title.id+'-description';
   form.setAttribute('aria-labelledby',title.id);
   const input=el('textarea');
@@ -2280,12 +2280,13 @@ function promptEditor(item){
   input.value=item.text;input.required=true;input.maxLength=16000;input.spellcheck=false;
   input.rows=item.key==='live'?12:7;
   const status=el('small');status.setAttribute('role','status');
-  const controls=el('div',null,'topline prompt-actions');
-  const reset=button('Вернуть исходный текст',()=>{input.value=item.default;input.scrollTop=0;update();},'text-button');
+  const heading=el('div',null,'topline settings-heading');
+  const reset=button('Вернуть исходный текст',()=>{input.value=item.default;input.scrollTop=0;update();});
   const cancel=button('Отменить',()=>{input.value=item.text;update();});
   const save=el('button','Сохранить');save.type='submit';
-  const actions=el('div',null,'row');actions.append(cancel,save);
-  controls.append(reset,actions);
+  const buttons=el('div',null,'row');buttons.append(cancel,save);
+  const actions=el('div',null,'row settings-actions');actions.append(status,buttons);
+  heading.append(title,reset);
   function update(){
     const changed=input.value!==item.text;
     save.disabled=!changed||!input.value.trim();
@@ -2304,13 +2305,12 @@ function promptEditor(item){
     }finally{input.readOnly=false;update();}
     status.textContent='Сохранено. Изменения применятся при следующем запросе.';
   }));
-  form.append(title,description,input,controls,status);
+  form.append(heading,description,input,actions);
   update();
   return form;
 }
 async function loadPrompts(){
   const list=q('prompt-list');
-  q('prompt-project').textContent='Проект «'+currentProject().name+'». Каждый промпт сохраняется отдельно и действует со следующего запроса к модели.';
   list.replaceChildren();
   const items=await api('/api/settings/prompts');
   list.replaceChildren(...items.map(promptEditor));

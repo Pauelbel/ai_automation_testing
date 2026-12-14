@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=73">
-<link rel="stylesheet" href="/static/variables.css?v=1">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=77">
+<link rel="stylesheet" href="/static/variables.css?v=5">
 <script defer src="/static/manual.js?v=5"></script>
-<script defer src="/static/variables.js?v=1"></script>
-<script defer src="/static/app.js?v=90"></script></head>
+<script defer src="/static/variables.js?v=2"></script>
+<script defer src="/static/app.js?v=93"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -130,7 +130,7 @@
         <small id="wait-hint">От 1 до 300 секунд. Как только условие выполнено, тест идёт дальше.</small>
         <div id="wait-fields" role="group" aria-labelledby="wait-title" aria-describedby="wait-hint"></div>
         <p id="browser-state" role="status"></p>
-        <div class="browser-settings-actions"><button id="save-browsers" type="submit">Сохранить</button></div>
+        <div class="row settings-actions"><button id="save-browsers" type="submit">Сохранить</button></div>
       </form>
     </section>
     <section id="ollama" class="view" hidden>
@@ -150,10 +150,12 @@
             </select>
           </label>
           <div id="ollama-fields" hidden>
-            <p>Выбери модель, установленную в Ollama.</p>
-            <div class="row"><select id="model-choice" aria-label="Модель Ollama"></select>
+            <label>Модель Ollama <select id="model-choice"></select></label>
+            <small>Выбери модель, установленную в Ollama.</small>
+            <div class="row settings-actions">
+              <button id="refresh-model" type="button" class="subtle">Обновить список</button>
               <button id="select-model" type="button">Сохранить модель</button>
-              <button id="refresh-model" type="button" class="subtle">Обновить список</button></div>
+            </div>
             <p id="model-state" role="status"></p>
           </div>
           <form id="ai-connection" hidden autocomplete="off">
@@ -163,11 +165,23 @@
               <button id="ai-refresh" type="button" class="subtle">Найти модели</button>
             </div>
             <small id="ai-url-help">Можно вставить полный адрес с окончанием /v1/chat/completions.</small>
-            <label class="inline" id="ai-tls-row" hidden><input type="checkbox" id="ai-verify-tls" aria-describedby="ai-tls-warning">Проверять сертификат сервера</label>
+            <label class="inline browser-switch" id="ai-tls-row" hidden>
+              <span>Проверять сертификат сервера</span>
+              <span class="switch-control">
+                <input type="checkbox" role="switch" id="ai-verify-tls" aria-describedby="ai-tls-warning">
+                <span class="switch-track" aria-hidden="true"></span>
+              </span>
+            </label>
             <small id="ai-tls-warning" role="status" hidden></small>
             <label>Ключ API (необязательно)<input id="ai-key" type="password" autocomplete="new-password" maxlength="4096" aria-describedby="ai-key-help"></label>
-            <label class="inline" id="ai-clear-row" hidden><input type="checkbox" id="ai-clear">Удалить ключ</label>
             <small id="ai-key-help">Введи ключ без Bearer. Он сохранится в зашифрованном виде для этого проекта и адреса.</small>
+            <label class="inline browser-switch" id="ai-clear-row" hidden>
+              <span>Удалить ключ</span>
+              <span class="switch-control">
+                <input type="checkbox" role="switch" id="ai-clear">
+                <span class="switch-track" aria-hidden="true"></span>
+              </span>
+            </label>
             <label for="ai-model">Имя модели</label>
             <div class="api-model-row">
               <input id="ai-model" list="ai-models" maxlength="200" placeholder="Выбери из списка или введи вручную" spellcheck="false" aria-describedby="ai-model-state">
@@ -176,56 +190,78 @@
             </div>
             <small id="ai-model-state" role="status"></small>
             <p>Проверка отправит короткую тестовую фразу. При подборе локатора модель получит данные шага или фрагмент страницы. Для ручного теста используются названия, действия, условия и тексты проверок.</p>
-            <button type="submit">Сохранить подключение</button>
+            <div class="row settings-actions"><button type="submit">Сохранить подключение</button></div>
           </form>
         </section>
       </div>
     </section>
-    <section id="prompts" class="view" hidden>
-      <p id="prompt-project"></p>
-      <div id="prompt-list"></div>
+    <section id="prompts" class="view" aria-label="Системные промпты" hidden>
+      <div id="prompt-list" class="panel model"></div>
     </section>
     <section id="variables" class="view" aria-label="Адреса стендов и переменные" hidden>
-      <h2 id="stands-title">Адреса стендов</h2>
-      <p>Выбери стартовую страницу перед записью, если в проекте несколько адресов.</p>
-      <form id="project-config" class="panel model" aria-labelledby="stands-title">
-        <div class="stand-row">
-          <label>Название основного стенда <input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка" disabled></label>
-          <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com"></label>
+      <div class="panel model">
+        <form id="project-config" aria-labelledby="stands-title">
+          <div class="topline settings-heading">
+            <h2 id="stands-title">Адреса стендов</h2>
+            <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
+          </div>
+          <small>Если адресов несколько, перед записью можно выбрать стартовую страницу.</small>
+          <div class="stand-row">
+            <label>Название основного стенда <input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка" disabled></label>
+            <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com" disabled></label>
+          </div>
+          <div id="additional-urls"></div>
+          <div class="row settings-actions"><button type="submit" id="save-project-config" disabled>Сохранить адреса</button></div>
+        </form>
+        <form id="variable-form" class="settings-section" aria-labelledby="variable-heading" autocomplete="off">
+          <h2 id="variable-heading">Переменные проекта</h2>
+          <small>Выбери переменную в шаге «Заполнить». При запуске подставится её текущее значение.</small>
+          <div class="variable-fields">
+            <label>Название <input id="variable-name" required maxlength="64" spellcheck="false" autocomplete="off"></label>
+            <label><span id="variable-value-title">Значение</span><input id="variable-value" type="password" required maxlength="2048" autocomplete="new-password" aria-describedby="variable-usage"></label>
+          </div>
+          <small id="variable-usage" aria-live="polite"></small>
+          <div class="row settings-actions">
+            <button id="variable-cancel" type="button" class="subtle" hidden>Отмена</button>
+            <button id="variable-save" type="submit">Добавить</button>
+          </div>
+        </form>
+        <div class="settings-section">
+          <h2 id="variable-list-title">Сохранённые переменные</h2>
+          <small id="variable-status" role="status"></small>
+          <button id="variable-retry" type="button" class="subtle" hidden>Повторить</button>
+          <ul id="variable-list" aria-labelledby="variable-list-title"></ul>
         </div>
-        <div id="additional-urls"></div>
-        <div class="topline">
-          <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
-          <button type="submit" id="save-project-config" disabled>Сохранить адреса</button>
-        </div>
-      </form>
+      </div>
     </section>
     <section id="reports" class="view" aria-labelledby="reports-title" hidden>
-      <h2 id="reports-title">Отчёты проекта</h2>
       <form id="report-settings" class="panel model">
-        <div class="row">
-          <label class="inline">Шаблон отчёта
-            <select id="allure-template" aria-describedby="allure-hint" disabled>
+        <h2 id="reports-title">Отчёты проекта</h2>
+        <label>Шаблон отчёта
+          <select id="allure-template" aria-describedby="allure-hint" disabled>
               <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>
               <option value="compact" data-hint="Обзор, ошибки по шагам, аналитика и вложения в одном HTML. Установка Allure не требуется.">Компактный</option>
               <option value="allure2" data-hint="Обзор в стиле Allure 2 с категориями ошибок, графиками и временной шкалой.">Allure 2</option>
               <option value="classic" data-hint="Список тестов и подробности выбранного теста рядом.">Classic</option>
               <option value="dashboard" data-hint="Сводка с диаграммами без подробных шагов. Графики истории для одного прогона пусты.">Dashboard</option>
             </select>
-          </label>
-          <button type="submit" id="save-report-settings" disabled>Сохранить</button>
-        </div>
+        </label>
         <small id="allure-hint" role="status"></small>
+        <div class="row settings-actions"><button type="submit" id="save-report-settings" disabled>Сохранить</button></div>
       </form>
     </section>
-    <section id="export" class="view panel" aria-labelledby="export-title" hidden>
-      <div class="topline">
+    <section id="export" class="view panel model" aria-labelledby="export-title" hidden>
+      <div class="topline settings-heading">
         <h2 id="export-title">Тесты Playwright</h2>
         <span id="export-count"></span>
       </div>
-      <p>В архив войдут автотесты из всех папок проекта, их предусловия, постусловия и настройки запуска. В README есть команды для установки зависимостей и запуска через pytest без платформы.</p>
-      <p>Перед передачей проверь адреса стендов и тестовые данные в коде. Защищённые пароли и значения переменных получатель задаёт на своём компьютере.</p>
-      <button id="export-tests" type="button" disabled>Скачать ZIP</button>
+      <small>В архив войдут сохранённые автотесты из всех папок проекта, их предусловия, постусловия и настройки запуска.</small>
+      <div class="settings-section">
+        <h2>Запуск без платформы</h2>
+        <small>В README есть команды для установки зависимостей и запуска через pytest. Защищённые пароли и значения переменных получатель задаёт на своём компьютере.</small>
+        <p>Перед передачей проверь адреса стендов и обычные тестовые данные в коде.</p>
+        <div class="row settings-actions"><button id="export-tests" type="button" disabled>Скачать ZIP</button></div>
+      </div>
     </section>
   </section>
 </main></div>

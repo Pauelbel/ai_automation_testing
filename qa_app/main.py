@@ -207,9 +207,14 @@ def create_app(data_dir=None, channel=None):
         store.set_setting("prompt." + key, "" if value == PROMPTS[key]["default"] else value)
         return prompt_info(store, key)
 
+    # Browser discovery is machine-wide and may outlive the tab that requested it.
+    # Finish it before acquiring the project, so leaving settings doesn't keep it busy.
+    def browser_options():
+        return inventory()
+
     @app.get("/api/settings/browsers")
-    def get_browser_settings(store=Depends(get_store)):
-        return {**store.browser_settings(channel).model_dump(), "options":inventory(),
+    def get_browser_settings(options=Depends(browser_options), store=Depends(get_store)):
+        return {**store.browser_settings(channel).model_dump(), "options":options,
                 "wait_defaults":WaitSettings().model_dump()}
 
     @app.put("/api/settings/browsers")

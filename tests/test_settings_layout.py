@@ -1,0 +1,59 @@
+"""Compare the project settings panels with the browser settings layout."""
+import os
+
+import pytest
+from playwright.sync_api import expect, sync_playwright
+
+from test_browser import server
+
+
+pytestmark = pytest.mark.skipif(os.getenv("QA_BROWSER_SMOKE") != "1", reason="Needs installed browser")
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_settings_panels_match_browser_layout(server, width):
+    base, _ = server
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page(viewport={"width": width, "height": 900})
+        page.route("**/api/ollama/models", lambda route: route.fulfill(json={"models": [], "selected": None}))
+        page.goto(base)
+        page.get_by_role("link", name="Настройки", exact=True).click()
+        tabs = page.get_by_role("navigation", name="Вкладки настроек")
+        settings = page.locator("#project-settings")
+        for title, selector, content in [
+            ("Браузеры", "#browser-settings", "#locator-timeout"),
+            ("Модели ИИ", "#ollama .panel", "#ai-provider:enabled"),
+            ("Системные промпты", "#prompts .panel", ".prompt-editor"),
+            ("Переменные", "#variables .panel", "#variable-name"),
+            ("Отчёты", "#report-settings", "#allure-template:enabled"),
+            ("Экспорт", "#export", "#export-tests"),
+        ]:
+            tab = tabs.get_by_role("link", name=title, exact=True)
+            tab.click()
+            expect(tab).to_have_attribute("aria-current", "page")
+            panel = settings.locator(selector)
+            expect(panel).to_have_count(1)
+            expect(panel.locator(content).first).to_be_visible()
+            box = panel.bounding_box()
+            container = settings.bounding_box()
+            assert box["x"] == pytest.approx(container["x"], abs=1), title
+            assert box["width"] == pytest.approx(container["width"], abs=1), title
+            offset = box["y"] - container["y"]
+            style = panel.evaluate("""element => {
+                const css = getComputedStyle(element);
+                return [css.padding, css.border, css.borderRadius, css.backgroundColor];
+            }""")
+            if selector == "#browser-settings":
+                browser_offset, browser_style = offset, style
+            else:
+                assert offset == pytest.approx(browser_offset, abs=1), title
+                assert style == browser_style, title
+            assert panel.evaluate("el => el.scrollWidth <= el.clientWidth"), title
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), title
+            actions = panel.locator(".settings-actions:visible")
+            expect(actions.first).to_be_visible()
+            for row in actions.all():
+                button = row.locator("button:visible").last
+                expect(button).to_be_visible()
+                assert button.evaluate("""button => Math.abs(button.getBoundingClientRect().right -
+                    button.closest('.settings-actions').getBoundingClientRect().right) <= 1"""), title

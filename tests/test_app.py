@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -225,6 +227,25 @@ def test_stand_names_follow_urls_and_can_be_removed(client):
     assert client.put(config, json={"allure_template":"compact"}).json()["url_names"] == names
     assert client.put(config, json={"url_names":{second:"Обучение"}}).json()["url_names"] == {second:"Обучение"}
     assert not client.put(config, json={"additional_urls":[], "url_names":{}}).json().get("url_names")
+
+
+def test_browser_discovery_does_not_keep_an_unused_project_busy(client):
+    key = client.post("/api/projects", json={"name":"Временный"}).json()["id"]
+    started, finish = Event(), Event()
+
+    def slow_inventory():
+        started.set()
+        assert finish.wait(5)
+        return []
+
+    with patch("qa_app.main.inventory", side_effect=slow_inventory), ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.get, "/api/settings/browsers", headers={"X-QA-Project":key})
+        try:
+            assert started.wait(5)
+            assert client.delete("/api/projects/" + key).status_code == 200
+        finally:
+            finish.set()
+        assert pending.result(timeout=5).status_code == 404
 
 
 def test_waits_are_project_specific_and_used_for_runs_and_recording(client):
