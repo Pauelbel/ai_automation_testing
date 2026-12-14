@@ -111,7 +111,12 @@ def test_full_browser_workflow(server):
                 expect(controls.get_by_text("Выбрано: 2")).to_be_visible()
                 controls.get_by_role("link", name="Настройки прогона").click()
                 expect(page.locator("#browsers")).to_be_visible()
-                page.get_by_role("link", name="К проекту").click()
+                tabs = page.get_by_role("navigation", name="Вкладки проекта")
+                expect(tabs.get_by_role("link", name="Настройки", exact=True)).to_have_attribute("aria-current", "page")
+                expect(page.locator("#recorder-entry")).to_be_hidden()
+                tabs.get_by_role("link", name="Автотесты").click()
+                expect(controls.get_by_text("Выбрано: 2")).to_be_visible()
+                expect(recorder).to_be_visible()
                 controls.get_by_role("button", name="Снять выбор").click()
                 expect(controls).to_be_hidden()
                 expect(scenarios.get_by_role("checkbox", checked=True)).to_have_count(0)
@@ -493,24 +498,35 @@ def test_project_navigation_stays_in_place(server, width):
         page = browser.new_page(viewport={"width": width, "height": 900})
         page.goto(base)
         tabs = page.get_by_role("navigation", name="Вкладки проекта")
+        links = tabs.get_by_role("link")
+        expect(links).to_have_text(["Основной", "Автотесты", "Ручные тесты", "Результаты", "Настройки"])
         def tab(key):
             return tabs.locator(f'[data-tab="{key}"]')
+        expect(tab("settings")).to_have_attribute("href", "#browsers")
         expect(tab("tests")).to_have_attribute("aria-current", "page")
         expect(page.locator("#test-count")).to_have_text("1")
         def positions():
-            return tabs.get_by_role("link").evaluate_all(
+            return links.evaluate_all(
                 "links => links.map(a => { const r = a.getBoundingClientRect(); return [r.x,r.y,r.width,r.height] })")
         original = positions()
+        rows = [y for _, y, _, _ in original]
+        if width >= 768:
+            assert len(set(rows)) == 1
+        else:
+            assert rows[0] == rows[1] == rows[2] < rows[3] == rows[4]
         page.get_by_role("checkbox", name="Выбрать " + case["name"], exact=True).check()
         expect(page.locator("#bulk-actions")).to_be_visible()
         # Selecting a row may scroll a small viewport. Compare navigation from its original scroll position.
         page.evaluate("window.scrollTo(0, 0)")
         assert positions() == original
-        for key in ("project-main", "manual", "runs", "tests", "tests"):
+        for key in ("project-main", "manual", "runs", "settings", "tests", "tests"):
             tab(key).click()
             expect(tab(key)).to_have_attribute("aria-current", "page")
-            expect(page.locator(f"#{key} .project-heading")).to_be_visible()
+            expect(tabs.locator('[aria-current="page"]')).to_have_count(1)
+            heading = "#project-settings h1" if key == "settings" else f"#{key} .project-heading"
+            expect(page.locator(heading)).to_be_visible()
             assert positions() == original
+            assert links.evaluate_all("links => links.every(a => a.scrollWidth <= a.clientWidth)")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         expect(page.locator("#bulk-actions")).to_be_visible()
 
@@ -2077,7 +2093,7 @@ def test_locator_assistance_lives_by_the_step_and_prefills_context(server):
             page.get_by_role("link", name="Модели ИИ", exact=True).click()
             expect(page.get_by_role("heading", name="Подключение")).to_be_visible()
             expect(page.get_by_role("button", name="Предложить локатор")).to_have_count(0)
-            page.get_by_role("link", name="Автотесты").click() if page.get_by_role("link", name="Автотесты").is_visible() else page.locator(".brand").click()
+            page.get_by_role("navigation", name="Вкладки проекта").get_by_role("link", name="Автотесты").click()
             trigger=page.get_by_role("button",name=saved["name"],exact=True)
             trigger.click()
             editor=page.get_by_role("dialog",name="Редактор теста")
@@ -2448,6 +2464,8 @@ def test_system_prompt_edit_save_cancel_and_restore(server):
             expect(form.get_by_role("status")).to_contain_text("Сохранено")
         page.reload()
         expect(forms.first.get_by_role("textbox")).to_have_value("Промпт 0")
+        expect(page.locator('[data-tab="settings"]')).to_have_attribute("aria-current", "page")
+        expect(page.locator("#recorder-entry")).to_be_hidden()
         forms.first.get_by_text("Вернуть исходный текст").click()
         forms.first.get_by_text("Отменить").click()
         expect(forms.first.get_by_role("textbox")).to_have_value("Промпт 0")
@@ -2626,40 +2644,70 @@ def test_navigation_from_settings_to_project(server, width):
         column_widths = grids.evaluate_all("(tables) => tables.map(t => [...t.rows[0].cells].map(c => c.getBoundingClientRect().width))")
         assert len(column_widths[0]) == 6 and column_widths[0] == column_widths[1] == column_widths[2]
         project_tabs = page.get_by_role("navigation", name="Вкладки проекта")
-        settings = page.get_by_role("link", name="Настройки", exact=True)
-        project_tabs.get_by_role("link", name="Результаты").click()
+        sections = page.get_by_role("navigation", name="Вкладки настроек")
+        settings = project_tabs.get_by_role("link", name="Настройки", exact=True)
+        results = project_tabs.get_by_role("link", name="Результаты")
+        recorder = page.locator("#recorder-entry")
+        expect(page.locator("#sidebar").get_by_role("link", name="Настройки", exact=True)).to_have_count(0)
+        results.click()
         expect(page.locator("#runs")).to_be_visible()
+        expect(recorder).to_be_visible()
+        original = project_tabs.bounding_box()
+
+        def check_settings(section):
+            expect(page.locator("#" + section)).to_be_visible()
+            expect(page).to_have_url(base + "/#" + section)
+            expect(settings).to_have_attribute("aria-current", "page")
+            expect(project_tabs.locator('[aria-current="page"]')).to_have_count(1)
+            expect(sections.locator('[aria-current="page"]')).to_have_attribute("href", "#" + section)
+            expect(page.locator("#project-settings h1")).to_have_text("Настройки")
+            expect(page.locator("#crumb")).to_have_text("Основной")
+            expect(recorder).to_be_hidden()
+            expect(page.get_by_role("link", name="К проекту")).to_have_count(0)
+            assert project_tabs.bounding_box() == original
+            assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+
         settings.click()
-        expect(page.locator("#browsers")).to_be_visible()
+        check_settings("browsers")
         picker = page.locator("#qa-browser")
         expect(page.locator("#locator-timeout")).to_have_value("5")
-        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         if page.evaluate("CSS.supports('appearance', 'base-select') && CSS.supports('selector(::picker(select))')"):
             picker.focus()
             picker.press("Space")
             expect(picker).to_have_css("appearance","base-select")
             assert picker.evaluate("(node) => getComputedStyle(node, '::picker(select)').borderRadius") == "7px"
             picker.press("Escape")
-        page.get_by_role("link", name="Модели ИИ", exact=True).click()
-        expect(page.locator("#ollama")).to_be_visible()
+        sections.get_by_role("link", name="Системные промпты").click()
+        check_settings("prompts")
+        sections.get_by_role("link", name="Модели ИИ", exact=True).click()
+        check_settings("ollama")
+        settings.click()
+        check_settings("ollama")
         skip = page.get_by_role("link", name="К содержимому")
         skip.focus()
         skip.press("Enter")
         expect(page.locator("#workspace")).to_be_focused()
         expect(page.locator("#ollama")).to_be_visible()
-        page.get_by_role("link", name="К проекту").click()
+        # Skip-link focus may scroll the workspace. Keep the original scroll position in history.
+        page.evaluate("window.scrollTo(0, 0)")
+        results.click()
         expect(page.locator("#runs")).to_be_visible()
+        expect(results).to_have_attribute("aria-current", "page")
+        expect(page.locator("#project-settings")).to_be_hidden()
+        expect(recorder).to_be_visible()
         page.go_back()
-        expect(page.locator("#ollama")).to_be_visible()
+        check_settings("ollama")
         other = page.get_by_role("button", name="Другой стенд", exact=True)
         other.click()
         expect(page.locator("#tests")).to_be_visible()
         expect(page.locator("#crumb")).to_have_text("Другой стенд")
         expect(project_tabs.get_by_role("link", name="Автотесты")).to_have_attribute("aria-current", "page")
         settings.click()
+        expect(page.locator("#browsers")).to_be_visible()
+        expect(page.locator("#crumb")).to_have_text("Другой стенд")
         other.click()
         expect(page.locator("#tests")).to_be_visible()
-        expect(page.locator("#back-to-project")).to_be_hidden()
+        expect(recorder).to_be_visible()
         page.reload()
         expect(page.locator("#crumb")).to_have_text("Другой стенд")
         assert not errors
@@ -2726,12 +2774,16 @@ def test_delete_draft_from_header_requires_confirmation(server):
         assert page.evaluate("document.documentElement.scrollWidth")==320
         tabs = page.get_by_role("navigation", name="Вкладки проекта")
         original = tabs.bounding_box()
-        for key in ("project-main", "manual", "runs", "tests"):
+        for key in ("project-main", "manual", "runs", "settings", "tests"):
             link = tabs.locator(f'[data-tab="{key}"]')
             link.click()
             expect(link).to_have_attribute("aria-current", "page")
             assert tabs.bounding_box() == original
-            expect(remove).to_be_visible()
+            if key == "settings":
+                expect(remove).to_be_hidden()
+                expect(page.locator("#draft-notice")).to_be_hidden()
+            else:
+                expect(remove).to_be_visible()
         remove.click()
         dialog=page.get_by_role("dialog",name="Удалить черновик?")
         dialog.get_by_role("button",name="Отмена").click()

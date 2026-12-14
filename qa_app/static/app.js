@@ -14,13 +14,13 @@ const expandedRuns = new Set();
 let recordingState="idle", recordingWorkflow=null, stopping=false, editorBusy=false;
 const editor=q('editor');
 editor.dataset.mode='case';
-let project=null, projects=[], lastProjectTab='tests';
+let project=null, projects=[];
 let folders=[], folderView='all', casePage=1, caseTotal=0, caseRead=0;
 let caseCounts={}, draggedFolder=null;
 let folderPaths=new Map(), lastStatuses={}, liveStatuses={}, progressTimer, progressRead=0;
 const openFolders=new Set();
 const pageSize=50;
-const settingsTabs=new Set(['browsers','ollama','prompts']);
+const settingsTabs=new Set([...document.querySelectorAll('.settings-tabs a')].map(link=>link.hash.slice(1)));
 const projectSettingsKey="qa-active-project";
 const manuals=setupManual();
 const currentProject = () => projects.find(item=>item.id===project);
@@ -441,16 +441,18 @@ function paintTabs(){
   if(target!=='tests'&&editor.open){liveStepDialog.close();editor.close();}
   const item=currentProject();
   const settings=settingsTabs.has(target);
-  if(!settings)lastProjectTab=target;
-  const back=q('back-to-project');
-  back.hidden=!item||!settings;
-  back.href='#'+lastProjectTab;
-  q('project-top').hidden=!item||settings;
-  document.querySelectorAll('[data-settings]').forEach(x=>settings?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
+  const projectTab=settings?'settings':target;
+  q('project-top').hidden=!item;
+  q('project-settings').hidden=!item||!settings;
+  q('recorder-entry').hidden=settings;
   q('empty-workspace').hidden=Boolean(item);
   document.querySelectorAll('.view').forEach(x=>x.hidden=!item||x.id!==target);
-  document.querySelectorAll('[data-tab]').forEach(x=>x.dataset.tab===target?x.setAttribute('aria-current','page'):x.removeAttribute('aria-current'));
-  q('crumb').textContent=settings?'Настройки':(item?.name??'Проекты');
+  for(const link of document.querySelectorAll('.project-tabs a')){
+    const selected=link.dataset.tab?link.dataset.tab===projectTab:link.hash==='#'+target;
+    if(selected)link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  q('crumb').textContent=item?.name??'Проекты';
   if(!item)return;
   if(target==='tests')work(refreshProgress)();
   if(target==='runs') work(loadRuns)();
@@ -461,12 +463,12 @@ function paintTabs(){
   if(target==='browsers') work(loadBrowserSettings)();
 }
 window.addEventListener('hashchange',paintTabs);
-q('project-top').addEventListener('click',event=>{
-  const current=event.target.closest('[data-tab][aria-current="page"]');
+q('workspace').addEventListener('click',event=>{
+  const current=event.target.closest('.project-tabs a[aria-current="page"]');
   if(!current||event.button!==0||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;
   // Following the current fragment again scrolls past the navigation to its section.
   event.preventDefault();
-  if(location.hash!==current.hash)history.replaceState(history.state,'',current.href);
+  if(current.dataset.tab==='tests'&&location.hash!==current.hash)history.replaceState(history.state,'',current.href);
 });
 document.querySelector('.skip').addEventListener('click',event=>{
   event.preventDefault();
