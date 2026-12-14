@@ -388,7 +388,7 @@ function paintProjects(){
 }
 async function activateProject(id){
   cancelDiscovery();q('ai-connection').reset();q('ai-provider').disabled=true;
-  q('ai-saved-row').hidden=true;
+  q('ai-saved').replaceChildren();
   project=id;cases=[];runs=[];selected.clear();expandedRuns.clear();
   clearTimeout(progressTimer);progressRead++;lastStatuses={};liveStatuses={};folderPaths.clear();
   folders=[];folderView='all';casePage=1;caseTotal=0;caseCounts={};caseRead++;openFolders.clear();
@@ -2294,13 +2294,37 @@ function showProvider(){
   if(local){cancelDiscovery();q('ai-key').value='';work(loadModels)();}
   else discoverModels();
 }
+function revealSavedModel(){
+  const list=q('ai-saved');
+  const item=list.querySelector(':focus')||list.querySelector('[aria-pressed=true]');
+  if(!item||list.scrollHeight<=list.clientHeight)return;
+  const top=item.offsetTop-4, bottom=item.offsetTop+item.offsetHeight+4;
+  if(top<list.scrollTop||bottom>list.scrollTop+list.clientHeight)list.scrollTop=top;
+}
+new ResizeObserver(revealSavedModel).observe(q('ai-saved'));
+function paintSavedModels(data){
+  const list=q('ai-saved'), models=data.saved_models||[];
+  const focused=list.contains(document.activeElement);
+  const items=models.map(item=>{
+    const active=item.base_url===data.base_url&&item.model===data.model;
+    const entry=button(null,()=>selectSavedModel(item.id),'');
+    entry.setAttribute('aria-pressed',String(active));
+    entry.append(el('span',item.model));
+    if(active){
+      const check=el('span','✓');
+      check.setAttribute('aria-hidden','true');
+      entry.append(check);
+    }
+    entry.append(el('small',item.base_url||'Ollama'));
+    return entry;
+  });
+  list.replaceChildren(...items);
+  q('ai-saved-note').textContent=items.length?'':'Сохрани подключение, чтобы модель появилась в списке.';
+  if(focused)list.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
+  revealSavedModel();
+}
 function paintConnection(data){
-  const saved=q('ai-saved'), models=data.saved_models||[];
-  saved.replaceChildren(...models.map(item=>option(String(item.id),item.model+' · '+(item.base_url||'Ollama'))));
-  const activeModel=models.find(item=>item.base_url===data.base_url&&item.model===data.model);
-  saved.value=activeModel?String(activeModel.id):'';
-  saved.dataset.active=saved.value;
-  saved.disabled=false;q('ai-saved-row').hidden=!models.length;
+  paintSavedModels(data);
   q('ai-provider').disabled=false;q('ai-provider').value=data.provider;
   q('ai-state').textContent='Проект «'+currentProject().name+'». '+
     (data.model?'Активная модель — '+data.model+'.':'Модель не выбрана.')+
@@ -2310,34 +2334,40 @@ function paintConnection(data){
   showTlsOption();
   modelInput.value=data.base_url?data.model:'';
   q('ai-key').value='';q('ai-key').disabled=false;
-  q('ai-key').placeholder=data.has_key?'Ключ задан. Оставь пустым, чтобы сохранить его.':'Если требуется провайдером';
+  q('ai-key').placeholder=data.has_key?'Ключ задан. Можно не вводить.':'Если требуется провайдером';
   q('ai-clear').checked=false;q('ai-clear-row').hidden=!data.has_key&&!data.needs_key;
   showProvider();
 }
 async function loadConnection(){
   cancelDiscovery();
-  q('ai-saved-row').hidden=true;
+  q('ai-saved').replaceChildren();
+  q('ai-saved-note').textContent='Загрузка моделей…';
   q('ai-provider').disabled=true;q('ai-state').textContent='';
   q('ollama-fields').hidden=q('ai-connection').hidden=true;
   try{paintConnection(await api('/api/settings/ai'));}
   catch(error){
+    if(error.name==='AbortError')return;
+    q('ai-saved-note').textContent='Не удалось загрузить сохранённые модели.';
     if(error.message!=='Not Found')throw error;
     q('ai-state').textContent='Для подключения нового провайдера сохрани запись и перезапусти сервер.';
     q('ai-provider').value='ollama';showProvider();
   }
 }
 q('ai-provider').addEventListener('change',showProvider);
-q('ai-saved').addEventListener('change',work(async()=>{
-  const saved=q('ai-saved');
-  saved.disabled=true;
+async function selectSavedModel(id){
+  const list=q('ai-saved');
+  if(list.hasAttribute('aria-busy'))return;
+  list.setAttribute('aria-busy','true');
+  q('ai-editor').inert=true;
+  notice('');
   cancelDiscovery();
   try{
-    paintConnection(await api('/api/settings/ai/saved/'+saved.value,'PUT'));
-  }catch(error){
-    if(error.name!=='AbortError'){saved.value=saved.dataset.active;saved.disabled=false;}
-    throw error;
+    paintConnection(await api('/api/settings/ai/saved/'+id,'PUT'));
+  }finally{
+    list.removeAttribute('aria-busy');
+    q('ai-editor').inert=false;
   }
-}));
+}
 q('ai-clear').addEventListener('change',()=>{
   q('ai-key').disabled=q('ai-clear').checked;q('ai-key').value='';
   discoverModels();

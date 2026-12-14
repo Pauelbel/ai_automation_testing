@@ -2524,15 +2524,21 @@ def test_compatible_model_settings_are_project_specific(server):
             expect(provider).to_have_value("openai")
             expect(tls).to_be_checked()
             expect(page.locator("#ai-tls-warning")).to_be_hidden()
-            saved=page.get_by_label("Сохранённые модели")
-            expect(saved.locator("option")).to_have_count(2)
-            saved.select_option(label="local/chat · http://192.168.1.23:1234/v1")
+            saved=page.get_by_role("complementary", name="Сохранённые модели")
+            expect(saved.get_by_role("button")).to_have_count(2)
+            local=saved.get_by_role("button",name="local/chat http://192.168.1.23:1234/v1")
+            remote=saved.get_by_role("button",name="Manual Chat 7B https://other.example/v1")
+            expect(remote).to_have_attribute("aria-pressed","true")
+            local.press("Enter")
             expect(choices).to_have_value("local/chat")
+            expect(local).to_be_focused()
+            expect(local).to_have_attribute("aria-pressed","true")
+            expect(remote).to_have_attribute("aria-pressed","false")
             expect(page.get_by_label("Удалить ключ")).to_be_visible()
             expect(key).to_have_value("")
             page.reload()
             expect(choices).to_have_value("local/chat")
-            saved.select_option(label="Manual Chat 7B · https://other.example/v1")
+            remote.click()
             expect(choices).to_have_value("Manual Chat 7B")
             expect(tls).to_be_checked()
             page.get_by_label("Базовый URL").fill("https://other.example/second/v1")
@@ -2543,7 +2549,63 @@ def test_compatible_model_settings_are_project_specific(server):
             page.goto(base+"/#ollama")
             expect(provider).to_have_value("ollama")
             expect(page.get_by_label("Модель Ollama")).to_be_visible()
-            expect(saved).to_be_hidden()
+            expect(saved.get_by_role("button")).to_have_count(0)
+            expect(saved).to_contain_text("Сохрани подключение")
+
+
+def test_centered_settings_and_saved_model_menu(server):
+    base, _ = server
+    models = [{"id":1,"model":"Chat","base_url":""},
+              {"id":2,"model":"Chat","base_url":"https://models.example/v1"},
+              {"id":3,"model":"m"*180,"base_url":"https://models.example/"+"x"*120}]
+    saved = [models[0], *({"id":n,"model":f"Local {n}","base_url":""} for n in range(4,9)), *models[1:]]
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        page = browser.new_page(viewport={"width":1600,"height":920})
+        page.set_default_timeout(5000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        def settings(index):
+            item = models[index]
+            return {"saved_models":saved, "provider":"openai" if item["base_url"] else "ollama",
+                    "model":item["model"], "base_url":item["base_url"], "verify_tls":True}
+        page.route("**/api/settings/ai", lambda route: route.fulfill(json=settings(0)))
+        page.route("**/api/ollama/models", lambda route: route.fulfill(json={"models":["Chat"],"selected":"Chat"}))
+        page.route("**/api/settings/ai/models", lambda route: route.fulfill(json={"models":["Chat"]}))
+        page.route("**/api/settings/ai/saved/2", lambda route: route.fulfill(json=settings(1)))
+        page.route("**/api/settings/ai/saved/2", lambda route: route.fulfill(
+            status=503,json={"detail":"Не удалось сменить модель"}), times=1)
+        page.goto(base+"/#browsers")
+        def check_center(selector):
+            panel = page.locator(selector).bounding_box()
+            workspace = page.locator("#workspace").bounding_box()
+            assert panel["x"]+panel["width"]/2 == pytest.approx(workspace["x"]+workspace["width"]/2,abs=1)
+        check_center("#browser-settings")
+        page.get_by_role("link",name="Модели ИИ",exact=True).click()
+        menu = page.get_by_role("complementary",name="Сохранённые модели")
+        editor = page.get_by_role("region",name="Подключение")
+        local = menu.get_by_role("button",name="Chat Ollama")
+        remote = menu.get_by_role("button",name="Chat https://models.example/v1",exact=True)
+        expect(local).to_have_attribute("aria-pressed","true")
+        check_center("#ollama .model-layout")
+        remote.click()
+        expect(page.locator("#notice")).to_contain_text("Не удалось сменить модель")
+        expect(local).to_have_attribute("aria-pressed","true")
+        expect(page.get_by_label("Провайдер")).to_have_value("ollama")
+        remote.click()
+        expect(remote).to_have_attribute("aria-pressed","true")
+        expect(page.locator("#ai-url")).to_have_value(models[1]["base_url"])
+        expect(page.locator("#notice")).to_be_hidden()
+        for width in (1440,1024,768,320):
+            page.set_viewport_size({"width":width,"height":900})
+            left, right = menu.bounding_box(), editor.bounding_box()
+            if width >= 1024:
+                assert left["x"]+left["width"] <= right["x"]+1
+            else:
+                assert left["y"]+left["height"] <= right["y"]+1
+            expect(remote).to_be_in_viewport(ratio=0.98)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            assert menu.evaluate("menu => menu.scrollWidth <= menu.clientWidth")
+        assert not errors
 
 
 @pytest.mark.parametrize("width", [390, 1280])
