@@ -606,6 +606,11 @@ def test_folder_workflow_with_paging_conditions_and_run(server):
             expect(page.locator("#folder-operation")).to_be_hidden()
             sidebar.get_by_role("button", name="Оформление", exact=True).click()
             expect(page.locator("#cases tbody tr")).to_have_count(2)
+            for info in page.locator("#cases .case-info").all():
+                expect(info.locator(".case-inherited")).to_contain_text("Общий вход")
+                expect(info.locator(".case-source")).to_have_text("Наследуется от проекта")
+                expect(info.get_by_role("combobox")).to_have_value(assigned["id"])
+                expect(info.locator("option:checked")).to_have_text("Подготовка заказа")
             page.get_by_role("button", name="Править Форма", exact=True).click()
             expect(page.locator("#case-condition-summary")).to_contain_text("От проекта: Общий вход")
             expect(page.locator("#case-condition-summary")).to_contain_text("Назначены тесту: Подготовка заказа")
@@ -617,13 +622,46 @@ def test_folder_workflow_with_paging_conditions_and_run(server):
             assert {test["case_id"] for test in run["tests"]} == {first["id"], second["id"]}
             assert all(test["status"] == "passed" for test in run["tests"])
             page.get_by_role("link", name="Автотесты", exact=True).click()
-            row = page.locator("#cases tbody tr").filter(has_text="Корзина")
-            row.drag_to(sidebar.get_by_role("button", name="Каталог", exact=True))
+            grip = page.get_by_role("button", name="Переместить Корзина", exact=True)
+            grip.drag_to(sidebar.get_by_role("button", name="Каталог", exact=True))
             expect(page.locator("#cases tbody tr")).to_have_count(1)
             moved = client.get("/api/cases/" + second["id"]).json()
             assert moved["group"] == folders["Каталог"]["id"] and moved["preconditions"] == [assigned["id"]]
             assert shared["id"] not in moved["preconditions"]
             assert base + "/api/cases" not in requested
+
+
+def test_long_conditions_fit_under_the_test_name(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False) as client:
+        def create(name, role, **fields):
+            return client.post("/api/cases", json={"name":name, "role":role, "url":base+"/demo",
+                "steps":[{"title":"Открыть стенд", "action":"goto", "value":base+"/demo"}],
+                **fields}).raise_for_status().json()["id"]
+
+        shared = create("Вход", "precondition", scope="all")
+        long_name = "Подготовить заказ " + "А" * 110
+        other = create(long_name, "precondition")
+        first = create("Убрать товар", "postcondition")
+        second = create("Выйти", "postcondition")
+        key = create("Карточка заказа", "test", preconditions=[shared,other], postconditions=[first,second])
+
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page(viewport={"width":780, "height":850})
+        page.route("**/api/runs/progress", lambda route: route.fulfill(json={key:"queued"}))
+        page.goto(base + "/#tests")
+        info = page.locator("#cases .case-info")
+        expect(info.locator(".case-inherited")).to_have_text("Предусловие: Вход Наследуется от проекта")
+        expect(info.get_by_role("combobox", name="Предусловие для Карточка заказа")).to_have_value(other)
+        expect(info.get_by_role("combobox", name="Постусловие для Карточка заказа")).to_have_attribute(
+            "title", "Постусловие: Убрать товар, Выйти")
+        expect(page.locator("#cases .case-status")).to_have_text("В очереди")
+        for width in (780, 960, 1280):
+            page.set_viewport_size({"width":width, "height":850})
+            assert page.locator(".case-grid").evaluate_all("grids => grids.every(g => g.scrollWidth <= g.clientWidth)")
+            assert page.locator(".case-condition").evaluate_all("""fields => fields.every(field =>
+                field.scrollHeight <= field.clientHeight + 1 && field.scrollWidth <= field.clientWidth + 1)""")
+
 
 def test_table_shows_folder_and_live_test_results(server):
     base, _ = server
@@ -642,6 +680,9 @@ def test_table_shows_folder_and_live_test_results(server):
         bad = table.get_by_role("row").filter(has=page.get_by_role("button", name=failed["name"], exact=True))
         path = good.get_by_role("button", name="Сменить папку теста", exact=False)
         expect(path).to_have_text("В корне проекта")
+        expect(table.get_by_role("columnheader", name="Статус", exact=True)).to_be_visible()
+        expect(table.locator(".case-status")).to_have_text(["Не запускался", "Не запускался"])
+        expect(table.get_by_role("combobox")).to_have_count(0)
         path.click()
         dialog = page.get_by_role("dialog", name="Переместить в папку")
         expect(dialog).to_be_visible()
@@ -660,13 +701,13 @@ def test_table_shows_folder_and_live_test_results(server):
         expect(bad.get_by_role("img", name="Выполняется")).to_be_visible()
         expect(bad.get_by_role("img", name="Ошибка")).to_be_visible(timeout=30_000)
         page.reload()
-        expect(good.get_by_role("img", name="Пройден")).to_be_visible()
-        expect(bad.get_by_role("img", name="Ошибка")).to_be_visible()
+        expect(good.get_by_role("img", name="Пройден")).to_have_text("Пройден")
+        expect(bad.get_by_role("img", name="Ошибка")).to_have_text("Ошибка")
         expect(path).to_have_text("Магазин / Заказы")
         for width in (390, 1440):
             page.set_viewport_size({"width": width, "height": 850})
             for row in (good, bad):
-                grip, status, info = row.locator(".case-title > *").evaluate_all("""items => items.map(item => {
+                grip, info, status = row.locator(".case-title > *, td:nth-child(3) .case-status").evaluate_all("""items => items.map(item => {
                     const rect = item.getBoundingClientRect();
                     return rect.top + rect.height / 2;
                 })""")
@@ -2283,14 +2324,14 @@ def test_test_properties_code_and_browser_settings(server):
             page.goto(base,wait_until="domcontentloaded")
             test_table = page.get_by_role("table",name="Тесты",exact=True)
             expect(test_table.get_by_role("checkbox",name="Выбрать "+scenario["name"],exact=True)).to_be_visible()
-            expect(test_table.get_by_role("columnheader",name="Предусловие",exact=True)).to_have_count(1)
-            picker = test_table.get_by_role("combobox",name="Предусловие для "+scenario["name"],exact=True)
+            info = test_table.locator(".case-info")
+            picker = info.get_by_role("combobox",name="Предусловие для "+scenario["name"],exact=True)
             picker.select_option(before["id"])
             expect(page.get_by_text("Предусловие сохранено.")).to_be_visible()
             assert next(item for item in client.get("/api/cases").json() if item["id"]==scenario["id"])["role"] == "test"
             page.reload()
             expect(picker).to_have_value(before["id"])
-            post = test_table.get_by_role("combobox",name="Постусловие для "+scenario["name"],exact=True)
+            post = info.get_by_role("combobox",name="Постусловие для "+scenario["name"],exact=True)
             post.select_option(after["id"])
             expect(page.get_by_text("Постусловие сохранено.")).to_be_visible()
             page.reload()
@@ -2360,6 +2401,47 @@ def test_test_properties_code_and_browser_settings(server):
             assert result["postconditions"][0]["status"]=="passed"
         finally:
             browser.close()
+
+
+def test_manual_editor_compact_fields_and_multiline_save(server):
+    base, _ = server
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page(viewport={"width": 1280, "height": 720})
+        page.goto(base + "/#manual")
+        page.get_by_role("button", name="Пустой тест").click()
+        dialog = page.locator("#manual-dialog")
+        dialog.get_by_label("Название", exact=True).fill("Проверка списка")
+        action = dialog.get_by_label("Действие 1")
+        action.fill("Открыть список")
+        for field in dialog.get_by_role("textbox").all():
+            expect(field).to_have_css("resize", "none")
+        short_height = action.bounding_box()["height"]
+        assert short_height <= 42
+
+        steps = "Открыть список\nВыбрать строку\nИзменить название\nСохранить"
+        action.fill(steps)
+        assert action.bounding_box()["height"] > short_height
+        assert action.evaluate("e => e.scrollHeight <= e.clientHeight + 1")
+        expected = dialog.get_by_label("Ожидаемый результат 1")
+        details = "\n".join(f"Строка {i} доступна для проверки" for i in range(1, 41))
+        expected.fill(details)
+        page.set_viewport_size({"width": 1280, "height": 400})
+        dialog.get_by_label("Постусловия").scroll_into_view_if_needed()
+        save = dialog.get_by_role("button", name="Сохранить", exact=True)
+        expect(save).to_be_in_viewport(ratio=0.98)
+        expect(dialog.get_by_role("button", name="Закрыть")).to_be_in_viewport(ratio=0.98)
+        save.click()
+        expect(dialog).to_be_hidden()
+        page.get_by_role("button", name="Проверка списка", exact=True).click()
+        expect(action).to_have_value(steps)
+        expect(expected).to_have_value(details)
+        page.set_viewport_size({"width":390, "height":720})
+        dialog.get_by_role("button", name="Добавить шаг").click()
+        expect(dialog.get_by_label("Действие 2")).to_be_focused()
+        assert dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
+        dialog.get_by_role("button", name="Удалить шаг 2").click()
+        expect(action).to_be_focused()
+        expect(expected).to_have_value(details)
 
 
 def test_manual_case_preview_save_and_detach(server):
@@ -2642,7 +2724,7 @@ def test_navigation_from_settings_to_project(server, width):
         grids = page.locator(".case-grid table")
         expect(grids).to_have_count(3)
         column_widths = grids.evaluate_all("(tables) => tables.map(t => [...t.rows[0].cells].map(c => c.getBoundingClientRect().width))")
-        assert len(column_widths[0]) == 6 and column_widths[0] == column_widths[1] == column_widths[2]
+        assert len(column_widths[0]) == 5 and column_widths[0] == column_widths[1] == column_widths[2]
         project_tabs = page.get_by_role("navigation", name="Вкладки проекта")
         sections = page.get_by_role("navigation", name="Вкладки настроек")
         settings = project_tabs.get_by_role("link", name="Настройки", exact=True)

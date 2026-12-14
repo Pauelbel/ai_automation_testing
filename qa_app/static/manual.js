@@ -86,15 +86,17 @@ function setupManual(){
     current.steps.forEach((step,i)=>{
       const row=el('div',null,'manual-row');
       for(const [key,name] of Object.entries(columns)){
-        const area=el('textarea');
+        const area=wrappingField();
         area.setAttribute('aria-label',name+' '+(i+1));
-        area.rows=3;area.maxLength=2048;area.required=key==='action';
+        area.maxLength=2048;area.required=key==='action';
         area.placeholder=area.required?'Опиши действие':'—';
         area.value=step[key];area.oninput=()=>step[key]=area.value;
         row.append(label(name,area));
       }
-      const remove=button('×',()=>{current.steps.splice(i,1);dirty=true;rows();});
-      remove.setAttribute('aria-label','Удалить шаг '+(i+1));remove.title='Удалить шаг';
+      const remove=iconButton('Удалить шаг '+(i+1),binPath,()=>{
+        current.steps.splice(i,1);dirty=true;rows();
+        list.querySelectorAll('textarea[required]')[Math.min(i,current.steps.length-1)].focus();
+      },'subtle');
       remove.disabled=current.steps.length===1;
       row.append(remove);list.append(row);
     });

@@ -600,18 +600,32 @@ function conditionScope(entry){
     })());
   input.className='case-condition';input.setAttribute('aria-label','Область действия для '+entry.name);return input;
 }
-function conditionField(entry,role,title){
-  const select=el('select',null,'case-condition');
-  select.setAttribute('aria-label',title+' для '+entry.name);
+function appendCondition(meta,entry,role,title){
   const {inherited,assigned}=effectiveConditions(entry,role);
   const choices=cases.filter(x=>x.role===role&&x.scope!=='all');
-  if(assigned.length>1)select.append(option('multiple','Назначено: '+assigned.length));
-  else select.append(option('','Не выбрано'),...choices.map(x=>option(x.id,x.name)));
-  if(choices.length||inherited.length)select.append(option('manage','Назначить или снять…'));
-  select.value=assigned.length>1?'multiple':assigned[0]?.id||'';
-  select.disabled=!choices.length&&!inherited.length;
+  if(!inherited.length&&!choices.length)return;
+  const group=el('div',null,'case-binding');
+  meta.append(group);
+  if(inherited.length){
+    const shared=el('span',title+': '+inherited.map(c=>c.name).join(', '),'case-inherited');
+    shared.append(' ',el('span','Наследуется от проекта','case-source'));
+    group.append(shared);
+  }else if(assigned.length)group.append(el('span',title+':'));
+  if(!choices.length)return;
+  const select=el('select',null,'case-condition');
+  select.setAttribute('aria-label',title+' для '+entry.name);
+  if(assigned.length>1)select.append(option('multiple',assigned[0].name+' +'+(assigned.length-1)));
+  else{
+    const empty=assigned.length?'Снять назначение':inherited.length?'Добавить':title;
+    select.append(option('',empty),...choices.map(x=>option(x.id,x.name)));
+  }
+  select.append(option('manage','Назначить или снять…'));
+  const current=assigned.length>1?'multiple':assigned[0]?.id||'';
+  select.value=current;
+  select.title=title+(assigned.length?': '+assigned.map(c=>c.name).join(', '):'');
+  group.append(select);
   select.addEventListener('change',work(async()=>{
-    if(select.value==='manage'){openOperation('assign',[entry.id]);select.value=assigned.length>1?'multiple':assigned[0]?.id||'';return;}
+    if(select.value==='manage'){openOperation('assign',[entry.id]);select.value=current;return;}
     const {id,...data}=entry, row=select.closest('tr');
     row.inert=true;
     try {
@@ -619,16 +633,14 @@ function conditionField(entry,role,title){
       if(select.value)ids.push(select.value);
       const updated=await api('/api/cases/'+id,'PUT',{...data,[role]:ids[0]||null,[role+'s']:ids});
       Object.assign(entry,updated);paintCases();
-      notice(title+(updated[role]?' сохранено.':' снято.'));
+      notice(title+(select.value?' сохранено.':' снято.'));
     }catch(error){
-      select.value=data[role]||'';throw error;
+      select.value=current;throw error;
     }finally{
       row.inert=false;
       if(select.isConnected)select.focus({preventScroll:true});
     }
   }));
-  if(!inherited.length)return select;
-  const wrap=el('div');wrap.append(select,el('small','От проекта: '+inherited.map(c=>c.name).join(', ')));return wrap;
 }
 const emptyTests='Тестов пока нет. Нажми «Записать тест».';
 const caseTables=[
@@ -694,17 +706,16 @@ function paintCaseFolders(){
     link.setAttribute('aria-label','Сменить папку теста «'+link.dataset.name+'»: '+path);
   }
 }
-const statusLabels={queued:'В очереди',running:'Выполняется',passed:'Пройден',failed:'Ошибка'};
-const resultPaths={passed:'M5 12l4.5 5L19 6.5',failed:'M6 6l12 12M18 6L6 18'};
+const statusLabels={unrun:'Не запускался',queued:'В очереди',running:'Выполняется',passed:'Пройден',failed:'Ошибка'};
+const resultPaths={queued:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',passed:'M5 12l4.5 5L19 6.5',failed:'M6 6l12 12M18 6L6 18'};
 function paintCaseStatuses(){
-  for(const icon of q('cases').querySelectorAll('[data-case-status]')){
-    const id=icon.dataset.caseStatus, status=liveStatuses[id]||lastStatuses[id]||'';
-    if(icon.dataset.state===status)continue;
-    icon.dataset.state=status;icon.hidden=!status;
-    icon.textContent=status==='queued'?'◷':'';
-    if(resultPaths[status])icon.append(pathIcon(resultPaths[status]));
-    icon.title=statusLabels[status]||'';
-    icon.setAttribute('aria-label',icon.title);
+  for(const badge of q('cases').querySelectorAll('[data-case-status]')){
+    const id=badge.dataset.caseStatus, status=liveStatuses[id]||lastStatuses[id]||'unrun';
+    if(badge.dataset.state===status)continue;
+    badge.dataset.state=status;
+    badge.textContent=statusLabels[status];
+    if(resultPaths[status])badge.prepend(pathIcon(resultPaths[status]));
+    badge.setAttribute('aria-label',statusLabels[status]);
   }
 }
 function paintCases(){
@@ -720,7 +731,7 @@ function paintCases(){
     const count=caseCounts[role]||0;ring.textContent=count;
     ring.style.setProperty('--share',(total?100*count/total:0)+'%');
     const root=q(rootId);root.replaceChildren();
-    const columns=['','Название',runnable?'Предусловие':'Область действия',runnable?'Постусловие':'','Шаги','Действия'];
+    const columns=['',runnable?'Название теста':'Название',runnable?'Статус':'Область действия','Шаги','Действия'];
     let all=null;
     if(runnable){
       all=boxCheck('Выбрать все видимые тесты');all.id='select-visible';all.disabled=!visible.length;
@@ -762,14 +773,21 @@ function paintCases(){
       const titleCell=row.insertCell();
       title.append(grip);
       if(runnable){
-        const icon=el('span',null,'case-status');
-        icon.dataset.caseStatus=entry.id;icon.setAttribute('role','img');
         const info=el('div',null,'case-info');
+        const meta=el('div',null,'case-meta');
+        appendCondition(meta,entry,'precondition','Предусловие');
+        appendCondition(meta,entry,'postcondition','Постусловие');
         const path=button('',()=>openOperation('move',[entry.id]),'case-folder');
         path.dataset.folder=entry.group||'';path.dataset.name=entry.name;
         path.setAttribute('aria-haspopup','dialog');
-        info.append(name,path);title.append(icon,info);
-      }else title.append(name);
+        meta.append(path);info.append(name,meta);title.append(info);
+        const badge=el('span',null,'case-status');
+        badge.dataset.caseStatus=entry.id;badge.setAttribute('role','img');
+        row.insertCell().append(badge);
+      }else{
+        title.append(name);
+        row.insertCell().append(conditionScope(entry));
+      }
       titleCell.append(title);
       row.draggable=true;
       row.addEventListener('dragstart',event=>{
@@ -778,12 +796,6 @@ function paintCases(){
         event.dataTransfer.setData('application/x-qa-case',entry.id);
       });
       row.addEventListener('dragend',endDrag);
-      if(runnable){
-        row.insertCell().append(conditionField(entry,'precondition','Предусловие'));
-        row.insertCell().append(conditionField(entry,'postcondition','Постусловие'));
-      }else{
-        const scope=row.insertCell();scope.colSpan=2;scope.append(conditionScope(entry));
-      }
       row.insertCell().textContent=entry.steps.length;
       const actions=el('div',null,'row case-row-actions');
       const editButton=button('Править',()=>edit(entry));editButton.setAttribute('aria-label','Править '+entry.name);
