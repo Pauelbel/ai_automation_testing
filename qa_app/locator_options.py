@@ -41,16 +41,32 @@ ELEMENT_INFO = r"""node => {
   const nav = node.closest('nav,[role="navigation"]');
   const region = node.parentElement?.closest('header,main,footer,aside,form,dialog');
   const href = node.getAttribute('href') || '';
+  const attributes = {};
+  for (const key of ['data-qa','data-test','data-cy']){
+    const value=node.getAttribute(key);
+    if(value?.trim() && value.length<=180)attributes[key]=value;
+  }
   return {tag, role, label, text, title:attr('title'), alt:attr('alt'), placeholder:attr('placeholder'),
-    id:node.id && CSS.escape(node.id).slice(0,180), testId:attr('data-testid'), name:attr('name'),
+    id:node.id && CSS.escape(node.id).slice(0,180), testId:attr('data-testid'), attributes, name:attr('name'),
     href:/^(?:#[\w-]+|\/(?!\/)[\w/-]*(?:#[\w-]+)?)$/.test(href) ? href.slice(0,180) : '',
     nav:nav && clean(nav.getAttribute('aria-label')), region:region?.localName};
 }"""
 
 
+PARENT_ANCHOR = r"""node => {
+  for(let parent=node.parentElement; parent && parent!==document.body; parent=parent.parentElement){
+    for(const key of ['data-testid','data-qa','data-test','data-cy','id']){
+      const value=parent.getAttribute(key);
+      if(!value?.trim() || value.length>180)continue;
+      if(document.querySelectorAll('['+key+'='+CSS.escape(value)+']').length===1)return [key,value];
+    }
+  }
+}"""
+
+
 DOM_CONTEXT = r"""target => {
   const clean = value => (value || '').trim().replace(/\s+/g,' ').slice(0,100);
-  const allowed = ['id','role','name','type','class','data-testid','data-test','data-qa',
+  const allowed = ['id','role','name','type','class','data-testid','data-test','data-qa','data-cy',
                    'aria-label','aria-labelledby','title','alt','placeholder','for'];
   const visible = el => el && !el.matches('script,style,template,noscript,[hidden],input[type=hidden]');
   function describe(el, withText=false) {
@@ -122,11 +138,15 @@ def stability(locator):
     if locator.by != "css":
         return 6
     value = locator.value
+    if re.fullmatch(r'\[(?:data-testid|data-qa|data-test|data-cy)="(?:[^"\\]|\\.)*"\]', value):
+        return 0
     if value.startswith("#") and stable_id(value[1:]):
         return 2
     if value.startswith("xpath=") and anchored_xpath(value[6:]):
         return 5
-    if re.search(r"\[(?:data-testid|data-qa|data-test|name|href|aria-label)=", value):
+    if re.search(r":(?:nth-|first-|last-)", value):
+        return 7
+    if re.search(r"\[(?:data-testid|data-qa|data-test|data-cy|name|href|aria-label)=", value):
         return 4 if not locator.within else 6
     return 7
 
@@ -137,6 +157,9 @@ def candidates(info, original, *, recovering=False):
     name = info["label"] or info["alt"] or info["text"] or info["title"]
     if info["testId"]:
         yield Locator(by="test_id", value=info["testId"]), "Специальный атрибут для тестов. Не зависит от текста и вёрстки."
+    for attr, value in info["attributes"].items():
+        selector = f'[{attr}={json.dumps(value, ensure_ascii=False)}]'
+        yield Locator(by="css", value=selector), f"Атрибут {attr} не зависит от текста и положения элемента."
     if original.within and original.within.value == "navigation":
         yield original, "Область меню отличает ссылку от одноимённых элементов до перехода."
     if tag=="a" and info["nav"] is not None and info["href"]:
@@ -163,7 +186,14 @@ def candidates(info, original, *, recovering=False):
         xpath = f'{prefix}//{tag}[@{attr}="{value}"]'
         if anchored_xpath(xpath):
             yield Locator(by="css",value="xpath="+xpath), f"Короткий XPath по атрибуту {attr}, без привязки к позиции."
-    scopes = [original.within] if recovering and original.within else []
+    scopes = [original.within] if original.within else []
+    if parent := info.get("parentAnchor"):
+        key, value = parent
+        if key == "id":
+            if stable_id(value):
+                scopes.append(Locator(by="css", value="#" + value))
+        else:
+            scopes.append(Locator(by="css", value=f'[{key}={json.dumps(value, ensure_ascii=False)}]'))
     if info["nav"] is not None:
         scopes.append(Locator(by="role", value="navigation", name=info["nav"] or None))
     if info.get("region"):
@@ -171,6 +201,9 @@ def candidates(info, original, *, recovering=False):
     if role and name:
         for scope in scopes:
             yield Locator(by="role", value=role, name=name, within=scope), "Область поиска отличает элемент от одноимённых в других разделах."
+    if info["label"]:
+        for scope in scopes:
+            yield Locator(by="label", value=info["label"], within=scope), "Подпись поля в выбранной области страницы."
     for key in ("name","href"):
         if info[key] and re.fullmatch(r"[a-z][a-z0-9-]*", tag):
             css = tag+"["+key+"="+json.dumps(info[key], ensure_ascii=False)+"]"
@@ -199,7 +232,8 @@ SEARCH_NODES = r"""([nodes, hint]) => {
         node.matches('input[type=hidden],input[type=password]') || !rect.width || !rect.height ||
         getComputedStyle(node).visibility !== 'visible') continue;
     const info = describe(node);
-    const names = [info.label,info.text,info.alt,info.title,info.placeholder,info.testId,info.id,info.name];
+    const names = [info.label,info.text,info.alt,info.title,info.placeholder,info.testId,info.id,info.name,
+                   ...Object.values(info.attributes)];
     let rank = 0;
     for (const value of names.map(fold).filter(Boolean)) {
       if (value === wanted) rank = 3;
@@ -237,7 +271,8 @@ def search_nodes(page, original, step_title, matches=None):
             other = "button" if original.value == "link" else "link"
             pool = pool.or_(scope.get_by_role(other))
     else:
-        pool = scope.locator('a[href],button,input,textarea,select,label,[role],[data-testid],h1,h2,h3')
+        pool = scope.locator('a[href],button,input,textarea,select,label,[role],[data-testid],'
+                             '[data-qa],[data-test],[data-cy],h1,h2,h3')
     nodes = pool.element_handles()
     targets = []
     try:
@@ -256,7 +291,7 @@ BRANCH_CONTEXT = r"""node => {
   const path = [];
   for(let el=node; el && el!==document.body && path.length<8; el=el.parentElement){
     const part = {tag:el.localName};
-    for(const key of ['role','id','class','data-testid','data-qa','data-test','aria-label']){
+    for(const key of ['role','id','class','data-testid','data-qa','data-test','data-cy','aria-label']){
       const value=el.getAttribute(key);
       if(value)part[key]=value.slice(0,100);
     }
@@ -309,18 +344,18 @@ class LiveOptions:
         self.original = None
 
     def loses_scope(self, locator):
-        # A click can remove other links with the same name from the page.
+        # A click can remove other controls with the same name from the page.
         original = self.original
         if not original.within or locator.within:
             return False
-        if self.search and locator.by in ("role", "text"):
-            return True
+        if locator.by in ("role", "text", "label"):
+            if self.search:
+                return True
+            caption = locator.name if locator.by == "role" else locator.value
+            previous = original.name if original.by == "role" else original.value
+            return caption == previous
         if original.within.value != "navigation":
             return False
-        if locator.by == "role":
-            return locator.value == original.value and locator.name == original.name
-        if locator.by == "text":
-            return locator.value == original.name
         return locator.by == "css" and bool(re.fullmatch(r'(?:a|xpath=//(?:a|\*))?\[@?href=[^\]]+\]', locator.value))
 
     def collect(self, page, original, *, timeout_s=0, cancelled=None, step_title=""):
@@ -364,6 +399,7 @@ class LiveOptions:
     def _basic_options(self, page, index):
         original = self.original
         info = self.targets[index].evaluate(ELEMENT_INFO)
+        info["parentAnchor"] = self.targets[index].evaluate(PARENT_ANCHOR)
         items = []
         seen = set()
         choices = candidates(info, original, recovering=bool(self.search))

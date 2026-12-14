@@ -11,11 +11,19 @@
   }
   const clickable='button,a[href],[role="button"],[role="link"]';
   const clean=text=>(text||'').trim().replace(/\s+/g,' ');
+  function referencedLabels(node) {
+    const ids=clean(node.getAttribute('aria-labelledby'));
+    if(!ids)return [];
+    return ids.split(' ').map(id=>{
+      const el=document.getElementById(id);
+      if(!el || el.isContentEditable || el.matches('input,textarea,select') ||
+         el.querySelector('textarea,select,[contenteditable]'))return '';
+      return clean(el.textContent);
+    }).filter(Boolean);
+  }
   function clickCaption(node) {
     if(!node.matches(clickable))return null;
-    const ids=clean(node.getAttribute('aria-labelledby'));
-    const referenced=ids && ids.split(' ').map(id=>document.getElementById(id)?.textContent).join(' ');
-    const label=clean(referenced)||clean(node.getAttribute('aria-label'));
+    const label=referencedLabels(node).join(' ')||clean(node.getAttribute('aria-label'));
     if(label)return {name:label};
     // innerText skips CSS-hidden tooltips. ARIA-hidden icons can still be rendered.
     function content(child) {
@@ -36,13 +44,59 @@
       && clean(child.innerText)===repeated[1]))return {name:repeated[1],floating:true};
     return {name};
   }
+  function unique(node,selector) {
+    const matches=document.querySelectorAll(selector);
+    return matches.length===1 && matches[0]===node;
+  }
+  function anchor(node) {
+    for(const attr of ['data-testid','data-qa','data-test','data-cy']){
+      const value=node.getAttribute(attr);
+      if(!value?.trim() || value.length>180)continue;
+      const selector='['+attr+'='+quoted(value)+']';
+      if(unique(node,selector))return selector;
+    }
+    // Keep in sync with stable_id in locator_options.py.
+    if(/^[a-z_][\w-]{0,179}$/i.test(node.id) &&
+       !/\d{4,}|[0-9a-f]{8,}|^(?:radix|headlessui|react-select)-/i.test(node.id)){
+      const selector='#'+CSS.escape(node.id);
+      if(unique(node,selector))return selector;
+    }
+    return null;
+  }
+  function scoped(node, matches, choice) {
+    if(!matches.includes(node))return null;
+    if(matches.length===1)return choice;
+    for(let parent=node.parentElement;parent && parent!==document.body;parent=parent.parentElement){
+      if(matches.some(other=>other!==node && parent.contains(other)))break;
+      const selector=anchor(parent);
+      if(selector)return {...choice,within:{by:'css',value:selector}};
+      if(parent.matches('header,nav,main,aside,footer,form,dialog') && unique(parent,parent.localName)){
+        return {...choice,within:{by:'css',value:parent.localName}};
+      }
+    }
+    return null;
+  }
+  function fieldLabels(node) {
+    const referenced=referencedLabels(node);
+    if(referenced.length)return referenced;
+    const aria=clean(node.getAttribute('aria-label'));
+    if(aria)return [aria];
+    return Array.from(node.labels||[]).filter(label=>!label.querySelector('textarea,select,[contenteditable],script,style'))
+      .map(label=>clean(label.textContent)).filter(Boolean);
+  }
   function locator(node,caption=clickCaption(node)) {
-    const testId = node.getAttribute('data-testid');
-    if (testId) return {by:'test_id',value:testId};
-    if (node.id) return {by:'css',value:'#'+CSS.escape(node.id)};
-    const names = [node.getAttribute('aria-label'), node.labels?.[0]?.textContent];
-    const label = names.find(v=>v?.trim())?.trim();
-    if (label && node.matches('input, textarea, select')) return {by:'label',value:label};
+    const selector=anchor(node);
+    if(selector)return selector.startsWith('[data-testid=')
+      ? {by:'test_id',value:node.getAttribute('data-testid')} : {by:'css',value:selector};
+    if(node.matches('input,textarea,select')){
+      // Playwright matches each referenced label separately, not the combined accessible name.
+      for(const label of fieldLabels(node)){
+        if(label.length>180)continue;
+        const fields=document.querySelectorAll('input,textarea,select,button,[aria-label],[aria-labelledby]');
+        const choice=scoped(node,[...fields].filter(el=>fieldLabels(el).includes(label)),{by:'label',value:label});
+        if(choice)return choice;
+      }
+    }
     if (caption) {
       const role=clickRole(node);
       const {name,floating}=caption;
@@ -60,7 +114,7 @@
           });
         const byRole={by:'role',value:role,name};
         if(floating)byRole.exact=false;
-        if(matches.length===1)return byRole;
+        if(matches.length===1 && matches[0]===node)return byRole;
         const nav=node.closest('nav:not([role]),[role="navigation"]');
         const navName=nav?.getAttribute('aria-label')?.trim();
         if(navName&&matches.filter(x=>nav.contains(x)).length===1){
@@ -68,23 +122,32 @@
             .filter(x=>x.getAttribute('aria-label')?.trim()===navName);
           if(namedNavs.length===1)return {...byRole,within:{by:'role',value:'navigation',name:navName}};
         }
+        const choice=scoped(node,matches,byRole);
+        if(choice)return choice;
       }
     }
     const name=node.getAttribute('name');
-    if (name) {
+    if (name && name.length<=180) {
       const value=node.localName+'[name='+quoted(name)+']';
-      if(document.querySelectorAll(value).length===1)return {by:'css',value};
+      if(unique(node,value))return {by:'css',value};
+    }
+    const placeholder=node.getAttribute('placeholder');
+    if(placeholder?.trim() && placeholder.length<=180 && unique(node,'[placeholder='+quoted(placeholder)+']')){
+      return {by:'placeholder',value:placeholder};
     }
     const parts=[];
     for (let x=node; x && x!==document.body; x=x.parentElement) {
-      if (x.id) {parts.unshift('#'+CSS.escape(x.id));break;}
+      const parentAnchor=x!==node && anchor(x);
+      if(parentAnchor){parts.unshift(parentAnchor);break;}
       const n=[...(x.parentElement?.children||[])].filter(y=>y.localName===x.localName).indexOf(x)+1;
-      parts.unshift(x.localName+':nth-of-type('+n+')');
+      parts.unshift(CSS.escape(x.localName)+':nth-of-type('+n+')');
+      if(x.parentElement===document.body)parts.unshift('body');
     }
     return {by:'css',value:parts.join(' > ')||'body'};
   }
   function sensitive(node) {
-    const hints=[node.name,node.id,node.autocomplete,node.placeholder,node.getAttribute('aria-label'),node.labels?.[0]?.textContent].join(' ');
+    const hints=[node.name,node.id,node.autocomplete,node.placeholder,node.getAttribute('aria-label'),
+      node.labels?.[0]?.textContent,...referencedLabels(node)].join(' ');
     if(/one-time-code|otp|token|secret|api.?key|credit.?card|cc-number|cc-csc/i.test(hints))return 'omit';
     if(node.type==='password'||/pass(word|wd)?|парол|pwd/i.test(hints))return 'password';
     return null;
@@ -93,7 +156,7 @@
     try {
       const field=node.matches('input,textarea,select');
       const caption=clickCaption(node);
-      const name=caption?caption.name:[node.getAttribute('aria-label'),node.labels?.[0]?.textContent,
+      const name=caption?caption.name:[fieldLabels(node).join(' '),
         node.getAttribute('alt'),node.getAttribute('title'),
         field?node.getAttribute('placeholder'):node.textContent,
         node.getAttribute('name'),node.id]
@@ -136,7 +199,7 @@
   }
   window.__qaSetTool=setTool;
   let dispatchGuard=null;
-  window.__qaGuideTools={locator, sensitive, setTool, guard:check=>{dispatchGuard=check;}};
+  window.__qaGuideTools={locator, sensitive, fieldLabels, setTool, guard:check=>{dispatchGuard=check;}};
   // Register before stand handlers. A page can change between actionability checks
   // and the browser dispatching the actual click or keystroke.
   for(const type of ['pointerdown','mousedown','pointerup','mouseup','click','keydown','beforeinput']){
@@ -240,28 +303,57 @@
     setTool(null);
     publish(action,node,value,undefined,send);
   },true);
-  function input(e) {
+  const textInputs=new Set(['text','search','email','url','tel','password','number']);
+  const fillInputs=new Set([...textInputs,'date','time','datetime-local','month','week','range','color']);
+  const buttonInputs=new Set(['button','submit','reset','image']);
+  const toggle='input[type=checkbox],input[type=radio]';
+  function canClickInput(node) {
+    const rect=node.getBoundingClientRect();
+    const style=getComputedStyle(node);
+    return rect.width>0 && rect.height>0 && style.visibility==='visible' && style.pointerEvents!=='none';
+  }
+  // A component may replace the field during input, before change reaches the document.
+  document.addEventListener('input',e=>{
     if(tool||!e.isTrusted||!(e.target instanceof Element))return;
     const node=e.target;
-    if(node.matches('textarea, input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel], input[type=password], input[type=number]')) {
+    if(node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement && fillInputs.has(node.type))) {
       const kind=sensitive(node);
       publish('fill',node,kind==='omit'?null:node.value,Boolean(kind));
-    }
-  }
-  document.addEventListener('input',input,true);
-  document.addEventListener('change',e=>{
-    if(tool||!e.isTrusted||!(e.target instanceof Element))return;
-    const node=e.target;
-    if(node.matches('input[type=checkbox], input[type=radio]'))publish(node.checked?'check':'uncheck',node);
-    else if(node.matches('select:not([multiple])')&&!sensitive(node))publish('select_option',node,node.value);
+    }else if(node.matches(toggle)){
+      if(canClickInput(node))publish(node.checked?'check':'uncheck',node);
+    }else if(node.matches('select:not([multiple])')&&!sensitive(node))publish('select_option',node,node.value);
   },true);
+  // Enter in a field can also dispatch a trusted click on the default submit button.
+  // Replaying the key already reproduces that click, including the site's handlers.
+  let enterForm=null;
+  document.addEventListener('keydown',e=>{
+    if(!e.isTrusted)return;
+    enterForm=null;
+    const node=e.target;
+    if(e.key!=='Enter'||e.isComposing||!(node instanceof HTMLInputElement))return;
+    if(buttonInputs.has(node.type) || (!node.form && !textInputs.has(node.type)))return;
+    enterForm=node.form;
+    publish('press',node);
+  },true);
+  document.addEventListener('keyup',e=>{if(e.isTrusted && e.key==='Enter')enterForm=null;},true);
+  // A click handler can remove its checkbox before input bubbles to the document.
+  // Keep the original target only for that dispatch. Connected inputs use check/uncheck.
+  const toggleClicks=new WeakMap();
   document.addEventListener('click',e=>{
     if(!e.isTrusted||!(e.target instanceof Element))return;
     const control=e.target.closest(controls);
-    if(control?.matches('input:not([type=button]):not([type=submit]):not([type=reset]):not([type=image]),textarea,select,label'))return;
+    if(enterForm && e.detail===0 && control?.form===enterForm && ['submit','image'].includes(control.type))return;
+    // Playwright cannot check a hidden native input. Replay its visible label instead.
+    if(control instanceof HTMLLabelElement && (!control.control?.matches(toggle) || canClickInput(control.control)))return;
+    if(control?.matches(toggle) && canClickInput(control)){
+      publish('click',control,undefined,undefined,data=>toggleClicks.set(e,data));
+      return;
+    }
+    if(control?.matches('textarea,select') || (control instanceof HTMLInputElement && !buttonInputs.has(control.type)))return;
     publish('click',control||e.target);
   },true);
-  document.addEventListener('keydown',e=>{
-    if(e.isTrusted&&e.key==='Enter'&&e.target instanceof HTMLInputElement&&e.target.form)publish('press',e.target);
-  },true);
+  window.addEventListener('click',e=>{
+    const data=toggleClicks.get(e);
+    if(data && !e.target.isConnected)emit(data);
+  });
 })();
