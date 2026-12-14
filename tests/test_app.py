@@ -415,6 +415,24 @@ def test_model_requires_explicit_installed_selection(client):
     assert client.get("/api/cases").json() == []
 
 
+def test_suggest_checks_and_returns_the_new_selector_in_the_recorded_scope(client):
+    with patch.object(ollama, "models", return_value=["local-test"]):
+        client.put("/api/ollama/model", json={"model":"local-test"}).raise_for_status()
+    filters = {"within":{"by":"css","value":"#work"}, "has":{"by":"css","value":"svg"},
+               "has_text":"Сохранить"}
+    original = {"by":"css", "value":"#old", **filters}
+    replacement = Locator(by="role", value="button", name="Сохранить", exact=False)
+    with patch.object(ollama, "propose", return_value=replacement), \
+         patch("qa_app.main.verify_locator", return_value={"matches":0, "visible":False}) as verify:
+        response = client.post("/api/ollama/suggest", json={
+            "url":DEMO, "locator":original, "description":"Сохранить изменения"
+        }).raise_for_status().json()
+    expected = Locator(by="role", value="button", name="Сохранить", exact=False, **filters)
+    assert verify.call_args.args[1] == expected
+    assert response["candidate"] == expected.model_dump()
+    assert response["verification"] == {"matches":0, "visible":False}
+
+
 def test_project_prompts_are_used_for_both_model_calls_and_reset(client):
     url="/api/settings/prompts"
     originals={item["key"]:item for item in client.get(url).json()}

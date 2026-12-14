@@ -1026,7 +1026,7 @@ function addLocatorField(grid,step,i){
   },'subtle step-suggest'));
   info.append(hint,mode);
   block.append(line,info);
-  if(l.within||l.has||l.has_text)block.append(el('small',locatorText(l).split('\n').slice(1).join(' · '),'locator-scope'));
+  if(l.within||l.has||l.has_text)block.append(el('small',locatorDetails(l,false).join(' · '),'locator-scope'));
   grid.append(block);
   describe();
 }
@@ -1310,22 +1310,26 @@ async function legacyStepTool(mode,version,checkSteps){
   }
   throw Error('Состояние записи изменилось. Открой шаг заново.');
 }
+async function pauseRecorder(){
+  const {paused,version}=inspector;
+  let result;
+  try{
+    result=legacyStepTools?await legacyStepTool('pause',version):
+      await api('/api/recording/tool','POST',{mode:'pause',version});
+  }catch(error){
+    if(!version||legacyStepTools||error.status!==422)throw error;
+    result=await legacyStepTool('pause',version);
+    legacyStepTools=true;
+  }
+  paintInspector(result.inspector);
+  return {...result,was_paused:result.was_paused??paused};
+}
 async function pauseForStep(i){
   if(!guidedState)return null;
-  const version=inspector?.version;
-  if(toolBusy||!version)throw Error('Дождись состояния записи.');
+  if(toolBusy||!inspector?.version)throw Error('Дождись состояния записи.');
   toolBusy=true;updateEditorControls();
   try{
-    let result;
-    try{
-      result=legacyStepTools?await legacyStepTool('pause',version):
-        await api('/api/recording/tool','POST',{mode:'pause',version});
-    }catch(error){
-      if(legacyStepTools||error.status!==422)throw error;
-      result=await legacyStepTool('pause',version);
-      legacyStepTools=true;
-    }
-    paintInspector(result.inspector);
+    const result=await pauseRecorder();
     if(recordingState!=='recording'||!liveSteps[i])
       throw Error('Шаги изменились. Выбери шаг заново.');
     return result;
@@ -1376,12 +1380,16 @@ async function deleteLiveStep(i,number){
 function locatorText(locator){
   if(!locator)return '—';
   const kind=locator.by==='css'&&locator.value.startsWith('#')?'CSS':locatorKind(locator);
-  const parts=[kind+': '+locator.value+(locator.name?' · '+locator.name:'')];
-  if(locator.exact===false&&!['css','test_id'].includes(locator.by))parts.push('Частичное совпадение');
+  const selector=kind+': '+locator.value+(locator.name?' · '+locator.name:'');
+  return [selector,...locatorDetails(locator)].join('\n');
+}
+function locatorDetails(locator,showMatch=true){
+  const parts=[];
+  if(showMatch&&locator.exact===false&&!['css','test_id'].includes(locator.by))parts.push('Частичное совпадение');
   if(locator.within)parts.push('Область поиска: '+locatorText(locator.within));
   if(locator.has)parts.push('Вложенный элемент: '+locatorText(locator.has));
   if(locator.has_text)parts.push('Содержит текст: '+locator.has_text);
-  return parts.join('\n');
+  return parts;
 }
 
 const liveStepDialog=q('live-step-dialog');
@@ -1427,6 +1435,7 @@ function liveLocatorChoices(root,original,active,title){
   manual.spellcheck=false;manual.placeholder='#rating, //a[@id="rating"] или text=Рейтинг';
   count.setAttribute('role','status');
   const manualRow=el('div',null,'live-manual');
+  const scope=el('small',null,'locator-scope');
   const manualCheck=button('Проверить локатор',async()=>{
     const version=++checkVersion;
     const locator=readLocator();
@@ -1439,7 +1448,7 @@ function liveLocatorChoices(root,original,active,title){
     }catch(error){if(active()&&version===checkVersion)result.textContent=error.message;}
     finally{manualCheck.disabled=false;}
   },'subtle');
-  let checkVersion=0, typed=false;
+  let checkVersion=0, typed=false, manualBase=original;
   function showCheck(answer,output){
     output.textContent='Совпадений: '+answer.matches;
     result.textContent=answer.highlighted?'Элемент подсвечен в браузере записи.':
@@ -1447,15 +1456,18 @@ function liveLocatorChoices(root,original,active,title){
       !answer.matches?'Элемент не найден на открытой странице.':
       answer.matches===1?'Элемент скрыт или недоступен для подсветки.':'Уточни локатор, чтобы выбрать один элемент.';
   }
-  function expression(l){
-    return (l.within?expression(l.within)+' >> ':'')+locatorInput(l);
+  function showScope(locator){
+    scope.textContent=locatorDetails(locator).join(' · ');
+    scope.hidden=!scope.textContent;
   }
   function syncSelection(){
     if(manualMode&&typed)return;
     checkVersion++;result.textContent='';
     if(typed)return;
     const item=selectedItem()??{locator:original};
-    manual.value=expression(item.locator);
+    manualBase=item.locator;
+    manual.value=locatorInput(manualBase);
+    showScope(manualBase);
     count.textContent=matchText(item);
   }
   function matchText(item){
@@ -1466,13 +1478,17 @@ function liveLocatorChoices(root,original,active,title){
     return (showingAI?ai:base).selected;
   }
   function readLocator(){
-    return typed?{...parseLocatorInput(manual.value),exact:true}:selectedItem()?.locator??original;
+    if(!typed)return manualBase;
+    const locator={...manualBase,...parseLocatorInput(manual.value)};
+    if(['css','test_id'].includes(locator.by))locator.exact=true;
+    return locator;
   }
   manual.addEventListener('input',()=>{
     typed=true;checkVersion++;
+    showScope(readLocator());
     count.textContent='Совпадений: —';result.textContent='';
   });
-  manualRow.append(label('Ручной локатор',manual));
+  manualRow.append(label('Ручной локатор',manual),scope);
   manualActions.append(count,manualCheck);
   function section(title){
     const panel=el('div'), head=el('h3',title,'locator-heading');
@@ -1873,6 +1889,7 @@ function pollRecording(){
   polling=setTimeout(work(()=>recording({retry:true})),700);
 }
 async function recording({retry=false}={}){
+  if(polling){clearTimeout(polling);polling=null;}
   const read=++recordingRead;
   let state;
   try{
@@ -1893,7 +1910,6 @@ async function recording({retry=false}={}){
   recordingRetry=false;
   const {status,workflow,steps:captured}=state;
   recordingState=status;recordingWorkflow=workflow;
-  if(polling){clearTimeout(polling);polling=null;}
   if(status==='recording'){
     if(Array.isArray(captured)){
       guidedState=state.guided||null;
@@ -1917,6 +1933,7 @@ async function recording({retry=false}={}){
     liveStepDialog.close();
     await reviewRecording();
   }
+  return state;
 }
 async function stopRecording(save){
   if(stopping||recordingState!=='recording')return;
@@ -2547,26 +2564,34 @@ q('edit-live-code').addEventListener('click',work(async()=>{
     editPython();
     return;
   }
-  if(recordingState!=='recording'||toolBusy||stopping)return;
-  const resume=!inspector.paused;
+  if(recordingState!=='recording'||!inspector||toolBusy||stopping)return;
+  const owner=project, active=()=>project===owner&&recordingState==='recording'&&!stopping;
+  let pause, opened=false;
   toolBusy=true;updateEditorControls();
   try{
-    const result=await api('/api/recording/tool','POST',{mode:'pause'});
-    paintInspector(result.inspector);
-    await recording();
-    if(recordingState!=='recording'||!editor.open)return;
+    pause=await pauseRecorder();
+    const version=pause.inspector.version;
+    const state=await recording();
+    if(!active()||!editor.open||editor.dataset.mode!=='capture')return;
+    // A missing snapshot keeps the last preview, but editing it would replace newer actions.
+    if(!Array.isArray(state?.steps)||!state.inspector?.paused||state.inspector.version!==version)
+      throw Error('Не удалось получить актуальные шаги записи. Открой редактор Python ещё раз.');
     const items=retainedLive(liveSteps.map((s,i)=>({...s,ref:i+1})));
-    codeSession={entry:{url:recordingUrl,steps:items,preconditions:recordBefore},mode:'live',resume,version:result.inspector.version};
+    codeSession={entry:{url:recordingUrl,steps:items,preconditions:recordBefore},mode:'live',pause,version,active};
     editPython();
-  }finally{toolBusy=false;updateEditorControls();}
+    opened=true;
+  }finally{
+    if(pause&&!opened)await resumeAfterStep(pause,pause.inspector.version,active);
+    toolBusy=false;updateEditorControls();
+  }
 }));
-async function exitCode(){
+async function exitCode(saved){
   const session=codeSession;
   codeSession=null;
   codeDialog.close();codeSource.value='';colors.firstElementChild.replaceChildren();
-  if(session?.mode==='live'&&recordingState==='recording'){
-    if(session.resume)await api('/api/recording/tool','POST',{mode:'record'});
-    await recording();
+  if(session?.mode==='live'&&session.active()){
+    await resumeAfterStep(session.pause,saved?saved.version:session.version,session.active,saved);
+    if(session.active())await recording();
   }
 }
 function cancelCode(){
@@ -2594,8 +2619,8 @@ q('apply-code').addEventListener('click',async()=>{
     }else{
       if(mode==='draft'){steps=result.steps;paintSteps(-1);}
       else{liveEdits.clear();liveDeleted.clear();liveSignature='';}
-      await exitCode();
       notice('Шаги обновлены. Для сохранения нажми «Сохранить тест».');
+      await exitCode(result);
     }
   }catch(e){
     if(!codeDialog.open){notice(e.message,true);return;}

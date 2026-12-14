@@ -482,7 +482,9 @@ def verify_locator(url, locator, prefs):
         try:
             context, page = select_page(browser, waits=prefs)
             try:
-                page.goto(url, wait_until="domcontentloaded")
+                response = page.goto(url, wait_until="domcontentloaded")
+                if response is None or response.status >= 400:
+                    return {"matches":None, "visible":False}
                 candidate = locate(page, locator)
                 wait_for_target(candidate, prefs.locator_timeout_s)
                 total = candidate.count()

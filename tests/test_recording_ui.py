@@ -105,6 +105,83 @@ def test_missing_snapshot_keeps_guided_controls(server, editor_page):
     expect(page.locator("#record-state")).to_contain_text("Проверить стенд")
 
 
+@pytest.mark.parametrize("failure, already_paused", [("missing", False), ("http", False), ("missing", True)])
+def test_live_python_requires_fresh_steps_and_restores_pause(server, editor_page, failure, already_paused):
+    base, _ = server
+    page = editor_page
+    inspector = {"paused": False}
+    steps = [{"action": "goto", "title": "Начало", "value": base + "/demo"}]
+    state = {"status": "recording", "workflow": "draft", "steps": steps, "inspector": inspector}
+    commands = []
+
+    def status(route):
+        if commands == ["pause"]:
+            if failure == "http":
+                route.fulfill(status=503, json={"detail": "Ошибка чтения записи"})
+            else:
+                route.fulfill(json={"status": "recording", "workflow": "draft", "steps": None})
+        else:
+            route.fulfill(json=state)
+
+    def tool(route):
+        mode = route.request.post_data_json["mode"]
+        commands.append(mode)
+        inspector["paused"] = mode == "pause"
+        # A manual pause in the worker can be newer than the last poll.
+        route.fulfill(json={"inspector": inspector, "was_paused": already_paused})
+
+    page.route("**/api/recording", status)
+    page.route("**/api/recording/tool", tool)
+    page.goto(base)
+    page.get_by_role("button", name="Вернуться к записи").click()
+    page.locator("#edit-live-code").click()
+    expect(page.locator("#editor-notice")).to_be_visible()
+    expect(page.locator("#code-source")).to_be_hidden()
+    expect(page.locator("#edit-live-code")).to_be_enabled()
+    expect(page.locator('[data-tool="pause"]')).to_have_attribute("aria-pressed", "true" if already_paused else "false")
+    assert commands == (["pause"] if already_paused else ["pause", "record"])
+
+
+def test_live_python_uses_paused_snapshot_and_resumes_saved_version(server, editor_page):
+    base, _ = server
+    page = editor_page
+    inspector = {"paused": False, "version": "a" * 32}
+    steps = [{"action": "goto", "title": "Начало", "value": base + "/demo"}]
+    guide = {"phase": "pending", "number": 2, "text": "Проверить стенд"}
+    state = {"status": "recording", "workflow": "draft", "steps": steps, "guided": guide, "inspector": inspector}
+    commands = []
+
+    def tool(route):
+        command = route.request.post_data_json
+        commands.append(command)
+        if command["mode"] == "pause":
+            steps.append({"action": "has_url", "title": "Последний шаг", "value": base + "/demo"})
+            inspector.update(paused=True, version="b" * 32)
+            guide["phase"] = "paused"
+        else:
+            inspector.update(paused=False, version="d" * 32)
+            guide["phase"] = "pending"
+        route.fulfill(json={"inspector": inspector, "was_paused": command["mode"] == "record"})
+
+    def save(route):
+        assert route.request.post_data_json["version"] == "b" * 32
+        inspector["version"] = "c" * 32
+        route.fulfill(json={"updated": True, "version": inspector["version"]})
+
+    page.route("**/api/recording", lambda route: route.fulfill(json=state))
+    page.route("**/api/recording/tool", tool)
+    page.route("**/api/code/steps", save)
+    page.goto(base)
+    page.get_by_role("button", name="Вернуться к записи").click()
+    page.locator("#edit-live-code").click()
+    expect(page.locator("#code-source")).to_be_visible()
+    assert "Последний шаг" in page.locator("#code-source").input_value()
+    page.locator("#apply-code").click()
+    expect(page.locator("#code-source")).to_be_hidden()
+    expect(page.locator('[data-tool="pause"]')).to_have_attribute("aria-pressed", "false")
+    assert commands == [{"mode": "pause", "version": "a" * 32}, {"mode": "record", "version": "c" * 32}]
+
+
 @pytest.mark.parametrize("confirm, paused", [(False, False), (True, False), (True, True)])
 def test_guided_deletion_preserves_original_pause_state(server, editor_page, confirm, paused):
     base, _ = server

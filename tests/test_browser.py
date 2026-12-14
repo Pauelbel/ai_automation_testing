@@ -372,6 +372,48 @@ def test_pencil_with_running_older_recorder(server, already_paused):
         assert commands == (["pause"] if already_paused else ["pause","record"])
 
 
+def test_manual_locator_keeps_the_selected_scope_and_filters_across_tabs(server):
+    base, _ = server
+    step = {"action":"click","title":"Сохранить","locator":{"by":"css","value":"#old"}}
+    state = {"status":"recording","workflow":"draft","steps":[step]}
+    selected = {"by":"role","value":"button","name":"Сохранить","exact":False,
+                "within":{"by":"css","value":"#work"},"has":{"by":"css","value":"svg"},"has_text":"Сохранить"}
+    checked = []
+
+    def check(route):
+        checked.append(route.request.post_data_json)
+        route.fulfill(json={"matches":1, "visible":True, "highlighted":True})
+
+    with sync_playwright() as pw, pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        page = browser.new_page(viewport={"width":320,"height":680})
+        page.route("**/api/recording", lambda route: route.fulfill(json=state))
+        page.route("**/api/recording/locator-options", lambda route: route.fulfill(json={
+            "token":"base", "options":[{"locator":selected,"matches":1}]}))
+        page.route("**/api/recording/check-locator", check)
+        page.goto(base)
+        page.get_by_role("button", name="Вернуться к записи").click()
+        page.get_by_role("button", name="Править шаг 1").click()
+        dialog = page.locator("#live-step-dialog")
+        dialog.get_by_role("radio", name="#work").check()
+        manual = dialog.get_by_role("tab", name="Ручной")
+        manual.click()
+        field = dialog.get_by_label("Ручной локатор")
+        expect(field).to_have_value('role=button[name="Сохранить"]', timeout=2000)
+        expect(dialog.locator(".locator-scope")).to_contain_text("#work")
+        field.fill("text=Сохранить")
+        dialog.get_by_role("button", name="Проверить локатор").click()
+        expect(dialog.locator("#live-step-result")).to_contain_text("подсвечен")
+        dialog.get_by_role("tab", name="Базовый").click()
+        dialog.get_by_role("radio", name="Текущий").check()
+        manual.click()
+        dialog.get_by_role("button", name="Применить").click()
+        expect(dialog).to_be_hidden()
+        expected = {**selected, "by":"text", "value":"Сохранить", "name":None}
+        assert checked == [expected, expected]
+        expect(page.locator("#live-code-output")).to_contain_text(
+            'page.locator("#work").get_by_text("Сохранить", exact=False).filter(has=page.locator("svg")).filter(has_text="Сохранить")')
+
+
 def test_locator_tabs_keep_actions_and_counts_with_the_visible_list(server):
     base, _ = server
     original = {"by":"css","value":"#rating"}
@@ -2011,6 +2053,17 @@ def test_recording_uses_one_browser_then_edits_before_saving(server):
             assert client.get("/api/recording").json()["status"] == "idle"
         finally:
             browser.close()
+
+def test_locator_verification_does_not_accept_a_match_on_an_error_page(server):
+    from qa_app.execution import verify_locator
+    from qa_app.schema import BrowserSettings, Locator
+
+    base, _ = server
+    prefs = BrowserSettings(browser="msedge" if os.name == "nt" else "chromium")
+    target = Locator(by="css", value="body")
+    assert verify_locator(base + "/demo", target, prefs) == {"matches":1, "visible":True}
+    assert verify_locator(base + "/missing", target, prefs) == {"matches":None, "visible":False}
+
 
 def test_locator_assistance_lives_by_the_step_and_prefills_context(server):
     base, _ = server

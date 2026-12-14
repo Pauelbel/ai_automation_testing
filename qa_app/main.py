@@ -703,11 +703,15 @@ def create_app(data_dir=None, channel=None):
         connection = selected_connection(store)
         try:
             origin(payload.url)
-            candidate = ollama.propose(connection.model, payload, prompt=system_prompt(store, "repair"), connection=connection)
+            proposal = ollama.propose(connection.model, payload, prompt=system_prompt(store, "repair"), connection=connection)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         except RuntimeError as exc:
             raise HTTPException(503, str(exc)) from None
+        # A repair replaces just the selector. Verify it with the same scope and filters as playback.
+        candidate = proposal.model_copy(update={
+            "within":payload.locator.within, "has":payload.locator.has, "has_text":payload.locator.has_text
+        })
         try:
             check = verify_locator(payload.url, candidate, store.browser_settings(channel))
         except BrowserError:
