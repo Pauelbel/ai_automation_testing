@@ -13,10 +13,10 @@ from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTi
 
 from .schema import AllureTemplate, Step, WaitSettings, origin
 from .browsers import launch_browser
-from .link_visit import LinkVisit, LinkVisitError
+from .link_visit import LinkVisit, LinkVisitError, display_url
 from .passwords import PasswordError, unseal
 from .tab_navigation import TabNavigation
-from .page_activity import click_and_wait_for_content, open_guided_page
+from .page_activity import StandHttpError, click_and_wait_for_content, open_guided_page
 
 OPS = {"text":"get_by_text", "label":"get_by_label", "placeholder":"get_by_placeholder",
        "test_id":"get_by_test_id", "title":"get_by_title", "alt":"get_by_alt_text"}
@@ -170,7 +170,7 @@ def apply_step(page, step, *, project_dir=None, stand=None, timeout_ms=None, bou
 
 
 def step_error(exc, step, timeout_s=None):
-    if isinstance(exc, (LoginError, PasswordError, LinkVisitError)):
+    if isinstance(exc, (LoginError, PasswordError, LinkVisitError, StandHttpError)):
         return str(exc)
     if isinstance(exc, AssertionError):
         limit = f" Лимит ожидания — {timeout_s} с." if timeout_s else ""
@@ -217,6 +217,9 @@ def locator_description(locator):
 
 
 def failure_parameters(page, step):
+    if step.action == "has_url":
+        return [{"name":"Ожидалось", "value":step.value},
+                {"name":"Фактически", "value":display_url(page.url)}]
     if not step.locator or step.secret or step.password_token:
         return []
     params = [{"name":"Локатор", "value":locator_description(step.locator)}]
@@ -317,6 +320,27 @@ def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
+def write_case_result(results, summary, start, attachments=()):
+    """Keep Allure and the in-app summary consistent, including launch failures."""
+    uid = uuid4().hex
+    key = summary["case_id"]
+    result = {"uuid":uid, "historyId":key, "testCaseId":key, "name":summary["name"],
+              "fullName":f"ai_automation_testing.{key}", "status":summary["status"],
+              "stage":"finished", "start":start, "stop":start + summary["duration_ms"],
+              "steps":summary["steps"], "attachments":attachments,
+              "labels":[{"name":"suite", "value":"UI-автотесты"}] +
+                       [{"name":"tag", "value":tag} for tag in summary["tags"]]}
+    if summary.get("error"):
+        result["statusDetails"] = {"message":summary["error"]}
+    if summary["preconditions"] or summary["postconditions"]:
+        container = uuid4().hex
+        write_json(results / (container + "-container.json"),
+                   {"uuid":container, "children":[uid], "befores":summary["preconditions"],
+                    "afters":summary["postconditions"]})
+    # Publish a status only after its fixture data has been written successfully.
+    write_json(results / (uid + "-result.json"), result)
+
+
 def run_fixture(page, condition, records, *, before, initialize, project_dir, waits, on_active_page=None, known_pages=()):
     label = "Предусловие" if before else "Постусловие"
     fixture = {"name": f"{label}: {condition.name}", "stage": "finished", "start": now(), "steps": []}
@@ -331,6 +355,13 @@ def run_fixture(page, condition, records, *, before, initialize, project_dir, wa
     if failure:
         fixture["statusDetails"] = {"message": failure[1]}
     return failure
+
+
+def case_browser(case, channel, headed, waits):
+    display = case.recording_display
+    engine = display.browser if display else channel
+    headless = display.headless if display else getattr(waits, "headless", True)
+    return engine, headless if headed is None else not headed
 
 
 def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, video_on_failure=False,
@@ -349,9 +380,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 if on_case_start:
                     on_case_start(key)
                 display = case.recording_display
-                engine = display.browser if display else channel
-                headless = display.headless if display and headed is None else (
-                    getattr(waits, "headless", True) if headed is None else not headed)
+                engine, headless = case_browser(case, channel, headed, waits)
                 window = display.window if display else None
                 if launch_settings != (engine, headless, window):
                     if browser:
@@ -363,12 +392,7 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                 before = before if isinstance(before, (tuple, list)) else ([before] if before else [])
                 after = after if isinstance(after, (tuple, list)) else ([after] if after else [])
                 before_rows, after_rows, steps, attachments = [], [], [], []
-                uid = uuid4().hex
-                result = {"uuid": uid, "historyId": key, "testCaseId": key,
-                          "name": case.name, "fullName": f"ai_automation_testing.{key}",
-                          "stage": "finished", "start": now(), "steps": steps, "attachments": attachments,
-                          "labels": [{"name": "suite", "value": "UI-автотесты"}] +
-                                    [{"name":"tag", "value":tag} for tag in case.tags]}
+                start = now()
                 context, page = select_page(browser, video_dir, waits=waits, display=display)
                 visited_pages = {page}
                 def activate(new_page):
@@ -429,15 +453,12 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                         video.delete()
                     except (BrowserError, OSError):
                         media_error = "Не удалось сохранить или очистить временное видео."
-                result.update(stop=now(), status="failed" if failure else "passed")
-                summary = {"case_id": key, "name": case.name, "status": result["status"],
-                           "duration_ms": result["stop"] - result["start"],
+                summary = {"case_id": key, "name": case.name, "status":"failed" if failure else "passed",
+                           "duration_ms": max(0, now() - start),
                            "steps": steps, "preconditions": before_rows, "postconditions":after_rows, "tags":case.tags}
                 summary.update(browser=engine, headless=headless)
                 if failure:
-                    _, description = failure
-                    result["statusDetails"] = {"message": description}
-                    summary["error"] = description
+                    summary["error"] = failure[1]
                 if screenshots:
                     summary["screenshot"] = screenshots[0]
                 for attachment in attachments:
@@ -445,12 +466,8 @@ def execute(run_dir, selection, channel, headed, *, screenshot_on_failure=True, 
                     summary[field] = attachment["source"]
                 if media_error:
                     summary["media_error"] = media_error
+                write_case_result(results, summary, start, attachments)
                 records.append(summary)
-                write_json(results / (uid + "-result.json"), result)
-                if before_rows or after_rows:
-                    before_id = uuid4().hex
-                    write_json(results / (before_id + "-container.json"),
-                               {"uuid":before_id, "children":[uid], "befores":before_rows, "afters":after_rows})
                 if on_case_finish:
                     on_case_finish(summary)
         finally:

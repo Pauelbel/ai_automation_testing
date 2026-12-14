@@ -126,6 +126,11 @@ function panel(title, ...actions) {
 }
 
 function overview() {
+  if (run.error) {
+    const warning = el('div', 'error-box', el('p', 'failed', run.error));
+    if (run.not_started) warning.append(el('p', '', 'Не запущено тестов — ' + run.not_started));
+    $('#overview').append(warning);
+  }
   const ring = el('div', 'ring', el('strong','',percent + '%'));
   ring.style.setProperty('--percent', percent + '%');
   const summary = el('div', 'panel summary', el('div','success',ring,
@@ -139,7 +144,7 @@ function overview() {
     el('strong','',duration(average))));
   $('#overview').append(summary);
 
-  const problem = panel(failed.length ? 'Упавшие тесты' : 'Все тесты пройдены',
+  const problem = panel(failed.length ? 'Упавшие тесты' : run.error ? 'Выполненные тесты пройдены' : 'Все тесты пройдены',
     button('link push', () => browse('all'), 'Все тесты', icon('arrow')));
   if (failed.length) {
     problem.querySelector('h2').append(el('span','count failed',failed.length));

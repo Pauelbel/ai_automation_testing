@@ -2027,6 +2027,7 @@ function paintRuns(){
     remove.setAttribute('aria-haspopup','dialog');
     row.insertCell().append(remove);
     if(run.error)panel.append(el('p',run.error,'bad'));
+    if(run.not_started)panel.append(el('p','Не запущено тестов — '+run.not_started,'bad'));
     for(const t of run.tests){
       const detail=el('details',null,'test-result');detail.append(el('summary',t.name+' · '+(t.status==='passed'?'Пройден':'Упал'),t.status==='passed'?'good':'bad'));
       if(t.preconditions.length){detail.append(el('h3','Предусловия'),stepRows(t.preconditions,run.id));}

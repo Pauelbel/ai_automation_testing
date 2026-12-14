@@ -36,6 +36,7 @@ def render_compact_report(run_dir, run, project, groups, duration_ms):
     tests = [{**test, "group":groups.get(test["case_id"])} for test in run["tests"]]
     data = {
         "id":run_dir.name[:8], "project":project, "date":run["date"], "browser":run["browser"],
+        "error":run.get("error"), "not_started":run.get("not_started", 0),
         "duration_ms":duration_ms, "tests":tests, "media":_media(run_dir / "allure-results", tests),
     }
     # A recorded title or actual page text can contain a literal closing script tag.

@@ -28,7 +28,7 @@ from .prompts import PROMPTS, prompt_info, system_prompt
 from .schema import AllureTemplate, LocatorLookup, ProjectConfig, PromptEdit, WaitSettings
 from .browsers import BROWSERS, inventory
 from .compact_report import render_compact_report
-from .execution import execute, render_report, verify_locator
+from .execution import case_browser, execute, now as now_ms, render_report, verify_locator, write_case_result
 from .workspace import DEFAULT_PROJECT, Workspace
 from .schema import BrowserSettings, Key, Locator, LocatorBatch, LocatorChoice, ModelSettings, NamedItem, RecorderTool, RecordingRequest, RecordingSave, RunRequest, Scenario, Suggestion, origin
 
@@ -488,8 +488,12 @@ def create_app(data_dir=None, channel=None):
             with progress_lock:
                 active_runs[project] = statuses
             completed = []
+            case_start_ms = None
+            interrupted = None
 
             def case_started(case_id):
+                nonlocal case_start_ms
+                case_start_ms = now_ms()
                 with progress_lock:
                     statuses[case_id] = "running"
 
@@ -504,19 +508,26 @@ def create_app(data_dir=None, channel=None):
                     project_dir=store.path.parent,
                     waits=prefs, on_case_start=case_started, on_case_finish=case_finished,
                     screenshot_on_failure=prefs.screenshot_on_failure, video_on_failure=prefs.video_on_failure)
-                if result["tests"] and "browser" in result["tests"][0]:
-                    result["browser"] = ", ".join(dict.fromkeys(BROWSERS[t["browser"]] for t in result["tests"]))
-                    modes = {t["headless"] for t in result["tests"]}
-                    result["headless"] = modes.pop() if len(modes) == 1 else None
             except (BrowserError, OSError):
                 result["error"] = "Прогон прерван. Проверьте установку браузера сценария и доступ к каталогу результатов."
                 for case_id, case, *_ in selection:
                     if statuses[case_id] == "running":
-                        case_finished({"case_id":case_id, "name":case.name, "status":"failed",
-                                       "error":result["error"], "steps":[], "preconditions":[], "postconditions":[]})
+                        engine, headless = case_browser(case, prefs.browser, payload.headed, prefs)
+                        interrupted = {"case_id":case_id, "name":case.name, "status":"failed",
+                                       "error":result["error"], "steps":[], "preconditions":[], "postconditions":[],
+                                       "duration_ms":max(0, now_ms() - case_start_ms), "tags":case.tags,
+                                       "browser":engine, "headless":headless}
+                        case_finished(interrupted)
                 result["tests"] = completed
+                result["not_started"] = len(selection) - len(completed)
             if result["tests"]:
+                if all("browser" in test for test in result["tests"]):
+                    result["browser"] = ", ".join(dict.fromkeys(BROWSERS[t["browser"]] for t in result["tests"]))
+                    modes = {t["headless"] for t in result["tests"]}
+                    result["headless"] = modes.pop() if len(modes) == 1 else None
                 try:
+                    if interrupted:
+                        write_case_result(run_dir / "allure-results", interrupted, case_start_ms)
                     if template == AllureTemplate.COMPACT:
                         duration_ms = round((monotonic() - started) * 1000)
                         name = next(p["name"] for p in workspace.list() if p["id"] == project)
