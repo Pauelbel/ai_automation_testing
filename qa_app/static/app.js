@@ -878,11 +878,10 @@ function addStandUrl(value='',name=''){
   const nameInput=el('input');nameInput.type='text';nameInput.maxLength=180;nameInput.value=name;
   nameLabel.append(nameInput);
   const input=el('input');input.type='url';input.maxLength=2048;input.value=value;
-  const remove=el('button','Удалить','subtle');remove.type='button';
-  remove.addEventListener('click',()=>{
+  const remove=iconButton('Удалить дополнительный адрес',binPath,()=>{
     const next=row.nextElementSibling?.querySelector('input') || q('add-stand-url');
     row.remove();next.focus();
-  });
+  },'subtle');
   label.append(input);row.append(nameLabel,label,remove);q('additional-urls').append(row);
   return nameInput;
 }

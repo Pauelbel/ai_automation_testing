@@ -55,8 +55,8 @@ def test_variable_binding_survives_code_edit_and_only_updates_selected_step(serv
         page.locator('[data-tab="settings"]').click()
         page.get_by_role("link", name="Переменные").click()
         expect(entry).to_contain_text("1 сценарий")
-        expect(entry.get_by_text("Удалить")).to_be_disabled()
-        entry.get_by_text("Изменить").click()
+        expect(entry.get_by_role("button", name="Удалить переменную «Телефон»")).to_be_disabled()
+        entry.get_by_role("button", name="Изменить переменную «Телефон»").click()
         expect(page.locator("#variable-usage")).to_contain_text("1 сценарий")
         name.fill("Новый телефон")
         value.fill("changed-value")
@@ -78,6 +78,40 @@ def test_variable_binding_survives_code_edit_and_only_updates_selected_step(serv
         first, second = client.get("/api/cases/"+case["id"]).raise_for_status().json()["steps"]
         assert first["variable_id"] == key and first["value"] is None
         assert second["value"] == "123" and "variable_id" not in second
+
+
+def test_variable_icons_and_delete_confirmation(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False) as client, sync_playwright() as pw, \
+            pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        client.post("/api/variables", json={"name":"Телефон", "value":"123"}).raise_for_status()
+        long_name = "X" * 64
+        client.post("/api/variables", json={"name":long_name, "value":"hidden-value"}).raise_for_status()
+        page = browser.new_page(viewport={"width":1440, "height":900})
+        page.goto(base+"/#variables")
+        cards = page.locator("#variable-list li")
+        expect(cards).to_have_count(2)
+        expect(page.locator("#variable-list")).not_to_contain_text("hidden-value")
+        assert cards.first.bounding_box()["y"] == cards.last.bounding_box()["y"]
+        page.set_viewport_size({"width":320, "height":850})
+        assert cards.first.bounding_box()["y"] < cards.last.bounding_box()["y"]
+        assert cards.evaluate_all("rows => rows.every(row => row.scrollWidth <= row.clientWidth)")
+        entry = cards.filter(has_text="Телефон")
+        expect(entry).to_contain_text("Не используется")
+        change = entry.get_by_role("button", name="Изменить переменную «Телефон»", exact=True)
+        remove = entry.get_by_role("button", name="Удалить переменную «Телефон»", exact=True)
+        for button in (change, remove):
+            expect(button.locator('svg[aria-hidden="true"] path')).to_be_visible()
+            expect(button).to_have_text("")
+        remove.click()
+        dialog = page.get_by_role("dialog", name="Удалить переменную «Телефон»?", exact=True)
+        dialog.get_by_role("button", name="Отмена").click()
+        expect(remove).to_be_focused()
+        remove.click()
+        dialog.get_by_role("button", name="Удалить", exact=True).click()
+        expect(dialog).to_be_hidden()
+        expect(entry).to_have_count(0)
+        assert [item["name"] for item in client.get("/api/variables").raise_for_status().json()] == [long_name]
 
 
 def test_variable_is_resolved_for_recording_and_replay(server):

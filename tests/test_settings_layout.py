@@ -75,6 +75,11 @@ def test_settings_panels_match_browser_layout(server, width):
                 expect(panel.locator("#ai-url")).to_be_visible()
                 check_field_alignment(panel)
             if selector == "#variables .panel":
+                panel.locator("#add-stand-url").click()
+                remove = panel.get_by_role("button", name="Удалить дополнительный адрес")
+                expect(remove.locator("svg")).to_be_visible()
+                remove.click()
+                expect(panel.locator("#additional-urls .stand-row")).to_have_count(0)
                 hint = panel.locator("#variable-usage")
                 expect(hint).to_be_visible()
                 value = panel.locator("#variable-value").bounding_box()

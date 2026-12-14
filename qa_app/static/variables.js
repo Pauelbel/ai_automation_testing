@@ -7,13 +7,6 @@ function setupVariables(){
   function count(n){
     return n+' '+({one:'сценарий',few:'сценария',many:'сценариев'})[plurals.select(n)];
   }
-  function control(text,run){
-    const button=el('button',text,'subtle');
-    button.type='button';
-    button.addEventListener('click',work(run));
-    return button;
-  }
-
   const form=q('variable-form'), heading=q('variable-heading'), usage=q('variable-usage');
   const name=q('variable-name'), value=q('variable-value'), valueTitle=q('variable-value-title');
   const save=q('variable-save'), cancel=q('variable-cancel'), list=q('variable-list');
@@ -49,20 +42,21 @@ function setupVariables(){
     });
   }
   function row(item){
-    const li=el('li'), info=el('div'), actions=el('div',null,'row');
+    const li=el('li'), info=el('div'), actions=el('div',null,'row case-row-actions');
     li.dataset.variableId=item.id;
-    const caption=el('strong',item.name), used=el('small',count(item.usage_count));
-    caption.id='variable-caption-'+item.id;used.id='variable-count-'+item.id;
-    info.append(caption,used);
-    const change=control('Изменить',()=>{edit(item);name.focus();});
-    change.setAttribute('aria-describedby',caption.id);
-    const drop=control('Удалить',()=>remove(item));
+    const used=el('small',item.usage_count?count(item.usage_count):'Не используется');
+    used.id='variable-count-'+item.id;
+    info.append(el('strong',item.name),used);
+    const change=iconButton('Изменить переменную «'+item.name+'»',pencilPath,()=>{edit(item);name.focus();},'subtle');
+    const drop=iconButton('Удалить переменную «'+item.name+'»',binPath,()=>remove(item),'subtle');
     drop.disabled=item.usage_count>0;
     drop.setAttribute('aria-haspopup','dialog');
-    drop.setAttribute('aria-describedby',caption.id+' '+used.id);
+    drop.setAttribute('aria-describedby',used.id);
     if(drop.disabled)drop.title='Сначала убери переменную из связанных шагов.';
     actions.append(change,drop);
-    li.append(info,actions);
+    const symbol=el('span','{x}','variable-symbol');
+    symbol.setAttribute('aria-hidden','true');
+    li.append(symbol,info,actions);
     return li;
   }
   async function load(){

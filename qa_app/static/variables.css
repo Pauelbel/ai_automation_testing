@@ -12,20 +12,23 @@
 }
 #variables label { margin: 0 }
 #variable-usage { grid-column: -2 / -1 }
-#variable-list { margin: 6px 0 0; padding: 0; list-style: none }
-#variable-list li {
-  display: grid; grid-template-columns: minmax(0,1fr) auto;
-  align-items: center; gap: 8px; padding-block: 10px;
+#variable-list {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr));
+  gap: 10px; margin: 12px 0 0; padding: 0; list-style: none;
 }
-#variable-list li + li { border-top: 1px solid var(--line) }
+#variable-list li {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto;
+  align-items: center; gap: 12px; padding: 12px 14px;
+  background: var(--hover); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.variable-symbol { font: 600 16px/1 Consolas, monospace; color: var(--muted); letter-spacing: -1px }
 #variable-list small { display: block; font-size: 13px }
-#variable-list button { font-size: 13px }
 @container (max-width: 560px) {
   #variables :is(.stand-row,.variable-fields),#variables #additional-urls .stand-row { grid-template-columns: minmax(0,1fr) }
   .stand-row button { justify-self: end }
 }
 @container (max-width: 420px) {
-  #variable-list li { grid-template-columns: minmax(0,1fr) }
-  #variable-list .row { justify-content: flex-end }
+  #variable-list li { gap: 8px; padding: 10px }
+  #variables .icon-button { width: 38px }
   #variables button { min-height: 38px }
 }
