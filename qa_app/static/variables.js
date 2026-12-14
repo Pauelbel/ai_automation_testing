@@ -1,5 +1,107 @@
 'use strict';
 
+function settingsCard({symbol,title,detail,target,edit,remove,primary=false}){
+  const card=el('li'), heading=el('div',null,'card-title'), actions=el('div',null,'row case-row-actions');
+  symbol.setAttribute('aria-hidden','true');
+  heading.append(el('strong',title));
+  if(primary)heading.append(el('span','Основной','stand-primary'));
+  const change=iconButton('Изменить '+target,pencilPath,edit,'subtle');
+  const drop=iconButton('Удалить '+target,binPath,remove,'subtle');
+  drop.setAttribute('aria-haspopup','dialog');
+  drop.setAttribute('aria-describedby',detail.id);
+  actions.append(change,drop);
+  card.append(symbol,heading,detail,actions);
+  return {card,drop};
+}
+
+function setupStands(){
+  const root=q('project-config'), form=q('stand-form'), list=q('stand-list');
+  const add=q('add-stand-url'), cancel=q('stand-cancel'), name=q('stand-name'), url=q('stand-url');
+  const globe='M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2c-5.5 5.5-5.5 14.5 0 20 5.5-5.5 5.5-14.5 0-20Z';
+  let items=[], editing=-1, session=0;
+  function reset(){
+    session++;
+    items=[];editing=-1;root.inert=false;
+    form.reset();form.hidden=add.hidden=true;
+    list.replaceChildren();
+  }
+  function editor(index){
+    editing=index;
+    form.hidden=index<0;add.hidden=!form.hidden;
+    cancel.hidden=!items.length;
+    q('stand-name-title').textContent=index===0?'Название основного стенда':'Название дополнительного стенда';
+    q('stand-url-title').textContent=index===0?'Основной URL стенда':'Дополнительный URL';
+    name.value=items[index]?.name||'';
+    url.value=items[index]?.url||'';
+    url.setCustomValidity('');
+    for(const [i,card] of Array.from(list.children).entries()){
+      card.toggleAttribute('data-editing',i===index);
+      for(const button of card.querySelectorAll('button'))button.disabled=!form.hidden;
+    }
+  }
+  function confirmRemove(index){
+    const item=items[index], next=items[1];
+    let description='Адреса в сохранённых тестах не изменятся.';
+    if(index===0)description=(next?'Основным станет стенд «'+(next.name||next.url)+'». ':
+      'Это последний адрес стенда в проекте. ')+description;
+    openAction({
+      heading:'Удалить стенд «'+(item.name||item.url)+'»?',description,danger:true,
+      run:()=>save(items.filter(stand=>stand!==item),'Адрес стенда удалён.')
+    });
+  }
+  function row(item,index){
+    const named=item.name&&item.name!==item.url;
+    const title=named?item.name:index===0?'Основной стенд':'Дополнительный стенд';
+    const detail=el('small',item.url);
+    detail.id='stand-address-'+index;
+    const {card}=settingsCard({
+      symbol:pathIcon(globe),title,detail,primary:index===0&&named,
+      target:'стенд «'+(item.name||item.url)+'»',
+      edit:()=>{editor(index);name.focus();},remove:()=>confirmRemove(index)
+    });
+    return card;
+  }
+  function show(data){
+    items=[data.url,...(data.additional_urls||[])].filter(Boolean).map(url=>({url,name:data.url_names?.[url]||''}));
+    list.replaceChildren(...items.map(row));
+    editor(items.length?-1:0);
+    updateRecorderEntry();
+  }
+  async function save(next,message){
+    if(root.inert)return;
+    const current=session;
+    root.inert=true;
+    try{
+      const data=await api('/api/project/config','PUT',{
+        url:next[0]?.url||'',additional_urls:next.slice(1).map(item=>item.url),
+        url_names:Object.fromEntries(next.filter(item=>item.name).map(item=>[item.url,item.name]))
+      });
+      if(current!==session)return;
+      show(data);
+      if(!q('variables').hidden)notice(message);
+    }finally{
+      if(current===session)root.inert=false;
+    }
+  }
+  add.onclick=()=>{editor(items.length);name.focus();};
+  cancel.onclick=()=>{
+    const origin=list.children[editing]?.querySelector('button')||add;
+    editor(-1);origin.focus();
+  };
+  url.oninput=()=>url.setCustomValidity('');
+  form.addEventListener('submit',work(async()=>{
+    if(form.hidden)return;
+    const item={url:url.value.trim(),name:name.value.trim()};
+    if(items.some((other,i)=>i!==editing&&other.url===item.url)){
+      url.setCustomValidity('Этот URL уже указан в проекте.');url.reportValidity();return;
+    }
+    const next=items.slice();
+    next[editing]=item;
+    await save(next,'Адреса стендов сохранены.');
+  }));
+  return {reset,show,get items(){return items;},get primary(){return items[0]?.url;}};
+}
+
 function setupVariables(){
   const root=q('variables'), endpoint='/api/variables';
   let entries=[], editing=null, session=0, read=0, saving=false;
@@ -42,22 +144,16 @@ function setupVariables(){
     });
   }
   function row(item){
-    const li=el('li'), info=el('div'), actions=el('div',null,'row case-row-actions');
-    li.dataset.variableId=item.id;
     const used=el('small',item.usage_count?count(item.usage_count):'Не используется');
     used.id='variable-count-'+item.id;
-    info.append(el('strong',item.name),used);
-    const change=iconButton('Изменить переменную «'+item.name+'»',pencilPath,()=>{edit(item);name.focus();},'subtle');
-    const drop=iconButton('Удалить переменную «'+item.name+'»',binPath,()=>remove(item),'subtle');
+    const {card,drop}=settingsCard({
+      symbol:el('span','{x}','variable-symbol'),title:item.name,detail:used,target:'переменную «'+item.name+'»',
+      edit:()=>{edit(item);name.focus();},remove:()=>remove(item)
+    });
+    card.dataset.variableId=item.id;
     drop.disabled=item.usage_count>0;
-    drop.setAttribute('aria-haspopup','dialog');
-    drop.setAttribute('aria-describedby',used.id);
     if(drop.disabled)drop.title='Сначала убери переменную из связанных шагов.';
-    actions.append(change,drop);
-    const symbol=el('span','{x}','variable-symbol');
-    symbol.setAttribute('aria-hidden','true');
-    li.append(symbol,info,actions);
-    return li;
+    return card;
   }
   async function load(){
     const request=++read;

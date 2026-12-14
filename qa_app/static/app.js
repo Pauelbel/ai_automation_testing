@@ -24,10 +24,10 @@ const settingsTabs=new Set([...document.querySelectorAll('.settings-tabs a')].ma
 const projectSettingsKey="qa-active-project";
 const manuals=setupManual();
 const projectVariables=setupVariables();
+const projectStands=setupStands();
 const currentProject = () => projects.find(item=>item.id===project);
 const artifact = path => path+"?project="+encodeURIComponent(project);
-let standUrls=[], recorderStarting=false, liveSteps=[], liveSignature='';
-let standNames={};
+let recorderStarting=false, liveSteps=[], liveSignature='';
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
 let draftWarning='', recordingRetry=false;
 let guidedCase=null, guidedState=null;
@@ -402,10 +402,9 @@ async function activateProject(id){
   repairTarget=null;candidate=null;active=null;notice('');
   if(polling){clearTimeout(polling);polling=null;}
   recordingRead++;recordingState='idle';recordingWorkflow=null;stopping=saveAfterStop=false;
-  resetLive();q('guided-case').value='';standUrls=[];standNames={};recorderStarting=false;q('stand-name').value=q('stand-url').value='';
-  q('additional-urls').replaceChildren();
+  resetLive();q('guided-case').value='';recorderStarting=false;
+  projectStands.reset();
   q('open-recorder').disabled=true;editor.dataset.mode='case';
-  q('stand-name').disabled=q('add-stand-url').disabled=q('stand-url').disabled=q('save-project-config').disabled=true;
   q('allure-template').disabled=q('save-report-settings').disabled=true;
   editor.close();
   q('run-list').replaceChildren();
@@ -872,34 +871,9 @@ function showTemplateHint(){
   q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint;
 }
 templateSelect.addEventListener('change',showTemplateHint);
-function addStandUrl(value='',name=''){
-  const row=el('div',null,'stand-row'), label=el('label','Дополнительный URL');
-  const nameLabel=el('label','Название дополнительного стенда');
-  const nameInput=el('input');nameInput.type='text';nameInput.maxLength=180;nameInput.value=name;
-  nameLabel.append(nameInput);
-  const input=el('input');input.type='url';input.maxLength=2048;input.value=value;
-  const remove=iconButton('Удалить дополнительный адрес',binPath,()=>{
-    const next=row.nextElementSibling?.querySelector('input') || q('add-stand-url');
-    row.remove();next.focus();
-  },'subtle');
-  label.append(input);row.append(nameLabel,label,remove);q('additional-urls').append(row);
-  return nameInput;
-}
-q('add-stand-url').addEventListener('click',()=>addStandUrl().focus());
-function paintStandUrls(data){
-  standUrls=[data.url,...(data.additional_urls||[])].filter(Boolean);
-  standNames=data.url_names||{};
-  q('stand-name').value=standNames[standUrls[0]]||'';
-  q('stand-url').value=standUrls[0]||'';
-  q('stand-url').required=Boolean(standUrls.length);
-  q('additional-urls').replaceChildren();
-  standUrls.slice(1).forEach(url=>addStandUrl(url,standNames[url]));
-  q('stand-name').disabled=q('add-stand-url').disabled=q('stand-url').disabled=q('save-project-config').disabled=false;
-  updateRecorderEntry();
-}
 async function loadProjectConfig(){
   const data=await api('/api/project/config');
-  paintStandUrls(data);
+  projectStands.show(data);
   templateSelect.value=data.allure_template || 'awesome';
   showTemplateHint();
   templateSelect.disabled=q('save-report-settings').disabled=false;
@@ -907,22 +881,6 @@ async function loadProjectConfig(){
 q('report-settings').addEventListener('submit',work(async()=>{
   await api('/api/project/config','PUT',{allure_template:templateSelect.value});
   notice('Шаблон отчёта сохранён.');
-}));
-q('project-config').addEventListener('submit',work(async()=>{
-  const urls=[],url_names={};
-  for(const row of q('project-config').querySelectorAll('.stand-row')){
-    const input=row.querySelector('input[type=url]'), url=input.value.trim();
-    const name=row.querySelector('input[type=text]').value.trim();
-    if(name&&!url){input.focus();throw Error('Укажи URL для стенда «'+name+'».');}
-    if(!url)continue;
-    if(urls.includes(url)){input.focus();throw Error('Этот URL уже указан в проекте.');}
-    urls.push(url);
-    if(name)url_names[url]=name;
-  }
-  const [url,...additional_urls]=urls;
-  const data=await api('/api/project/config','PUT',{url,additional_urls,url_names});
-  paintStandUrls(data);
-  notice('Адреса стендов сохранены.');
 }));
 function availableBefore(){
   return cases.filter(item=>item.role==='precondition');
@@ -935,11 +893,12 @@ function chooseRecordingStart(withConditions,guided=false){
   q('before-description').hidden=!all.length||(guided&&!inherited.length);
   q('before-optional').hidden=!guided||!all.length||Boolean(inherited.length);
   const select=q('record-url');
-  select.replaceChildren(...standUrls.map(url=>new Option(standNames[url]?standNames[url]+' — '+url:url,url)));
+  const stands=projectStands.items;
+  select.replaceChildren(...stands.map(({name,url})=>new Option(name&&name!==url?name+' — '+url:url,url)));
   const resume=new Option('Продолжить на странице после предусловий','');
   if(all.length)select.prepend(resume);
   select.selectedIndex=0;
-  q('record-url-choice').hidden=!standUrls.length;
+  q('record-url-choice').hidden=!stands.length;
   const choice=q('before-choice');
   const additional=all.filter(item=>item.scope!=='all');
   const submit=q('record-before-form').querySelector('[type=submit]');
@@ -959,7 +918,7 @@ function chooseRecordingStart(withConditions,guided=false){
     if(guided&&all.length){
       resume.disabled=!selected;
       if(selected&&!explicitlySelected)select.value='';
-      else if(!selected&&!select.value)select.selectedIndex=standUrls.length?1:-1;
+      else if(!selected&&!select.value)select.selectedIndex=stands.length?1:-1;
     }
   };
   choice.onchange=syncSubmit;syncSubmit();
@@ -976,7 +935,7 @@ q('choose-before').addEventListener('click',()=>chooseRecordingStart(true));
 q('open-guided').addEventListener('click',()=>chooseRecordingStart(false,true));
 q('cancel-before').addEventListener('click',()=>q('record-before').close());
 q('open-recorder').addEventListener('click',work(()=>{
-  if(recordingState==='idle'&&standUrls.length>1)chooseRecordingStart(false);
+  if(recordingState==='idle'&&projectStands.items.length>1)chooseRecordingStart(false);
   else return openRecording();
 }));
 async function openRecording(before=null,selectedUrl='',testCase=null){
@@ -992,12 +951,12 @@ async function openRecording(before=null,selectedUrl='',testCase=null){
   const firstBefore=recordWithConditions&&(availableBefore().find(item=>item.scope==='all')||availableBefore().find(item=>item.id===recordBefore[0]));
   active=null;steps=[];q('step-list').replaceChildren();
   q('case-name').value=recordingName||'Новый UI-тест';
-  q('case-url').value=selectedUrl||recordingUrl||firstBefore?.url||standUrls[0]||'';
+  q('case-url').value=selectedUrl||recordingUrl||firstBefore?.url||projectStands.primary||'';
   q('editor-notice').hidden=true;
   setEditorMode(recordingState==='idle'?'setup':'capture');
   editor.showModal();
   if(recordingState==='idle'){
-    if(standUrls.length||firstBefore)await startRecording();
+    if(projectStands.primary||firstBefore)await startRecording();
     else q('case-url').focus();
   }else if(recordingState==='finished'&&recordingWorkflow==='draft'){
     await reviewRecording();
@@ -1374,7 +1333,7 @@ function describeRecordedClick(step){
   return {...step,title:step.title.replace('Нажать',role==='link'?'Нажать ссылку':'Нажать кнопку')};
 }
 function paintLiveCode(captured){
-  paintRecordingCode(retainedLive(captured),recordingUrl||standUrls[0]||demoUrl);
+  paintRecordingCode(retainedLive(captured),recordingUrl||projectStands.primary||demoUrl);
 }
 function paintRecordingCode(items,url){
   const preview=q('live-code'), output=q('live-code-output');
@@ -1896,7 +1855,7 @@ function updateRecorderEntry(){
   const draft=recordingState==='finished', recording=recordingState==='recording';
   const trigger=q('open-recorder');
   q('open-guided').hidden=trigger.disabled||draft||recording||recorderStarting;
-  trigger.setAttribute('aria-controls',recordingState==='idle'&&standUrls.length>1?'record-before':'editor');
+  trigger.setAttribute('aria-controls',recordingState==='idle'&&projectStands.items.length>1?'record-before':'editor');
   q('choose-before').hidden=trigger.disabled||draft||recording||recorderStarting||!availableBefore().length;
   const label=draft?'Открыть черновик':recording?'Вернуться к записи':'Записать тест';
   if(trigger.textContent!==label)trigger.textContent=label;

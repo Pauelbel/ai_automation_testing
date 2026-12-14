@@ -2,10 +2,10 @@
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=78">
-<link rel="stylesheet" href="/static/variables.css?v=7">
+<link rel="stylesheet" href="/static/variables.css?v=8">
 <script defer src="/static/manual.js?v=5"></script>
-<script defer src="/static/variables.js?v=4"></script>
-<script defer src="/static/app.js?v=95"></script></head>
+<script defer src="/static/variables.js?v=5"></script>
+<script defer src="/static/app.js?v=96"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -200,19 +200,24 @@
     </section>
     <section id="variables" class="view" aria-label="Адреса стендов и переменные" hidden>
       <div class="panel model">
-        <form id="project-config" aria-labelledby="stands-title">
+        <section id="project-config" aria-labelledby="stands-title">
           <div class="topline settings-heading">
             <h2 id="stands-title">Адреса стендов</h2>
-            <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
+            <button type="button" class="subtle" id="add-stand-url" aria-controls="stand-form" hidden>Добавить URL</button>
           </div>
           <small class="settings-description">Добавь адреса, чтобы выбирать стартовую страницу перед записью теста.</small>
-          <div class="stand-row">
-            <label>Название основного стенда <input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка" disabled></label>
-            <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com" disabled></label>
-          </div>
-          <div id="additional-urls"></div>
-          <div class="row settings-actions"><button type="submit" id="save-project-config" disabled>Сохранить адреса</button></div>
-        </form>
+          <form id="stand-form" aria-labelledby="stands-title" hidden>
+            <div class="stand-row">
+              <label><span id="stand-name-title">Название основного стенда</span><input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка"></label>
+              <label><span id="stand-url-title">Основной URL стенда</span><input id="stand-url" type="url" required maxlength="2048" placeholder="https://test.example.com"></label>
+            </div>
+            <div class="row settings-actions">
+              <button type="button" class="subtle" id="stand-cancel">Отмена</button>
+              <button type="submit" id="save-project-config">Сохранить</button>
+            </div>
+          </form>
+          <ul id="stand-list" class="settings-cards" aria-labelledby="stands-title"></ul>
+        </section>
         <form id="variable-form" class="settings-section" aria-labelledby="variable-heading" autocomplete="off">
           <h2 id="variable-heading">Переменные проекта</h2>
           <small class="settings-description">В шаге «Заполнить» выбери переменную. При запуске тест подставит её текущее значение.</small>
@@ -230,7 +235,7 @@
           <h2 id="variable-list-title">Сохранённые переменные</h2>
           <small id="variable-status" class="settings-description" role="status"></small>
           <button id="variable-retry" type="button" class="subtle" hidden>Повторить</button>
-          <ul id="variable-list" aria-labelledby="variable-list-title"></ul>
+          <ul id="variable-list" class="settings-cards" aria-labelledby="variable-list-title"></ul>
         </div>
       </div>
     </section>

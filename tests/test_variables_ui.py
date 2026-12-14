@@ -15,6 +15,63 @@ from test_browser import server
 pytestmark = pytest.mark.skipif(os.getenv("QA_BROWSER_SMOKE") != "1", reason="Needs installed browser")
 
 
+def test_stand_card_edit_cancel_and_remove(server):
+    base, _ = server
+    path = "/api/project/config"
+    primary, second = base + "/demo", base + "/demo?env=stage"
+    renamed = base + "/demo?env=" + "x" * 90
+    with httpx.Client(base_url=base, trust_env=False) as client, sync_playwright() as pw, \
+            pw.chromium.launch(channel="msedge" if os.name=="nt" else None) as browser:
+        initial = client.put(path, json={
+            "url":primary, "additional_urls":[second], "url_names":{primary:primary, second:"Приёмка"},
+            "allure_template":"compact",
+        }).raise_for_status().json()
+        page = browser.new_page(viewport={"width":320,"height":850})
+        page.goto(base + "/#variables")
+        cards = page.locator("#stand-list li")
+        expect(cards.first.locator("strong")).to_have_text("Основной стенд")
+        edit = cards.last.get_by_role("button", name="Изменить стенд «Приёмка»")
+        edit.click()
+        url = page.locator("#stand-url")
+        expect(url).to_have_value(second)
+        url.fill(primary)
+        page.locator("#save-project-config").click()
+        assert url.evaluate("el => el.validity.customError")
+        page.locator("#stand-cancel").click()
+        expect(edit).to_be_focused()
+        assert client.get(path).json() == initial
+        edit.click()
+        page.locator("#stand-name").fill("Проверка")
+        url.fill(renamed)
+        page.locator("#save-project-config").click()
+        expect(cards.last).to_contain_text(renamed)
+        assert cards.last.evaluate("card => card.scrollWidth <= card.clientWidth")
+        assert client.get(path).json()["url_names"] == {primary:primary, renamed:"Проверка"}
+
+        remove = cards.first.get_by_role("button", name="Удалить стенд")
+        remove.click()
+        dialog = page.locator("#action-dialog")
+        expect(dialog).to_contain_text("Основным станет стенд «Проверка»")
+        dialog.get_by_role("button", name="Отмена").click()
+        expect(remove).to_be_focused()
+        expect(cards).to_have_count(2)
+        remove.click()
+        dialog.get_by_role("button", name="Удалить", exact=True).click()
+        expect(cards).to_have_count(1)
+        expect(cards.first.locator(".stand-primary")).to_have_text("Основной")
+        assert client.get(path).json() == {
+            "url":renamed, "additional_urls":[], "url_names":{renamed:"Проверка"}, "allure_template":"compact",
+        }
+        remove.click()
+        expect(dialog).to_contain_text("последний адрес")
+        dialog.get_by_role("button", name="Удалить", exact=True).click()
+        expect(cards).to_have_count(0)
+        page.reload()
+        expect(url).to_be_visible()
+        expect(url).to_have_value("")
+        assert client.get(path).json() == {"url":"", "additional_urls":[], "allure_template":"compact"}
+
+
 def test_variable_binding_survives_code_edit_and_only_updates_selected_step(server):
     base, _ = server
     fill = {"action":"fill", "title":"Ввести номер", "value":"123", "locator":{"by":"css","value":"#phone"}}

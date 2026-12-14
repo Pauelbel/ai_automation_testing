@@ -358,7 +358,7 @@ def create_app(data_dir=None, channel=None):
                 origin(url)
             for url in payload.url_names or {}:
                 origin(url)
-            if payload.url is not None:
+            if payload.url:
                 origin(payload.url)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None

@@ -1,34 +1,40 @@
 #variables .panel { container-type: inline-size }
-#variable-status:empty, #variable-list:empty { display: none }
-#variable-heading, #variable-list strong { overflow-wrap: anywhere }
+#variable-status:empty, .settings-cards:empty { display: none }
+#variable-heading, .settings-cards { overflow-wrap: anywhere }
 #variable-retry { display: block; margin: 12px 0 0 auto }
 #variables :is(.stand-row,.variable-fields) {
   display: grid; grid-template-columns: calc((100% - 12px) / 3) minmax(0,1fr);
   align-items: end; gap: 8px 12px; margin-top: 10px;
 }
-#variables #additional-urls .stand-row {
-  grid-template-columns: calc((100% - 12px) / 3) minmax(0,1fr) auto;
-  border-top: 1px solid var(--line); padding-top: 10px;
-}
 #variables label { margin: 0 }
 #variable-usage { grid-column: -2 / -1 }
-#variable-list {
+.settings-cards {
   display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,320px),1fr));
   gap: 10px; margin: 12px 0 0; padding: 0; list-style: none;
 }
-#variable-list li {
-  display: grid; grid-template-columns: auto minmax(0,1fr) auto;
-  align-items: center; gap: 12px; padding: 12px 14px;
+.settings-cards li {
+  display: grid; grid-template-columns: 24px minmax(0,1fr) auto;
+  grid-template-areas: "symbol title actions" "symbol detail actions";
+  align-items: center; column-gap: 12px; padding: 12px 14px;
   background: var(--hover); border: 1px solid var(--line); border-radius: var(--radius);
 }
-.variable-symbol { font: 600 16px/1 Consolas, monospace; color: var(--muted); letter-spacing: -1px }
-#variable-list small { display: block; font-size: 13px }
+.settings-cards li > :first-child { grid-area: symbol; width: 24px; text-align: center; color: var(--muted) }
+.settings-cards li > svg { height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7 }
+.variable-symbol { font: 600 16px/1 Consolas, monospace; letter-spacing: -1px }
+.settings-cards .card-title { grid-area: title; align-self: end; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px }
+.settings-cards small { grid-area: detail; align-self: start; font-size: 13px }
+.settings-cards .row { grid-area: actions }
+.stand-primary { padding: 1px 6px; background: white; border-radius: 4px; font-size: 12px; color: var(--ink-secondary) }
+#stand-list li[data-editing] { background: var(--selected); border-color: var(--control-border) }
 @container (max-width: 560px) {
-  #variables :is(.stand-row,.variable-fields),#variables #additional-urls .stand-row { grid-template-columns: minmax(0,1fr) }
-  .stand-row button { justify-self: end }
+  #variables :is(.stand-row,.variable-fields) { grid-template-columns: minmax(0,1fr) }
 }
 @container (max-width: 420px) {
-  #variable-list li { gap: 8px; padding: 10px }
+  .settings-cards li { column-gap: 8px; padding: 10px }
   #variables .icon-button { width: 38px }
   #variables button { min-height: 38px }
+}
+@container (max-width: 310px) {
+  #stand-list li { grid-template-areas: "symbol title actions" "symbol detail detail"; row-gap: 4px }
+  #stand-list .card-title { align-self: center }
 }

@@ -352,7 +352,8 @@ class AllureTemplate(StrEnum):
 
 
 class ProjectConfig(Strict):
-    url: StandUrl | None = None
+    # The empty string matches an unconfigured project. An omitted URL keeps the current one.
+    url: StandUrl | Literal[""] | None = None
     additional_urls: list[StandUrl] | None = None
     url_names: dict[StandUrl, Short] | None = None
     allure_template: AllureTemplate | None = None

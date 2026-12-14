@@ -229,6 +229,15 @@ def test_stand_names_follow_urls_and_can_be_removed(client):
     assert not client.put(config, json={"additional_urls":[], "url_names":{}}).json().get("url_names")
 
 
+def test_last_stand_can_be_cleared_without_changing_the_template(client):
+    path = "/api/project/config"
+    client.put(path, json={"url":DEMO, "url_names":{DEMO:"Стенд"}, "allure_template":"compact"}).raise_for_status()
+    assert client.put(path, json={"url":"broken"}).status_code == 422
+    assert client.get(path).json()["url"] == DEMO
+    client.put(path, json={"url":"", "additional_urls":[], "url_names":{}}).raise_for_status()
+    assert client.get(path).json() == {"url":"", "additional_urls":[], "allure_template":"compact"}
+
+
 def test_browser_discovery_does_not_keep_an_unused_project_busy(client):
     key = client.post("/api/projects", json={"name":"Временный"}).json()["id"]
     started, finish = Event(), Event()
