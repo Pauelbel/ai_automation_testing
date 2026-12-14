@@ -273,8 +273,6 @@ td .button,td .subtle { min-height: 29px; white-space: nowrap }
 .text-button { min-height: 26px; display: inline-block; padding: 1px 0; text-align: left; border: 0; color: var(--ink); background: transparent; overflow-wrap: anywhere }
 .text-button:hover { text-decoration: underline }
 .pill { display: inline-block; white-space: nowrap; padding: 2px 7px; border-radius: 4px; font-size: 12px; font-weight: 620 }
-.pill.blue { color: var(--ink-secondary); background: var(--selected) }
-.pill.neutral { color: var(--ink-secondary); background: var(--soft) }
 .pill.good { background: #e5f5ec }
 .pill.bad { background: #ffebee }
 .empty { padding: 24px 16px; color: var(--muted); border: 1px dashed var(--line); border-radius: 9px; background: #fafafa }
@@ -429,7 +427,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); p
   #manual-dialog .editor-footer button { flex-grow: 1 }
 }
 .project-tabs a[aria-current] { background: var(--selected); border-color: var(--line) }
-#case-search { width: min(100%,245px) }
 @media(max-width:660px) {
   #project-list { display: flex; flex-wrap: wrap }
   .project-top > .topline { gap: 6px }
@@ -525,13 +522,12 @@ body:has(#editor[open]) { overflow: hidden }
 .prompt-actions .text-button { font-size: 13px }
 .prompt-actions .row { margin-left: auto }
 .prompt-editor small { display: block; overflow-wrap: anywhere }
-.case-row-actions,.tag-strip { gap: 5px }
+.case-row-actions { gap: 5px }
 .case-grid .case-row-actions { display: grid; grid-template-columns: 76px 46px 34px; align-items: center }
 .case-grid .case-row-actions button { min-width: 0; height: 32px; padding-inline: 5px }
 @media (max-width:660px) {
   .case-grid .case-row-actions { grid-template-columns: 52px 34px 29px; gap: 4px }
 }
-.tag-strip { display: flex; flex-wrap: wrap; margin-top: 2px }
 .case-row-actions button:last-child { min-width: 29px }
 .step-row { position: relative; border-top: 1px solid var(--line) }
 .step-row details { margin: 0 }

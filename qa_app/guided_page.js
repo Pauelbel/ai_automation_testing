@@ -38,9 +38,8 @@ allowLogin => {
     if (region) info.region = region[0];
     return info;
   }
-  function identity(node) {
-    const info = describe(node);
-    return info && JSON.stringify([info,locator(node),node.closest('a[href]')?.href,node.closest('a[href]')?.target,node.type,
+  function identity(node, info=describe(node), target=null) {
+    return info && JSON.stringify([info,target ?? locator(node),node.closest('a[href]')?.href,node.closest('a[href]')?.target,node.type,
       node.getAttribute('formaction'),node.form?.action, node.closest('dialog,[role=dialog]')?.id]);
   }
   function collect(entries) {
@@ -50,7 +49,7 @@ allowLogin => {
       const info = describe(node);
       if (!info || (!info.label && node.matches('div,span'))) continue;
       const id = result.length;
-      if (entries) entries.push({node, signature:identity(node)});
+      if (entries) entries.push({node, signature:identity(node,info)});
       result.push({id,...info});
       if (result.length === 160) break;
     }
@@ -135,7 +134,7 @@ allowLogin => {
           const current = locator(node);
           const selector = current.by === 'css' ? current.value :
             current.by === 'test_id' ? '[data-testid='+CSS.escape(current.value)+']' : null;
-          if (location.href !== url || currentScope() !== scope || identity(node) !== signature ||
+          if (location.href !== url || currentScope() !== scope || identity(node,describe(node),current) !== signature ||
               (selector && document.querySelectorAll(selector).length !== 1)) rejected = true;
         } catch { rejected = true; }
         return !rejected;

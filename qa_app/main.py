@@ -99,11 +99,12 @@ def create_app(data_dir=None, channel=None):
         except KeyError:
             raise HTTPException(404, "Проект не найден.") from None
 
+    # workspace.use opens both resources and prevents their removal until the request ends.
     def get_store(key=Depends(project_key)):
-        return workspace.open(key)[0]
+        return workspace.stores[key]
 
     def get_recorder(key=Depends(project_key)):
-        return workspace.open(key)[1]
+        return workspace.recorders[key]
 
     @app.get("/api/projects")
     def projects():
