@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=77">
-<link rel="stylesheet" href="/static/variables.css?v=5">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=78">
+<link rel="stylesheet" href="/static/variables.css?v=6">
 <script defer src="/static/manual.js?v=5"></script>
-<script defer src="/static/variables.js?v=2"></script>
-<script defer src="/static/app.js?v=93"></script></head>
+<script defer src="/static/variables.js?v=3"></script>
+<script defer src="/static/app.js?v=94"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -107,8 +107,8 @@
     <section id="browsers" class="view" hidden>
       <form id="browser-settings" class="panel model">
         <h2>Playwright</h2>
+        <small id="browser-hint" class="settings-description">Выбери браузер по умолчанию для новых записей и тестов без своих настроек.</small>
         <label>Браузер <select id="qa-browser" aria-describedby="browser-hint"></select></label>
-        <small id="browser-hint">Для новых записей и сценариев без сохранённых параметров браузера.</small>
         <div class="browser-toggles">
           <label class="inline browser-switch">
             <span><span id="headless-label">Запускать прогон в фоне</span><small id="headless-hint">Для сценариев без сохранённых параметров записи.</small></span>
@@ -127,7 +127,7 @@
           <h2 id="wait-title">Ожидания</h2>
           <button id="reset-waits" class="subtle" type="button" disabled>Сбросить ожидания</button>
         </div>
-        <small id="wait-hint">От 1 до 300 секунд. Как только условие выполнено, тест идёт дальше.</small>
+        <small id="wait-hint" class="settings-description">От 1 до 300 секунд. Как только условие выполнено, тест идёт дальше.</small>
         <div id="wait-fields" role="group" aria-labelledby="wait-title" aria-describedby="wait-hint"></div>
         <p id="browser-state" role="status"></p>
         <div class="row settings-actions"><button id="save-browsers" type="submit">Сохранить</button></div>
@@ -137,12 +137,12 @@
       <div class="panel model model-layout">
         <aside class="model-menu" aria-labelledby="ai-saved-title">
           <h2 id="ai-saved-title">Сохранённые модели</h2>
+          <small id="ai-saved-note" class="settings-description" role="status"></small>
           <div id="ai-saved"></div>
-          <p id="ai-saved-note" role="status"></p>
         </aside>
         <section id="ai-editor" aria-labelledby="ai-editor-title">
           <h2 id="ai-editor-title">Подключение</h2>
-          <p id="ai-state" role="status"></p>
+          <small id="ai-state" class="settings-description" role="status"></small>
           <label>Провайдер
             <select id="ai-provider" disabled>
               <option value="ollama">Ollama</option>
@@ -205,7 +205,7 @@
             <h2 id="stands-title">Адреса стендов</h2>
             <button type="button" class="subtle" id="add-stand-url" disabled>Добавить URL</button>
           </div>
-          <small>Если адресов несколько, перед записью можно выбрать стартовую страницу.</small>
+          <small class="settings-description">Добавь адреса, чтобы выбирать стартовую страницу перед записью теста.</small>
           <div class="stand-row">
             <label>Название основного стенда <input id="stand-name" type="text" maxlength="180" placeholder="Например, Разработка" disabled></label>
             <label>Основной URL стенда <input id="stand-url" type="url" maxlength="2048" placeholder="https://test.example.com" disabled></label>
@@ -215,12 +215,12 @@
         </form>
         <form id="variable-form" class="settings-section" aria-labelledby="variable-heading" autocomplete="off">
           <h2 id="variable-heading">Переменные проекта</h2>
-          <small>Выбери переменную в шаге «Заполнить». При запуске подставится её текущее значение.</small>
+          <small class="settings-description">В шаге «Заполнить» выбери переменную. При запуске тест подставит её текущее значение.</small>
           <div class="variable-fields">
             <label>Название <input id="variable-name" required maxlength="64" spellcheck="false" autocomplete="off"></label>
             <label><span id="variable-value-title">Значение</span><input id="variable-value" type="password" required maxlength="2048" autocomplete="new-password" aria-describedby="variable-usage"></label>
+            <small id="variable-usage" aria-live="polite"></small>
           </div>
-          <small id="variable-usage" aria-live="polite"></small>
           <div class="row settings-actions">
             <button id="variable-cancel" type="button" class="subtle" hidden>Отмена</button>
             <button id="variable-save" type="submit">Добавить</button>
@@ -228,7 +228,7 @@
         </form>
         <div class="settings-section">
           <h2 id="variable-list-title">Сохранённые переменные</h2>
-          <small id="variable-status" role="status"></small>
+          <small id="variable-status" class="settings-description" role="status"></small>
           <button id="variable-retry" type="button" class="subtle" hidden>Повторить</button>
           <ul id="variable-list" aria-labelledby="variable-list-title"></ul>
         </div>
@@ -237,8 +237,9 @@
     <section id="reports" class="view" aria-labelledby="reports-title" hidden>
       <form id="report-settings" class="panel model">
         <h2 id="reports-title">Отчёты проекта</h2>
+        <small id="report-hint" class="settings-description">Шаблон применяется только к новым прогонам. Вид готовых отчётов не изменится.</small>
         <label>Шаблон отчёта
-          <select id="allure-template" aria-describedby="allure-hint" disabled>
+          <select id="allure-template" aria-describedby="report-hint allure-hint" disabled>
               <option value="awesome" data-hint="Современный отчёт со списком тестов, шагами и вложениями.">Awesome (по умолчанию)</option>
               <option value="compact" data-hint="Обзор, ошибки по шагам, аналитика и вложения в одном HTML. Установка Allure не требуется.">Компактный</option>
               <option value="allure2" data-hint="Обзор в стиле Allure 2 с категориями ошибок, графиками и временной шкалой.">Allure 2</option>
@@ -255,10 +256,11 @@
         <h2 id="export-title">Тесты Playwright</h2>
         <span id="export-count"></span>
       </div>
-      <small>В архив войдут сохранённые автотесты из всех папок проекта, их предусловия, постусловия и настройки запуска.</small>
+      <small class="settings-description">В архив войдут автотесты из всех папок проекта, их предусловия, постусловия и настройки запуска.</small>
       <div class="settings-section">
         <h2>Запуск без платформы</h2>
-        <small>В README есть команды для установки зависимостей и запуска через pytest. Защищённые пароли и значения переменных получатель задаёт на своём компьютере.</small>
+        <small class="settings-description">В README есть команды для установки зависимостей и запуска тестов через pytest.</small>
+        <small>Защищённые пароли и значения переменных получатель задаёт на своём компьютере.</small>
         <p>Перед передачей проверь адреса стендов и обычные тестовые данные в коде.</p>
         <div class="row settings-actions"><button id="export-tests" type="button" disabled>Скачать ZIP</button></div>
       </div>

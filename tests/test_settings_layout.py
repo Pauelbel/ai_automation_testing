@@ -1,5 +1,6 @@
 """Compare the project settings panels with the browser settings layout."""
 import os
+import re
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
@@ -8,6 +9,15 @@ from test_browser import server
 
 
 pytestmark = pytest.mark.skipif(os.getenv("QA_BROWSER_SMOKE") != "1", reason="Needs installed browser")
+
+
+def check_field_alignment(panel):
+    fields = panel.locator("select:visible, input:visible:not([type=checkbox], [type=number])")
+    for field in fields.all():
+        left, label_left = field.evaluate("""el => [
+            el.getBoundingClientRect().left, el.labels[0]?.getBoundingClientRect().left
+        ]""")
+        assert label_left == pytest.approx(left, abs=1), field.get_attribute("id")
 
 
 @pytest.mark.parametrize("width", [390, 1440])
@@ -34,6 +44,9 @@ def test_settings_panels_match_browser_layout(server, width):
             panel = settings.locator(selector)
             expect(panel).to_have_count(1)
             expect(panel.locator(content).first).to_be_visible()
+            description = panel.locator(":is(h2, .settings-heading) + .settings-description:visible").first
+            expect(description).to_contain_text(re.compile(r"\S+\s+\S+"))
+            check_field_alignment(panel)
             box = panel.bounding_box()
             container = settings.bounding_box()
             assert box["x"] == pytest.approx(container["x"], abs=1), title
@@ -57,3 +70,12 @@ def test_settings_panels_match_browser_layout(server, width):
                 expect(button).to_be_visible()
                 assert button.evaluate("""button => Math.abs(button.getBoundingClientRect().right -
                     button.closest('.settings-actions').getBoundingClientRect().right) <= 1"""), title
+            if selector == "#ollama .panel":
+                panel.locator("#ai-provider").select_option("openai")
+                expect(panel.locator("#ai-url")).to_be_visible()
+                check_field_alignment(panel)
+            if selector == "#variables .panel":
+                hint = panel.locator("#variable-usage")
+                expect(hint).to_be_visible()
+                value = panel.locator("#variable-value").bounding_box()
+                assert hint.bounding_box()["x"] == pytest.approx(value["x"], abs=1)

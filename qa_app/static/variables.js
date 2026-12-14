@@ -68,14 +68,14 @@ function setupVariables(){
   async function load(){
     const request=++read;
     list.setAttribute('aria-busy','true');
-    status.className='';retry.hidden=true;
+    status.classList.remove('bad');retry.hidden=true;
     status.textContent=entries.length?'':'Загружаю переменные…';
     try{
       const data=await api(endpoint);
       if(request!==read)return;
       entries=data;
       list.replaceChildren(...entries.map(row));
-      status.textContent=entries.length?'':'В проекте пока нет переменных.';
+      status.textContent=entries.length?'Удалить можно только переменные, которые не используются в тестах.':'В проекте пока нет переменных.';
       if(editing){
         const item=entries.find(entry=>entry.id===editing);
         if(item)describe(item);
@@ -83,7 +83,7 @@ function setupVariables(){
       }
     }catch(error){
       if(request!==read||error.name==='AbortError')return;
-      status.className='bad';status.textContent='Не удалось загрузить переменные. '+error.message;
+      status.classList.add('bad');status.textContent='Не удалось загрузить переменные. '+error.message;
       retry.hidden=false;
     }finally{
       if(request===read)list.removeAttribute('aria-busy');

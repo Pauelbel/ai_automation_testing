@@ -869,7 +869,7 @@ async function loadCases(){
 q('clear-selection').addEventListener('click',()=>{selected.clear();paintCases();q('select-visible')?.focus();});
 const templateSelect=q('allure-template');
 function showTemplateHint(){
-  q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint+' Выбор действует для новых прогонов.';
+  q('allure-hint').textContent=templateSelect.selectedOptions[0].dataset.hint;
 }
 templateSelect.addEventListener('change',showTemplateHint);
 function addStandUrl(value='',name=''){
@@ -2271,7 +2271,7 @@ q('review-suggestion').addEventListener('click',()=>{
 });
 function promptEditor(item){
   const form=el('form',null,'prompt-editor settings-section');
-  const title=el('h2',item.title), description=el('small',item.description);
+  const title=el('h2',item.title), description=el('small',item.description,'settings-description');
   title.id='prompt-'+item.key;description.id=title.id+'-description';
   form.setAttribute('aria-labelledby',title.id);
   const input=el('textarea');
@@ -2434,15 +2434,15 @@ function paintSavedModels(data){
     return entry;
   });
   list.replaceChildren(...items);
-  q('ai-saved-note').textContent=items.length?'':'Сохрани подключение, чтобы модель появилась в списке.';
+  q('ai-saved-note').textContent=items.length?'Нажми на модель, чтобы включить её для проекта.':'Сохрани подключение, чтобы модель появилась в списке.';
   if(focused)list.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
   revealSavedModel();
 }
 function paintConnection(data){
   paintSavedModels(data);
   q('ai-provider').disabled=false;q('ai-provider').value=data.provider;
-  q('ai-state').textContent='Проект «'+currentProject().name+'». '+
-    (data.model?'Активная модель — '+data.model+'.':'Модель не выбрана.')+
+  q('ai-state').textContent=(data.model?'Для подбора локаторов и создания ручных тестов используется модель «'+data.model+'».':
+    'Выбери модель для подбора локаторов и создания ручных тестов.')+
     (data.needs_key?' Введи ключ повторно или выбери «Удалить ключ».':'');
   q('ai-url').value=data.base_url;
   q('ai-verify-tls').checked=data.verify_tls===true;
