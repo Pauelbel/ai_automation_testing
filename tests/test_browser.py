@@ -1816,6 +1816,24 @@ def test_edit_python_in_live_recording_draft_and_saved_case(server):
         assert result["tests"][0]["status"]=="passed" and not errors
 
 
+def test_alt_text_locator_survives_python_preview_and_edit(server):
+    base, _ = server
+    with httpx.Client(base_url=base, trust_env=False) as client, sync_playwright() as pw, \
+            pw.chromium.launch(channel="msedge" if os.name == "nt" else None) as browser:
+        case = {"name":"Логотип", "url":base+"/demo", "steps":[
+            {"action":"visible", "title":"Проверить логотип", "locator":{"by":"alt", "value":"Лого"}}
+        ]}
+        stored = client.post("/api/cases",json=case).raise_for_status().json()
+        page = browser.new_page()
+        page.goto(base+"/#tests")
+        page.get_by_role("button",name="Посмотреть код Логотип").click()
+        expect(page.locator("#code-output")).to_contain_text('page.get_by_alt_text("Лого", exact=True)')
+        page.locator("#edit-code").click()
+        page.locator("#apply-code").click()
+        expect(page.locator("#code-hint")).to_contain_text("Изменения сохранены")
+        assert client.get("/api/cases/"+stored["id"]).json()["steps"] == stored["steps"]
+
+
 def test_link_destination_editor_and_generated_python_roundtrip(server):
     base, _ = server
     loc = {"by":"css","value":"#profile"}

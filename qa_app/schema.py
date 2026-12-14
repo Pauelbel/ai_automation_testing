@@ -49,6 +49,9 @@ class Locator(Strict):
     def check_name(self):
         if self.name is not None and self.by != "role":
             raise ValueError("Имя доступно только для поиска по роли.")
+        if self.by in {"css", "test_id"}:
+            # Playwright has no exact argument for these two selector types.
+            self.exact = True
         def depth(node):
             return 0 if node is None else 1 + max(depth(node.within), depth(node.has))
         if depth(self) > 5:

@@ -33,7 +33,9 @@ def literal(node):
 
 
 def simple_loc(node, depth=1):
-    if depth > 5 or not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+    # Each of the five locator levels can carry both has and has_text filters.
+    # Locator validates the actual nesting after we fold the filters into it.
+    if depth > 15 or not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
         raise ValueError("Локатор не распознан.")
     call = node.func
     root = isinstance(call.value, ast.Name) and call.value.id == "page"
@@ -42,6 +44,8 @@ def simple_loc(node, depth=1):
         if not parent or node.args or len(node.keywords) != 1:
             raise ValueError("Поддерживается один фильтр по тексту или элементу.")
         term = node.keywords[0]
+        if term.arg in {"has", "has_text"} and getattr(parent, term.arg) is not None:
+            raise ValueError("Повторный фильтр одного типа не поддерживается.")
         if term.arg == "has":
             return Locator.model_validate({**parent.model_dump(), "has":simple_loc(term.value, depth+1)})
         if term.arg == "has_text":
@@ -50,9 +54,15 @@ def simple_loc(node, depth=1):
     if call.attr not in BY or len(node.args) != 1:
         raise ValueError("Действие содержит неподдерживаемый тип локатора.")
     kwargs = {item.arg:literal(item.value) for item in node.keywords}
-    if set(kwargs) - {"name", "exact"}:
+    by = BY[call.attr]
+    if (len(kwargs) != len(node.keywords) or set(kwargs) - {"name", "exact"}
+            or (by in {"css", "test_id"} and kwargs)
+            or ("exact" in kwargs and type(kwargs["exact"]) is not bool)):
         raise ValueError("Есть неподдерживаемые параметры локатора.")
-    return Locator(by=BY[call.attr], value=literal(node.args[0]), within=parent, **kwargs)
+    if by not in {"css", "test_id"}:
+        # Playwright's Python APIs use substring matching when exact is omitted.
+        kwargs.setdefault("exact", False)
+    return Locator(by=by, value=literal(node.args[0]), within=parent, **kwargs)
 
 
 def editable_body(module):

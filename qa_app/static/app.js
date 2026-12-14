@@ -2365,10 +2365,11 @@ for(const preview of document.querySelectorAll('.python-preview')){
 
 function pyLocator(l,where='page'){
   const base=l.within?pyLocator(l.within,where):where;
+  const exact=l.exact===false?'False':'True';
   let call;
   if(l.by==='css')call='.locator('+pyString(l.value)+')';
-  else if(l.by==='role')call='.get_by_role('+pyString(l.value)+(l.name==null?'':', name='+pyString(l.name))+', exact='+(l.exact?'True':'False')+')';
-  else call='.get_by_'+l.by+'('+pyString(l.value)+(l.by==='test_id'?'':', exact='+(l.exact?'True':'False'))+')';
+  else if(l.by==='role')call='.get_by_role('+pyString(l.value)+(l.name==null?'':', name='+pyString(l.name))+', exact='+exact+')';
+  else call='.get_by_'+(l.by==='alt'?'alt_text':l.by)+'('+pyString(l.value)+(l.by==='test_id'?'':', exact='+exact)+')';
   if(l.has)call+='.filter(has='+pyLocator(l.has,where)+')';
   if(l.has_text)call+='.filter(has_text='+pyString(l.has_text)+')';
   return base+call;

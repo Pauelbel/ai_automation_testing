@@ -606,3 +606,38 @@ def test_imports_nested_codegen_locator():
     assert result.name == "Старт"
     assert result.within.value == "listitem"
     assert result.within.has.name == "Один"
+
+
+def test_python_locator_matching_and_nested_filters_survive_editing():
+    source = """def test_recorded_scenario(page):
+    page.get_by_role("button", name="Начать").click()
+    expect(page.get_by_text("Тест")).to_be_visible()
+    expect(page.get_by_alt_text("Фото", exact=True)).to_be_visible()
+    page.locator("main").locator("section").locator("article").filter(has=page.get_by_text("Раздел")).filter(has_text="Товар").get_by_role("button").click()
+"""
+    steps = parse_recording(source, DEMO, "Тест", originals=[]).steps
+    assert [step.locator.exact for step in steps[:3]] == [False, False, True]
+    article = steps[3].locator.within
+    assert article.has.value == "Раздел" and article.has_text == "Товар"
+
+
+@pytest.mark.parametrize("locator", [
+    'page.get_by_text("Текст", exact="False")',
+    'page.get_by_test_id("send", exact=True)',
+    'page.locator("button").filter(has_text="Один").filter(has_text="Два")',
+    'page.locator("button").filter(has=page.locator("b")).filter(has=page.locator("i"))',
+])
+def test_python_editor_rejects_locators_it_cannot_reproduce(locator):
+    with pytest.raises(ValueError, match="Строка 2"):
+        parse_recording(f"def test_recorded_scenario(page):\n    {locator}.click()", DEMO, "Тест", originals=[])
+
+
+def test_python_stored_value_ignores_unused_matching_modes(client):
+    original = {"action":"fill", "title":"Адрес", "value":"Тула",
+                "locator":{"by":"css", "value":"#city", "exact":False,
+                           "within":{"by":"test_id", "value":"form", "exact":False}}}
+    source = '''def test_recorded_scenario(page):
+    page.get_by_test_id("form").locator("#city").fill(stored_value(1))
+'''
+    response = client.post("/api/code/steps", json={"source":source, "url":DEMO, "originals":[original]})
+    assert response.raise_for_status().json()["steps"][0]["value"] == original["value"]
