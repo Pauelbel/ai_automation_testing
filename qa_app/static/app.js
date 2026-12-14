@@ -180,6 +180,8 @@ function selectField(values, value, change){
   x.value=value; x.addEventListener('change',()=>change(x.value)); return x;
 }
 const binPath='M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7';
+const pencilPath='M12 20h9M4 20l4-.8L20 7l-4-4L4 15zM13 6l4 4';
+const codePath='M7 6.5L1.5 12 7 17.5M17 6.5l5.5 5.5-5.5 5.5M14.5 3l-5 18';
 const specialFolders={all:'Тесты проекта',unfiled:'В корне проекта'};
 const closedFolderPath='M3 7V5h7l2 2h9v13H3V7z';
 const openFolderPath='M3 19V5h7l2 2h9v4M3 19l3-8h16l-3 8H3z';
@@ -799,8 +801,8 @@ function paintCases(){
       row.addEventListener('dragend',endDrag);
       row.insertCell().textContent=entry.steps.length;
       const actions=el('div',null,'row case-row-actions');
-      const editButton=button('Править',()=>edit(entry));editButton.setAttribute('aria-label','Править '+entry.name);
-      const codeButton=button('Код',()=>showCode(entry));codeButton.setAttribute('aria-label','Посмотреть код '+entry.name);
+      const editButton=iconButton('Править '+entry.name,pencilPath,()=>edit(entry),'subtle');
+      const codeButton=iconButton('Посмотреть код '+entry.name,codePath,()=>showCode(entry),'subtle');
       const remove=iconButton('Удалить сценарий «'+entry.name+'»',binPath,()=>confirmDeleteCase(entry),'subtle');
       remove.setAttribute('aria-haspopup','dialog');
       actions.append(editButton,codeButton,remove);
@@ -1716,7 +1718,7 @@ function paintLive(captured,force=false){
     row.insertCell().append(name);
     const code=el('code',locatorText(s.locator));code.title=code.textContent;
     row.insertCell().append(code);
-    const edit=iconButton('Править шаг '+index,'M12 20h9M4 20l4-.8L20 7l-4-4L4 15zM13 6l4 4',()=>openLiveStep(i,index),'subtle');
+    const edit=iconButton('Править шаг '+index,pencilPath,()=>openLiveStep(i,index),'subtle');
     edit.dataset.liveEdit=String(i);
     const remove=iconButton('Удалить шаг '+index,binPath,()=>deleteLiveStep(i,index),'subtle live-remove');
     remove.dataset.liveDelete=String(i);

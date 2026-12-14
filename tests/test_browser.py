@@ -74,6 +74,11 @@ def test_full_browser_workflow(server):
                 expect(scenarios).to_be_visible()
                 actions = page.locator(".case-grid .case-row-actions")
                 expect(actions).to_have_count(3)
+                for label in ("Править ", "Посмотреть код "):
+                    control = scenarios.get_by_role("button", name=label+demo_name, exact=True)
+                    expect(control).to_have_attribute("title", label+demo_name)
+                    expect(control).to_have_text("")
+                    expect(control.locator("svg")).to_be_visible()
                 positions = actions.evaluate_all("""rows => rows.map(row => {
                   const {left,right} = row.parentElement.getBoundingClientRect();
                   const buttons = [...row.querySelectorAll('button')].map(b => b.getBoundingClientRect());
@@ -105,8 +110,9 @@ def test_full_browser_workflow(server):
                 page.get_by_role("checkbox", name="Выбрать все видимые тесты").check()
                 expect(page.get_by_text("Выбрано: 2")).to_be_visible()
                 expect(page.get_by_role("checkbox",name="Выбрать Демо с ожидаемым падением")).to_be_checked()
-                controls = header.locator("#bulk-actions")
+                controls = page.locator("#folder-tests > .folder-heading + #bulk-actions")
                 expect(controls).to_be_visible()
+                expect(page.locator("#bulk-actions + #case-pages + #cases")).to_be_visible()
                 expect(controls).to_have_css("position", "static")
                 expect(controls.get_by_text("Выбрано: 2")).to_be_visible()
                 controls.get_by_role("link", name="Настройки прогона").click()
@@ -515,7 +521,14 @@ def test_project_navigation_stays_in_place(server, width):
         else:
             assert rows[0] == rows[1] == rows[2] < rows[3] == rows[4]
         page.get_by_role("checkbox", name="Выбрать " + case["name"], exact=True).check()
-        expect(page.locator("#bulk-actions")).to_be_visible()
+        controls = page.locator("#bulk-actions")
+        expect(controls).to_be_visible()
+        assert controls.evaluate("""panel => {
+            const bounds = panel.getBoundingClientRect();
+            return bounds.top >= document.querySelector('#condition-tables').getBoundingClientRect().bottom &&
+                   bounds.bottom <= document.querySelector('#cases').getBoundingClientRect().top &&
+                   panel.scrollWidth <= panel.clientWidth;
+        }""")
         # Selecting a row may scroll a small viewport. Compare navigation from its original scroll position.
         page.evaluate("window.scrollTo(0, 0)")
         assert positions() == original
@@ -528,7 +541,7 @@ def test_project_navigation_stays_in_place(server, width):
             assert positions() == original
             assert links.evaluate_all("links => links.every(a => a.scrollWidth <= a.clientWidth)")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        expect(page.locator("#bulk-actions")).to_be_visible()
+        expect(controls).to_be_visible()
 
 
 def test_project_tabs_keep_runs_separate(server):

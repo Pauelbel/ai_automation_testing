@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=69">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=70">
 <script defer src="/static/manual.js?v=3"></script>
-<script defer src="/static/app.js?v=83"></script></head>
+<script defer src="/static/app.js?v=84"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -82,15 +82,6 @@
           <div><dt>Постусловия</dt><dd id="postcondition-count" class="case-ring">0</dd></div>
         </dl>
       </div>
-      <div class="run-actions row" id="bulk-actions" role="group" aria-label="Выбранные тесты" hidden>
-        <span id="selected-count" aria-live="polite"></span>
-        <small id="run-selection-limit" hidden>Для запуска выбери до 20 тестов за раз.</small>
-        <a class="button subtle" href="#browsers">Настройки прогона</a>
-        <button id="start-run" type="button" disabled>Запустить выбранные</button>
-        <button id="clear-selection" class="subtle" type="button">Снять выбор</button>
-        <button id="move-selected" class="subtle" type="button">Переместить в папку</button>
-        <button id="assign-selected" class="subtle" type="button">Назначить условия</button>
-      </div>
     </header>
     <div id="condition-tables">
       <h2 class="case-section-heading">Предусловия</h2>
@@ -106,6 +97,15 @@
         <div class="row">
           <button id="run-folder" type="button" hidden>Запустить папку</button>
         </div>
+      </div>
+      <div class="run-actions row" id="bulk-actions" role="group" aria-label="Выбранные тесты" hidden>
+        <span id="selected-count" aria-live="polite"></span>
+        <small id="run-selection-limit" hidden>Для запуска выбери до 20 тестов за раз.</small>
+        <a class="button subtle" href="#browsers">Настройки прогона</a>
+        <button id="start-run" type="button" disabled>Запустить выбранные</button>
+        <button id="clear-selection" class="subtle" type="button">Снять выбор</button>
+        <button id="move-selected" class="subtle" type="button">Переместить в папку</button>
+        <button id="assign-selected" class="subtle" type="button">Назначить условия</button>
       </div>
       <div id="case-pages" class="row page-controls" aria-label="Страницы автотестов"></div>
       <div id="cases"></div>

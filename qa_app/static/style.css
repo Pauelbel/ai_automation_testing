@@ -272,7 +272,7 @@ td { padding: 8px 12px; border-top: 1px solid #e7e7e7 }
 .case-grid th:nth-child(2) { padding-left: 41px }
 .case-grid th:nth-child(3) { width: 212px }
 .case-grid th:nth-child(4) { width: 64px }
-.case-grid th:nth-child(5) { width: 192px }
+.case-grid th:nth-child(5) { width: 132px }
 .case-title { display: flex; gap: 5px; align-items: center }
 .case-title .text-button { min-width: 0 }
 .case-info { min-width:0; display:flex; flex-direction:column; align-items:flex-start }
@@ -311,7 +311,7 @@ td .button,td .subtle { min-height: 29px; white-space: nowrap }
 .pill.good { background: #e5f5ec }
 .pill.bad { background: #ffebee }
 .empty { padding: 24px 16px; color: var(--muted); border: 1px dashed var(--line); border-radius: 9px; background: #fafafa }
-.tests-heading { container-type: inline-size }
+.tests-heading,#folder-tests { container-type: inline-size }
 .case-stats { display: flex; align-items: flex-end; gap: 18px; margin: 0; font-variant-numeric: tabular-nums }
 .case-stats > div { display: flex; flex-direction: column-reverse; align-items: center; gap: 4px; min-width: 0 }
 .case-stats dt { color: var(--muted); font-size: 12px; text-align: center }
@@ -322,7 +322,7 @@ td .button,td .subtle { min-height: 29px; white-space: nowrap }
   background: radial-gradient(closest-side, white 79%, transparent 82%),
               conic-gradient(var(--ink-secondary) var(--share, 0%), var(--hover) 0);
 }
-.run-actions { margin-top: 14px }
+.run-actions { margin-bottom: 10px }
 main:has(#tests:not([hidden]) #bulk-actions:not([hidden])) #recorder-entry:not(.has-draft) .record-start button {
   background: var(--soft); color: var(--ink-secondary); border-color: var(--control-border)
 }
@@ -378,8 +378,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft); p
   .case-grid th:nth-child(2) { padding-left: 36px }
   .case-grid th:nth-child(3) { width: 136px }
   .case-grid th:nth-child(4) { width: 47px }
-  .case-grid th:nth-child(5) { width: 142px }
-  .case-grid .case-row-actions button { padding-inline: 5px; font-size: 12px }
+  .case-grid th:nth-child(5) { width: 122px }
 }
 
 #project-list { display: grid; gap: 3px; margin: 12px 0 6px }
@@ -565,13 +564,9 @@ body:has(#editor[open]) { overflow: hidden }
 .prompt-actions .text-button { font-size: 13px }
 .prompt-actions .row { margin-left: auto }
 .prompt-editor small { display: block; overflow-wrap: anywhere }
-.case-row-actions { gap: 5px }
-.case-grid .case-row-actions { display: grid; grid-template-columns: 76px 46px 34px; align-items: center }
-.case-grid .case-row-actions button { min-width: 0; height: 32px; padding-inline: 5px }
-@container (max-width:740px) {
-  .case-grid .case-row-actions { grid-template-columns: 52px 34px 29px; gap: 4px }
-}
-.case-row-actions button:last-child { min-width: 29px }
+.case-row-actions { flex-wrap: nowrap; gap: 5px }
+.case-row-actions .icon-button { width: 32px; height: 32px }
+.case-row-actions .icon-button svg { width: 18px; height: 18px }
 .step-row { position: relative; border-top: 1px solid var(--line) }
 .step-row details { margin: 0 }
 .step-row details[open] { background: var(--soft); border-radius: var(--radius) }
