@@ -27,6 +27,14 @@ SCRIPT = Path(__file__).with_name("capture.js").read_text(encoding="utf-8")
 def write_snapshot(path, payload):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    # Windows readers can briefly lock the destination. Retry publication,
+    # never the browser command that produced this response.
+    for delay in (0.01, 0.02, 0.04, 0.08):
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError:
+            time.sleep(delay)
     tmp.replace(path)
 
 
@@ -380,6 +388,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             dirty = True
         except ValueError:
             skipped += 1
+            dirty = True
 
     def disconnected():
         nonlocal connected

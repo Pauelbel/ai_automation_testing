@@ -430,44 +430,48 @@ class BrowserRecorder:
             case = parse_recording(source, raw["url"], raw["name"], project_dir=self.path.parent, originals=originals)
             return self.browser_command(replace_steps=[step.model_dump() for step in case.steps], version=version)
 
-    def guided_outcome(self):
-        try:
-            raw = json.loads((self.path / "draft.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        guided = raw.get("guided")
-        if guided and self.status() == "finished":
-            if raw.get("error"):
-                guided.update(phase="stopped", text=raw["error"])
-            elif guided["phase"] not in {"done", "stopped"}:
-                reason = "Связь с браузером прервалась во время шага."
-                if guided["phase"] == "interrupted":
-                    reason += " " + guided["text"]
-                guided.update(phase="stopped", text=reason)
-        return {"guided":guided} if guided else {}
-
-    def draft(self):
+    def _read_draft(self):
         with self._lock:
             if self.status() != "finished":
                 raise ValueError("Сначала остановите запись.")
             try:
-                import json
                 raw = json.loads((self.path / "draft.json").read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 raise ValueError("Браузер завершился без записи. Отмените черновик и попробуйте ещё раз.") from None
-            if raw.get("error") and not (raw.get("guided") and raw.get("steps")):
-                raise ValueError(raw["error"])
+            error = raw.pop("error", None)
+            guided = raw.pop("guided", None)
             if not raw.get("steps"):
-                guided = raw.get("guided")
+                if error:
+                    raise ValueError(error)
                 if guided and guided.get("phase") == "stopped":
                     raise ValueError(f"Кейс остановлен · Шаг {guided['number']} · {guided['text']}")
                 raise ValueError("Не записано ни одного шага. Отмените черновик и попробуйте ещё раз.")
+            if not error and self.process is not None and self.process.returncode:
+                error = "Процесс записи завершился с ошибкой. Последние действия могли не сохраниться."
+            if guided and (error or guided["phase"] not in {"done", "stopped"}):
+                reason = error or "Связь с браузером прервалась во время шага."
+                if not error and guided["phase"] == "interrupted":
+                    reason += " " + guided["text"]
+                guided.update(phase="stopped", text=reason)
             skipped = raw.pop("skipped", 0)
-            raw.pop("error", None)
             raw.pop("inspector", None)
-            raw.pop("guided", None)
             raw.pop("with_conditions", None)
-            return Scenario.model_validate(raw), skipped
+            return Scenario.model_validate(raw), skipped, guided, error
+
+    def draft(self, *, require_complete=False):
+        case, skipped, guided, error = self._read_draft()
+        if require_complete and (skipped or error or (guided and guided["phase"] != "done")):
+            raise ValueError("Запись неполная. Откройте черновик и проверьте шаги перед сохранением.")
+        return case, skipped
+
+    def draft_preview(self):
+        case, skipped, guided, error = self._read_draft()
+        result = {"case":case.model_dump(), "skipped":skipped}
+        if guided:
+            result["guided"] = guided
+        elif error:
+            result["warning"] = error
+        return result
 
     def save(self, case, store):
         with self._lock:

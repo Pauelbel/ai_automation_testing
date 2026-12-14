@@ -410,8 +410,7 @@ def create_app(data_dir=None, channel=None):
     @app.get("/api/recording/draft")
     def get_draft(recorder=Depends(get_recorder)):
         try:
-            case, skipped = recorder.draft()
-            return {"case":case.model_dump(), "skipped":skipped, **recorder.guided_outcome()}
+            return recorder.draft_preview()
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -426,7 +425,7 @@ def create_app(data_dir=None, channel=None):
     @app.post("/api/recording/finish", status_code=201)
     def finish_recording(payload:RecordingSave, store=Depends(get_store), recorder=Depends(get_recorder)):
         try:
-            case, _ = recorder.draft()
+            case, _ = recorder.draft(require_complete=True)
             case.name = payload.name
             key = recorder.save(case, store)
             return {"id":key, **case.model_dump()}

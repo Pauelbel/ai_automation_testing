@@ -28,6 +28,7 @@ const artifact = path => path+"?project="+encodeURIComponent(project);
 let standUrls=[], recorderStarting=false, liveSteps=[], liveSignature='';
 let standNames={};
 let recordingName='', recordingUrl='', recordingDraft=null, saveAfterStop=false, recordingRead=0;
+let draftWarning='', recordingRetry=false;
 let guidedCase=null, guidedState=null;
 let recordBefore=[], recordWithConditions=false, recordGroup=null, openAfterSetup=false;
 const liveEdits=new Map(), liveDeleted=new Map();
@@ -953,7 +954,9 @@ async function startRecording(){
     await api('/api/recording/start','POST',{url:recordingUrl,group:recordGroup,preconditions:recordBefore,
       with_conditions:recordWithConditions,open_after_setup:openAfterSetup,...(guidedCase===null?{}:{guided_case:guidedCase})});
     guidedCase=null;
-    await recording();
+    // The worker has started even if the first status request fails.
+    recordingState='recording';recordingWorkflow='draft';
+    await recording({retry:true});
   }catch(error){
     if(error.name!=='AbortError'&&recordingState==='idle')setEditorMode('setup');
     throw error;
@@ -1139,7 +1142,7 @@ function paintSteps(expand=null){
     else if(s.secret)grid.append(label('Переменная окружения',field(s.secret,v=>s.secret=v,{required:true})));
     else if(needsValue.has(s.action)){
       const caption={goto:'Адрес страницы',link_destination:'Ожидаемый адрес перехода',has_url:'Ожидаемый адрес страницы'}[s.action]||'Значение';
-      grid.append(label(caption,field(s.value,v=>s.value=v,{required:!['fill','has_value'].includes(s.action),maxLength:2048})));
+      grid.append(label(caption,field(s.value,v=>s.value=v,{required:!['fill','has_value','select_option'].includes(s.action),maxLength:2048})));
     }
     const summary=el('summary');
     function updateSummary(){
@@ -1165,6 +1168,7 @@ function edit(current, {draft=false}={}){
   q('editor-notice').hidden=true;
   paintSteps(-1);
   if(!editor.open)editor.showModal();
+  if(draft&&draftWarning)notice(draftWarning,true);
   if(!draft&&current?.id&&current.role==='test')work(()=>manuals.loadShortcut(current.id))();
   editor.querySelector('.editor-body').scrollTop=0;
   q('case-name').focus({preventScroll:true});
@@ -1221,6 +1225,7 @@ q('delete-case').addEventListener('click',()=>{
 });
 function resetLive(){
   guidedCase=guidedState=null;
+  draftWarning='';recordingRetry=false;
   legacyStepTools=false;
   paintInspector(null);
   liveEdits.clear();liveDeleted.clear();liveSteps=[];liveSignature='';liveStepDialog.close();
@@ -1326,25 +1331,47 @@ async function pauseForStep(i){
     return result;
   }finally{toolBusy=false;updateEditorControls();}
 }
+async function resumeAfterStep(pause,version,active,saved,checkSaved){
+  if(!pause||pause.was_paused||stopping||!active())return;
+  toolBusy=true;updateEditorControls();
+  try{
+    const resumed=pause.legacyTool?await legacyStepTool('record',version,saved&&!version?checkSaved:null):
+      await api('/api/recording/tool','POST',{mode:'record',version});
+    if(active())paintInspector(resumed.inspector);
+  }catch(error){
+    if(active())notice((saved?'Изменения сохранены. ':'')+
+      'Не удалось продолжить запись. '+error.message+' Для повторной попытки нажми «Продолжить».',true);
+  }finally{toolBusy=false;updateEditorControls();}
+}
 async function deleteLiveStep(i,number){
   const raw=liveSteps[i], owner=project;
   if(!raw||recordingState!=='recording'||isLiveDeleted(raw,i))return;
   const pause=await pauseForStep(i), version=pause?.inspector.version;
   const paired=version&&raw.action==='click'&&liveSteps[i+1]?.action==='link_destination';
+  let updated=null;
   openAction({heading:'Удалить шаг '+number+'?',description:paired?'Из записи будут удалены клик и связанная с ним проверка адреса перехода.':'Шаг будет исключён из записи без возможности восстановления.',danger:true,
     run:async()=>{
       if(project!==owner||recordingState!=='recording')throw Error('Запись завершилась. Удали шаг в редакторе записи.');
       const current=liveSteps[i];
       if(!current||current.action!==raw.action||!sameLocator(current.locator,raw.locator))throw Error('Шаг изменился. Открой его заново.');
       if(version){
-        await api('/api/recording/edit-step','POST',{version,index:i,delete:true});
-        await recording();
+        updated=await api('/api/recording/edit-step','POST',{version,index:i,delete:true});
         return;
       }
       liveDeleted.set(i,{action:current.action,locator:current.locator});liveEdits.delete(i);
       paintLive(liveSteps,true);
     }
   });
+  if(pause){
+    const active=()=>project===owner&&recordingState==='recording'&&!stopping;
+    const remaining=liveSteps.filter((_,j)=>j!==i&&(!paired||j!==i+1));
+    const checkSaved=items=>items?.length===remaining.length&&items.every((item,j)=>
+      item.action===remaining[j].action&&sameLocator(item.locator,remaining[j].locator));
+    actionDialog.addEventListener('close',work(async()=>{
+      await resumeAfterStep(pause,updated?updated.version:version,active,updated,checkSaved);
+      if(active())await recording();
+    }),{once:true});
+  }
 }
 function locatorText(locator){
   if(!locator)return '—';
@@ -1597,19 +1624,10 @@ async function openLiveStep(i,number){
   async function finish(saved){
     if(!active())return;
     apply.disabled=cancel.disabled=true;
-    if(pause&&!pause.was_paused&&!stopping){
-      try{
-        const checkSaved=items=>items?.[i]?.action===raw.action&&items[i].title===saved.title&&
-          (!saved.locator||sameLocator(items[i].locator,saved.locator))&&
-          (saved.value===undefined||items[i].value===saved.value);
-        const resumed=pause.legacyTool?await legacyStepTool('record',version,saved&&!version?checkSaved:null):
-          await api('/api/recording/tool','POST',{mode:'record',version});
-        if(active())paintInspector(resumed.inspector);
-      }catch(error){
-        if(active())notice((saved?'Изменения сохранены. ':'')+
-          'Не удалось продолжить запись. '+error.message+' Для повторной попытки нажми «Продолжить».',true);
-      }
-    }
+    const checkSaved=items=>items?.[i]?.action===raw.action&&items[i].title===saved.title&&
+      (!saved.locator||sameLocator(items[i].locator,saved.locator))&&
+      (saved.value===undefined||items[i].value===saved.value);
+    await resumeAfterStep(pause,version,active,saved,checkSaved);
     if(active()){
       liveStepDialog.close();
       if(pause)await recording();
@@ -1827,19 +1845,21 @@ function updateEditorControls(){
     if(interrupted)message='Запись на паузе · '+message;
     if(capture && guidedState.phase==='pending')message+=' Подтвердите шаг в окне стенда.';
   }
+  if(capture&&recordingRetry)message='Не удалось получить состояние записи. Повторяю запрос…';
   if(status.textContent!==message)status.textContent=message;
-  status.classList.toggle('is-recording',capture&&recordingState==='recording'&&!stopping&&!closedForEdits&&!inspector?.paused);
+  status.classList.toggle('is-recording',capture&&recordingState==='recording'&&!recordingRetry&&!stopping&&!closedForEdits&&!inspector?.paused);
 }
 async function reviewRecording(){
   setEditorMode('loading');
   try{
-    const {case:item,skipped,guided}=await api('/api/recording/draft');
+    const {case:item,skipped,guided,warning}=await api('/api/recording/draft');
     if(!editor.open||editor.dataset.mode!=='loading')return;
     guidedState=guided||null;
+    draftWarning=[warning,skipped?'Пропущено действий: '+skipped+'.':'',
+      warning||skipped?'Проверь шаги перед сохранением.':''].filter(Boolean).join(' ');
     recordingDraft={...item,name:recordingName||item.name,steps:retainedLive(item.steps.map(describeRecordedClick))};
     edit(recordingDraft,{draft:true});
-    if(skipped)notice('Пропущено действий: '+skipped+'. Проверь шаги перед сохранением.');
-    if(saveAfterStop&&steps.length){
+    if(saveAfterStop&&steps.length&&!draftWarning&&!guided){
       saveAfterStop=false;
       q('edit-case').requestSubmit();
     }
@@ -1850,25 +1870,34 @@ async function reviewRecording(){
 }
 function pollRecording(){
   clearTimeout(polling);
-  polling=setTimeout(work(recording),700);
+  polling=setTimeout(work(()=>recording({retry:true})),700);
 }
-async function recording(){
+async function recording({retry=false}={}){
   const read=++recordingRead;
   let state;
   try{
     state=await api('/api/recording');
   }catch(error){
-    if(read===recordingRead&&recordingState==='recording')pollRecording();
+    if(read!==recordingRead)return;
+    if(recordingState==='recording'){
+      pollRecording();
+      if(retry){
+        recordingRetry=true;
+        updateEditorControls();
+        return;
+      }
+    }
     throw error;
   }
   if(read!==recordingRead)return;
+  recordingRetry=false;
   const {status,workflow,steps:captured}=state;
   recordingState=status;recordingWorkflow=workflow;
   if(polling){clearTimeout(polling);polling=null;}
   if(status==='recording'){
-    guidedState=state.guided||null;
-    if(!toolBusy&&state.inspector)paintInspector(state.inspector);
     if(Array.isArray(captured)){
+      guidedState=state.guided||null;
+      if(!toolBusy&&state.inspector)paintInspector(state.inspector);
       liveSteps=captured.map(describeRecordedClick);
       recordBefore=assignedIds(state,'precondition');
       recordWithConditions=state.with_conditions??Boolean(recordBefore.length);

@@ -1,11 +1,52 @@
 import json
+from pathlib import Path
 import subprocess
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 import pytest
 
 from qa_app.main import create_app
+from qa_app.capture_worker import service_browser_command
+
+
+def test_temporary_file_lock_does_not_lose_executed_recorder_command(tmp_path, monkeypatch):
+    request = {"id":"pause", "deadline":1e12, "mode":"pause"}
+    (tmp_path / "locator-request.json").write_text(json.dumps(request), encoding="utf-8")
+    response = tmp_path / "locator-result.json"
+    response.write_text("{}", encoding="utf-8")
+    replace = Path.replace
+    locks = [True]
+
+    def temporary_lock(path, target):
+        if target == response and locks:
+            locks.pop()
+            raise PermissionError("Result is being read")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", temporary_lock)
+    tool = Mock(return_value={"was_paused":False})
+    service_browser_command(tmp_path, Mock(url="https://example.test"), tool, None)
+    tool.assert_called_once_with("pause", version=None)
+    assert json.loads(response.read_text(encoding="utf-8")) == {"id":"pause", "was_paused":False}
+
+
+def test_partial_draft_after_recording_error_can_be_reviewed_and_saved(tmp_path):
+    directory = tmp_path / "recording-draft"
+    directory.mkdir()
+    url = "https://example.test"
+    draft = {"name":"Черновик", "url":url, "error":"Не удалось защитить пароль.",
+             "steps":[{"action":"goto", "title":"Открыть стенд", "value":url}]}
+    file = directory / "draft.json"
+    with TestClient(create_app(tmp_path), base_url="http://127.0.0.1") as client:
+        file.write_text(json.dumps({**draft, "steps":[]}), encoding="utf-8")
+        assert client.get("/api/recording/draft").status_code == 422
+        file.write_text(json.dumps(draft), encoding="utf-8")
+        assert client.post("/api/recording/finish", json={"name":"Тест"}).status_code == 422
+        result = client.get("/api/recording/draft").raise_for_status().json()
+        assert result["warning"] == draft["error"]
+        assert len(result["case"]["steps"]) == 1
+        assert client.post("/api/recording/save", json=result["case"]).status_code == 201
 
 
 def test_recovery_commands_need_the_interrupted_step_version(tmp_path):
