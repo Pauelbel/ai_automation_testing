@@ -22,6 +22,40 @@ def editor_page():
         assert not errors
 
 
+def test_suggestion_uses_the_last_known_address_in_the_step_tab(server, editor_page):
+    base, _ = server
+    page = editor_page
+    click = {"action":"click", "title":"Перейти", "locator":{"by":"css", "value":"a"}}
+    check = {"action":"visible", "title":"Проверить кнопку", "locator":{"by":"css", "value":"button"}}
+    case = {"name":"Работа во вкладках", "url":base+"/demo", "steps":[
+        {"action":"goto", "title":"Старт", "value":base+"/demo"},
+        click, {"action":"has_url", "title":"Каталог", "value":base+"/catalog"},
+        click, {"action":"switch_to_popup", "title":"Открыть вкладку"}, check,
+        {"action":"goto", "title":"Карточка", "value":base+"/product"}, check,
+        {"action":"return_to_opener", "title":"Вернуться"}, check,
+        {"action":"has_url", "title":"Другой сайт", "value":"https://other.example/"}, check,
+    ]}
+    page.request.post(base+"/api/cases", data=case, fail_on_status_code=True)
+    page.route("**/api/ollama/suggest", lambda route: route.fulfill(json={
+        "candidate":click["locator"], "verification":{"matches":0, "visible":False}}))
+    page.goto(base+"/#tests")
+    page.get_by_role("button", name=case["name"], exact=True).click()
+    dialog = page.locator("#locator-dialog")
+    for index, path in [(7, "/product"), (9, "/catalog"), (5, None), (11, None)]:
+        row = page.locator("#step-list .step-row").nth(index)
+        row.locator("summary").click()
+        row.get_by_role("button", name="Подобрать локатор").click()
+        submit = dialog.get_by_role("button", name="Предложить локатор")
+        if path:
+            with page.expect_request(base+"/api/ollama/suggest") as request:
+                submit.click()
+            assert request.value.post_data_json["url"] == base + path
+        else:
+            expect(submit).to_be_disabled()
+            expect(dialog.locator("#locator-error")).to_be_visible()
+        dialog.get_by_role("button", name="Закрыть").click()
+
+
 def test_accepted_start_recovers_after_first_status_request_fails(server, editor_page):
     page = editor_page
     base, _ = server

@@ -2097,7 +2097,16 @@ q('run-filter').addEventListener('change',paintRuns);
 const locatorDialog=q('locator-dialog');
 let locatorGeneration=0, locatorOrigin=null;
 function stepUrl(list,index,baseUrl){
-  return list.slice(0,index).reverse().find(s=>s.action==='goto')?.value || baseUrl;
+  const parents=[];
+  let url=baseUrl;
+  for(const step of list.slice(0,index)){
+    if(step.action==='goto'||step.action==='has_url')url=step.value;
+    else if(step.action==='switch_to_popup'){parents.push(url);url=null;}
+    else if(step.action==='return_to_opener')url=parents.pop();
+  }
+  // An expected URL can describe another site. Only open addresses on this test's stand.
+  try{return url&&new URL(url).origin===new URL(baseUrl).origin?url:null;}
+  catch{return null;}
 }
 function sameLocator(a,b){
   if(!a||!b)return !a&&!b;
@@ -2110,7 +2119,8 @@ function openSuggestion(target){
   q('locator-step').textContent='Шаг '+(target.step_index+1)+': '+target.title;
   q('intent').value=target.title.slice(0,700);
   q('locator-review').hidden=q('locator-error').hidden=q('locator-progress').hidden=q('locator-settings').hidden=true;
-  q('request-suggestion').disabled=false;
+  q('request-suggestion').disabled=!target.url;
+  if(!target.url)showLocatorError(Error('Не удалось определить адрес страницы на стенде для этой вкладки. Проверь локатор во время записи.'));
   q('review-suggestion').hidden=true;
   locatorDialog.showModal();q('intent').focus();
 }
@@ -2357,7 +2367,7 @@ q('refresh-model').addEventListener('click',work(loadModels));
 q('suggest').addEventListener('submit',async e=>{
   e.preventDefault();
   const target=repairTarget, gen=locatorGeneration, button=q('request-suggestion');
-  if(!target||button.disabled)return;
+  if(!target?.url||button.disabled)return;
   const current=()=>locatorDialog.open&&locatorGeneration===gen&&repairTarget===target;
   button.disabled=true;candidate=null;
   q('locator-error').hidden=q('locator-settings').hidden=q('locator-review').hidden=q('review-suggestion').hidden=true;
