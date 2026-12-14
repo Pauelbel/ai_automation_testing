@@ -222,24 +222,20 @@ def test_project_fixtures_and_selected_fixtures_share_state_during_recording_and
 
 
 def test_real_codegen_writes_a_recording(server, monkeypatch):
-    from qa_app.recording import Recorder
+    from qa_app.recording import parse_recording
 
-    base, _ = server
+    base, folder = server
+    url = base + "/demo"
+    output = folder / "recording.py"
     monkeypatch.setenv("PWTEST_CLI_IS_UNDER_TEST", "1")
     monkeypatch.setenv("PWTEST_CLI_HEADLESS", "1")
     monkeypatch.setenv("PWTEST_CLI_EXIT_AFTER_TIMEOUT", "2200")
-    recorder = Recorder()
-    try:
-        recorder.start(base + "/demo", "msedge" if os.name == "nt" else "")
-        assert recorder.process.wait(timeout=20) == 0
-        test = recorder.finish("Запись Playwright")
-        assert test.steps[0].action == "goto" and test.steps[0].value == base + "/demo"
-    finally:
-        if recorder.process is not None and recorder.process.poll() is None:
-            recorder.process.terminate()
-            recorder.process.wait(timeout=10)
-        recorder.clear()
-
+    args = [sys.executable, "-m", "playwright", "codegen", "--target", "python-pytest", "--output", str(output)]
+    if os.name == "nt":
+        args.extend(["--channel", "msedge"])
+    subprocess.run([*args, "--", url], check=True, timeout=20, stdin=subprocess.DEVNULL)
+    test = parse_recording(output.read_text(encoding="utf-8-sig"), url, "Запись Playwright")
+    assert test.steps[0].action == "goto" and test.steps[0].value == url
 
 
 @pytest.mark.parametrize("width", [390, 1280])

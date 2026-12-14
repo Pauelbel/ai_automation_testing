@@ -3,10 +3,8 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
 from uuid import uuid4
-from pathlib import Path
 from threading import Lock, RLock
 from pydantic import ValidationError
 
@@ -234,61 +232,6 @@ def parse_recording(source, url, name, *, project_dir=None, originals=None):
         raise ValueError("В тесте может быть не более 150 шагов.")
     origin(url)
     return Scenario(name=name, url=url, steps=steps)
-
-
-class Recorder:
-    def __init__(self):
-        self._lock = Lock()
-        self.process = None
-        self.temp = None
-        self.url = None
-
-    def start(self, url, channel):
-        origin(url)
-        with self._lock:
-            if self.process is not None:
-                raise ValueError("Сначала сохраните или отмените текущую запись.")
-            self.temp = tempfile.TemporaryDirectory(prefix="qa-recording-")
-            output = str(Path(self.temp.name) / "recording.py")
-            args = [sys.executable, "-m", "playwright", "codegen", "--target", "python-pytest", "--output", output]
-            if channel:
-                args.extend(["--channel", channel])
-            try:
-                self.process = subprocess.Popen([*args, "--", url], stdin=subprocess.DEVNULL,
-                                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                self.temp.cleanup()
-                self.temp = None
-                raise RuntimeError("Не удалось открыть Playwright. Проверьте установку браузера.") from None
-            self.url = url
-
-    def status(self):
-        with self._lock:
-            if self.process is None:
-                return "idle"
-            return "recording" if self.process.poll() is None else "finished"
-
-    def finish(self, name):
-        with self._lock:
-            if self.process is None or self.process.poll() is None:
-                raise ValueError("Закройте окно Playwright, чтобы завершить запись.")
-            output = Path(self.temp.name) / "recording.py"
-            if not output.is_file() or output.stat().st_size > 160_000:
-                raise ValueError("Файл записи не создан или слишком большой.")
-            result = parse_recording(output.read_text(encoding="utf-8-sig"), self.url, name)
-            self.clear()
-            return result
-
-    def cancel(self):
-        with self._lock:
-            if self.process is not None and self.process.poll() is None:
-                raise ValueError("Сначала закройте окно Playwright.")
-            self.clear()
-
-    def clear(self):
-        if self.temp:
-            self.temp.cleanup()
-        self.temp = self.process = self.url = None
 
 
 class BrowserRecorder:
