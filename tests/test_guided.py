@@ -4,7 +4,8 @@ from unittest.mock import patch
 
 from qa_app.ai_provider import Connection
 from qa_app.capture_worker import edit_recorded_step
-from qa_app.guided import GuidedRecorder, parse_guided_case, constrain_table_row, expected_checks, propose, Proposal, table_rows
+from qa_app.guided import (GuidedRecorder, parse_guided_case, constrain_table_row, expected_checks, propose,
+                           Proposal, table_rows, wants_login_variables)
 from qa_app.schema import Step, WaitSettings
 
 
@@ -51,6 +52,74 @@ def test_markdown_login_block_preserves_password_without_formatting():
 def test_unrecognized_or_oversized_credentials_are_rejected(case):
     with pytest.raises(ValueError):
         parse_guided_case(case)
+
+
+@pytest.mark.parametrize("text", [
+    "Пройти авторизацию по логину и паролю. Проверь кнопку Подготовить.",
+    "Войди с логином и паролем", "Введи логин и пароль и нажми Войти",
+    "Введи логин/пароль из переменных проекта", "Sign in with username and password.",
+    "Авторизуйся", "Пройти авторизацию", "Войти", "Ввести логин, затем пароль для входа",
+    "Ввести логин. Ввести пароль. Нажать Войти.", "Введи пароль из переменной проекта.",
+])
+def test_login_without_literal_credentials_requests_local_variables(text):
+    instructions, passwords = parse_guided_case(text)
+    assert not passwords and instructions == text
+    assert wants_login_variables(instructions)
+    assert not wants_login_variables(parse_guided_case('Авторизуйся. Пароль: «явный»')[0])
+    assert not wants_login_variables("Заполни город и проверь результат")
+    assert not wants_login_variables("Проверь кнопку Войти")
+
+
+@pytest.mark.parametrize("text", [
+    "Введи логин и пароль unsafe", "Введи логин и пароль. Ввести пароль unsafe",
+    "Введи логин и пароль: «unfinished", "Авторизуйся по паролю s3cret",
+])
+def test_login_intent_does_not_expose_unrecognized_password(text):
+    with pytest.raises(ValueError) as error:
+        parse_guided_case(text)
+    assert not any(word in str(error.value) for word in ["unsafe", "unfinished", "s3cret"])
+
+
+def _login_context():
+    return {"case":"Введи логин и пароль", "history":[], "use_login_variables":True,
+            "elements":[{"id":0, "kind":"input:text", "credential":"login"},
+                        {"id":1, "kind":"input:password", "credential":"password"},
+                        {"id":2, "kind":"input:text", "label":"Город"}]}
+
+
+@pytest.mark.parametrize("value", [None, "guessed", "[[PASSWORD_1]]"])
+def test_proposal_discards_model_credentials_only_for_login_fields(value):
+    answer = dict(action="fill", target=0, value=value, reason="")
+    context = _login_context()
+    with patch("qa_app.guided.ProjectConnections.get", return_value=Connection("fixture", "http://localhost/v1")), \
+         patch("qa_app.guided.complete", return_value=answer):
+        assert propose(None, context).value is None
+    with pytest.raises(ValueError):
+        Proposal.model_validate(dict(answer, target=2, value=None), context=context)
+    with pytest.raises(ValueError):
+        Proposal.model_validate(dict(answer, value=None))
+    context["elements"][0]["kind"] = "input:submit"
+    with pytest.raises(ValueError):
+        Proposal.model_validate(answer, context=context)
+
+
+def test_missing_credentials_offer_single_unfilled_target_and_respect_restrictions():
+    context = _login_context()
+    blocked = dict(action="blocked", target=None, value=None, reason="Укажите данные")
+    with patch("qa_app.guided.ProjectConnections.get", return_value=Connection("fixture", "http://localhost/v1")), \
+         patch("qa_app.guided.complete", return_value=blocked):
+        assert propose(None, dict(context, use_login_variables=False)).action == "blocked"
+        assert propose(None, dict(context, allowed_targets=[1])).action == "blocked"
+        assert propose(None, dict(context, allowed_actions=["visible"])).action == "blocked"
+        ambiguous = context["elements"] + [dict(context["elements"][0], id=3)]
+        assert propose(None, dict(context, elements=ambiguous)).action == "blocked"
+        for index, kind in enumerate(("login", "password")):
+            proposal = propose(None, context)
+            assert (proposal.action, proposal.target, proposal.value) == ("fill", index, None)
+            context["history"].append({"action":"fill", "credential":kind})
+            with pytest.raises(ValueError):
+                Proposal.model_validate(dict(action="fill", target=index, value=None, reason=""), context=context)
+        assert propose(None, context).action == "blocked"
 
 
 def test_proposal_cannot_inject_a_selector_or_script():

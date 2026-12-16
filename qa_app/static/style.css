@@ -61,7 +61,14 @@ a { color: inherit }
 }
 .capture-tools svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round }
 .capture-tools button:hover { background: var(--hover); filter: none }
-.capture-tools button[aria-pressed=true] { color: white; background: var(--accent) }
+.capture-tools button:is([aria-pressed=true],[aria-expanded=true]) { color: white; background: var(--accent) }
+#fill-variable { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 5px 8px; align-items: end; margin: 10px 0; max-width: 520px }
+#fill-variable label { margin: 0; min-width: 0; font-size: 13px }
+#fill-variable select,#live-step-body .fill-control :is(input,select) { width: 100%; min-width: 0; font-size: 14px; font-weight: 400; text-overflow: ellipsis }
+#fill-variable-hint { grid-column: 1 / -1 }
+.live-variable-name { display: block; overflow-wrap: anywhere; margin-top: 2px }
+#live-step-body .step-fill { margin-block: 12px }
+#live-step-body .step-fill > small { display: block; margin-top: 4px }
 #tool-hint { font-size: 13px; margin: 8px 0 }
 #picked-element { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px }
 #picked-locator { flex: 1 1 230px; background: var(--soft); border-radius: var(--radius); padding: 8px; overflow-wrap: anywhere; user-select: all }
@@ -70,9 +77,13 @@ a { color: inherit }
   .capture-tools { width: 100%; display: grid; grid-template-columns: repeat(6,minmax(0,1fr)) }
   .capture-tools button { grid-column: span 2; padding-inline: 2px; min-height: 36px; gap: 3px; font-size: 12px }
   .capture-tools button:nth-child(-n+2) { grid-column: span 3 }
+  #capture-tools:has(#open-fill-variable:not([hidden])) button { grid-column: span 2 }
+  #capture-tools:has(#open-fill-variable[hidden]) button:nth-child(3) { grid-column: span 3 }
 }
 @media(max-width:380px) {
   .capture-tools button:nth-child(n+3) { flex-direction: column; gap: 1px }
+  #capture-tools:has(#open-fill-variable:not([hidden])) button { flex-direction: column; gap: 1px }
+  #fill-variable { grid-template-columns: minmax(0,1fr) }
 }
 #stop-record { color: #962e37; background: #fff5f5; border-color: #d7a4aa; gap: 7px }
 #stop-record::before { content: ''; width: 9px; height: 9px; border-radius: 1px; background: currentColor }
@@ -594,7 +605,7 @@ body:has(#editor[open]) { overflow: hidden }
   #step-fields .locator-entry .wrap-field { flex: none }
   .step-suggest { align-self: flex-end }
   #step-fields { padding: 12px }
-  .fill-source .capture-tools { width: 100% }
+  .fill-source .capture-tools { width: 100%; display: flex }
   .fill-source .capture-tools button { flex: 1 }
 }
 .step-row.dragging { opacity: .5 }

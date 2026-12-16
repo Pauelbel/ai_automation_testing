@@ -1,11 +1,11 @@
 <!doctype html>
 <html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=80">
+<title>AI Automation Testing</title><link rel="stylesheet" href="/static/style.css?v=81">
 <link rel="stylesheet" href="/static/variables.css?v=8">
 <script defer src="/static/manual.js?v=5"></script>
 <script defer src="/static/variables.js?v=5"></script>
-<script defer src="/static/app.js?v=99"></script></head>
+<script defer src="/static/app.js?v=100"></script></head>
 <body>
 <a class="skip" href="#workspace">К содержимому</a>
 <aside class="sidebar" id="sidebar">
@@ -325,7 +325,7 @@
       <label id="record-url-choice" hidden>Стартовая страница <select id="record-url"></select></label>
       <label id="guided-case-field" hidden>Текстовый тест-кейс
         <textarea id="guided-case" rows="5" maxlength="8000" aria-describedby="guided-help" placeholder="Нажми «Включить проверку». Проверь, что статус изменился на «Проверка включена»."></textarea>
-        <small id="guided-help">Вход можно описать прямо здесь, например: Введи логин demo и пароль: «demo-pass». Нажми «Войти». Рекордер подставит пароль локально. Остальной текст получит модель проекта.</small>
+        <small id="guided-help">Напиши «Пройти авторизацию по логину и паролю». Во время записи выбери переменную для каждого поля. Текст сценария получит модель проекта.</small>
       </label>
       <div class="row dialog-actions">
         <button type="button" class="subtle" id="cancel-before">Отмена</button>
@@ -399,6 +399,9 @@
               <button type="button" data-tool="pause" title="Приостановить запись действий">
                 <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M7 4v12M13 4v12" stroke-width="3"/></svg><span>Пауза</span>
               </button>
+              <button type="button" id="open-fill-variable" aria-expanded="false" aria-controls="fill-variable" title="Подставить переменную в выбранное поле на стенде">
+                <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M7 3H6a2 2 0 0 0-2 2v3l-2 2 2 2v3a2 2 0 0 0 2 2h1m6-14h1a2 2 0 0 1 2 2v3l2 2-2 2v3a2 2 0 0 1-2 2h-1M8 8l4 4m0-4-4 4"/></svg>Переменная
+              </button>
               <button type="button" data-tool="pick" title="Выбрать элемент и посмотреть его локатор без добавления шага">
                 <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M8 8l9 4-4 1-1 4zM4 8H2V2h6M12 2h5v5M2 12v5h5"/></svg>Локатор
               </button>
@@ -411,6 +414,11 @@
               <button type="button" data-tool="has_value" title="Проверить значение поля или состояние флажка">
                 <svg aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="3"/><path d="m6 10 3 3 5-6"/></svg>Значение
               </button>
+          </div>
+          <div id="fill-variable" hidden>
+            <label>Переменная проекта<select id="fill-variable-select"></select></label>
+            <button type="button" id="insert-variable" disabled>Подставить</button>
+            <small id="fill-variable-hint" role="status"></small>
           </div>
           <p id="tool-hint" role="status" hidden></p>
           <div id="picked-element" hidden>

@@ -342,6 +342,16 @@ class LiveOptions:
         self.generated = []
         self.generated_token = None
         self.original = None
+        self.protected_inputs = ()
+
+    def exposes_input(self, locator):
+        # A site can copy a username or password into its title, labels or other attributes.
+        if not self.protected_inputs:
+            return False
+        values = (locator.name, locator.has_text, locator.value if locator.by != "role" else None)
+        if any(secret in text for text in values if text for secret in self.protected_inputs):
+            return True
+        return any(self.exposes_input(child) for child in (locator.within, locator.has) if child)
 
     def loses_scope(self, locator):
         # A click can remove other controls with the same name from the page.
@@ -358,13 +368,14 @@ class LiveOptions:
             return False
         return locator.by == "css" and bool(re.fullmatch(r'(?:a|xpath=//(?:a|\*))?\[@?href=[^\]]+\]', locator.value))
 
-    def collect(self, page, original, *, timeout_s=0, cancelled=None, step_title=""):
+    def collect(self, page, original, *, timeout_s=0, cancelled=None, step_title="", protected_inputs=()):
         for element in self.targets:
             element.dispose()
         self.targets = []
         self.search = {}
         self.options = []
         self.original = original
+        self.protected_inputs = tuple(value for value in protected_inputs if len(value) >= 3)
         self.step_title = step_title
         self.token = None
         self.generated = []
@@ -409,7 +420,7 @@ class LiveOptions:
             if not self.search and len(items)==4 and original.model_dump_json() not in seen and locator != original:
                 continue
             key = locator.model_dump_json()
-            if key in seen or self.loses_scope(locator):
+            if key in seen or self.loses_scope(locator) or self.exposes_input(locator):
                 continue
             seen.add(key)
             try:
@@ -458,6 +469,8 @@ class LiveOptions:
         for proposal in proposals:
             try:
                 locator = Locator.model_validate(proposal["locator"])
+                if self.exposes_input(locator):
+                    continue
                 for part in (locator, locator.within):
                     if part and part.by == "css":
                         value = part.value

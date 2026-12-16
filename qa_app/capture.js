@@ -145,11 +145,12 @@
     }
     return {by:'css',value:parts.join(' > ')||'body'};
   }
+  const protectedFills=new WeakSet();
   function sensitive(node) {
     const hints=[node.name,node.id,node.autocomplete,node.placeholder,node.getAttribute('aria-label'),
       node.labels?.[0]?.textContent,...referencedLabels(node)].join(' ');
     if(/one-time-code|otp|token|secret|api.?key|credit.?card|cc-number|cc-csc/i.test(hints))return 'omit';
-    if(node.type==='password'||/pass(word|wd)?|парол|pwd/i.test(hints))return 'password';
+    if(protectedFills.has(node)||node.type==='password'||/pass(word|wd)?|парол|pwd/i.test(hints))return 'password';
     return null;
   }
   function publish(action,node,value,secret,send=emit) {
@@ -307,6 +308,36 @@
   const fillInputs=new Set([...textInputs,'date','time','datetime-local','month','week','range','color']);
   const buttonInputs=new Set(['button','submit','reset','image']);
   const toggle='input[type=checkbox],input[type=radio]';
+  // An autofocus or a script moving focus must not choose the recipient of a project variable.
+  let chosenField=null, tabbing=false, filling=null;
+  document.addEventListener('pointerdown',e=>{
+    if(!e.isTrusted || tool || !(e.target instanceof Element))return;
+    const control=e.target.closest('input,textarea,label');
+    chosenField=control?.control||control;
+  },true);
+  document.addEventListener('focusin',e=>{
+    if(tabbing)chosenField=e.target;
+    else if(e.target!==chosenField)chosenField=null;
+    tabbing=false;
+  },true);
+  function selectedInput(node){
+    return node===chosenField && node===document.activeElement && !tool &&
+      (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement && textInputs.has(node.type))) &&
+      !node.matches(':disabled,[readonly]') && sensitive(node)!=='omit';
+  }
+  window.__qaGuideTools.describeFill=node=>{
+    if(!selectedInput(node))return null;
+    let result;
+    publish('fill',node,undefined,undefined,data=>{result=data;});
+    return result;
+  };
+  window.__qaGuideTools.beginFill=node=>{
+    if(!selectedInput(node))return false;
+    filling=node;
+    protectedFills.add(node);
+    return true;
+  };
+  window.__qaGuideTools.endFill=()=>{filling=null;};
   function canClickInput(node) {
     const rect=node.getBoundingClientRect();
     const style=getComputedStyle(node);
@@ -317,6 +348,8 @@
     if(tool||!e.isTrusted||!(e.target instanceof Element))return;
     const node=e.target;
     if(node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement && fillInputs.has(node.type))) {
+      if(node===filling)return;
+      chosenField=node;
       const kind=sensitive(node);
       publish('fill',node,kind==='omit'?null:node.value,Boolean(kind));
     }else if(node.matches(toggle)){
@@ -328,6 +361,7 @@
   let enterForm=null;
   document.addEventListener('keydown',e=>{
     if(!e.isTrusted)return;
+    tabbing=e.key==='Tab'&&!tool;
     enterForm=null;
     const node=e.target;
     if(e.key!=='Enter'||e.isComposing||!(node instanceof HTMLInputElement))return;
@@ -335,7 +369,11 @@
     enterForm=node.form;
     publish('press',node);
   },true);
-  document.addEventListener('keyup',e=>{if(e.isTrusted && e.key==='Enter')enterForm=null;},true);
+  document.addEventListener('keyup',e=>{
+    if(!e.isTrusted)return;
+    if(e.key==='Enter')enterForm=null;
+    if(e.key==='Tab')tabbing=false;
+  },true);
   // A click handler can remove its checkbox before input bubbles to the document.
   // Keep the original target only for that dispatch. Connected inputs use check/uncheck.
   const toggleClicks=new WeakMap();

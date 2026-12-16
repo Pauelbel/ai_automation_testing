@@ -160,6 +160,30 @@ class CodeEdit(Strict):
 VariableValue = Annotated[SecretStr, Field(min_length=1, max_length=2048)]
 
 
+class RecordedFill(Strict):
+    """Insert a project variable into the focused field, or edit an existing fill."""
+    variable_id: Key | None = None
+    value: VariableValue | None = Field(default=None, exclude=True)
+    index: int | None = Field(default=None, ge=0, lt=150)
+    locator: Locator | None = None
+    previous_variable_id: Key | None = None
+    version: Key | None = None
+    title: Short | None = None
+    new_locator: Locator | None = None
+
+    @model_validator(mode="after")
+    def check_target(self):
+        if (self.variable_id is None) == (self.value is None):
+            raise ValueError("Выберите переменную или введите новое значение.")
+        if self.index is None:
+            if self.variable_id is None or any(v is not None for v in (
+                    self.locator, self.previous_variable_id, self.version, self.title, self.new_locator)):
+                raise ValueError("Для активного поля выберите переменную.")
+        elif self.locator is None:
+            raise ValueError("Укажите исходный локатор шага.")
+        return self
+
+
 class VariableCreate(Strict):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
     value: VariableValue = Field(exclude=True)

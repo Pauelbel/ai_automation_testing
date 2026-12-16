@@ -22,7 +22,7 @@ from . import manual, ollama
 from .passwords import PasswordError
 from .guided import parse_guided_case
 from .recording import parse_recording
-from .schema import CasePatch, CodeEdit, ConditionAssignment, RecordedStepEdit, ScenarioFields
+from .schema import CasePatch, CodeEdit, ConditionAssignment, RecordedFill, RecordedStepEdit, ScenarioFields
 from .store import CaseConflict
 from .schema import FolderCreate, FolderMove, FolderPlacement
 from .schema import VariableCreate, VariableEdit
@@ -442,9 +442,15 @@ def create_app(data_dir=None, channel=None):
     def edit_recorded_step(payload:RecordedStepEdit, recorder=Depends(get_recorder)):
         return browser_command(recorder, edit_step=payload.model_dump(exclude_none=True))
 
+    @app.post("/api/recording/fill")
+    def fill_recorded_field(payload: RecordedFill, recorder=Depends(get_recorder)):
+        return browser_command(recorder, fill_variable=payload)
+
     def browser_command(recorder, **command):
         try:
             return recorder.browser_command(**command)
+        except PasswordError as exc:
+            raise HTTPException(422, str(exc)) from None
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
         except (RuntimeError, OSError):

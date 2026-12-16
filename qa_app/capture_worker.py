@@ -11,10 +11,10 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Error as BrowserError, TimeoutError as BrowserTimeout, sync_playwright
 
 from .schema import Locator, RecorderTool, Scenario, Step, origin
-from .execution import locate, select_page, sequence, wait_for_target
+from .execution import LoginError, apply_step, locate, select_page, sequence, wait_for_target
 from .store import Store
-from .passwords import PasswordError, seal
-from .locator_options import LiveOptions, highlight_target
+from .passwords import PasswordError, seal, unseal
+from .locator_options import LiveOptions, highlight_target, match_state
 from .browsers import BROWSERS, launch_browser
 from .guided import GuidedRecorder, StaleObservation
 from .page_activity import DocumentResponses, StandHttpError, open_guided_page, open_page
@@ -70,7 +70,7 @@ def highlight_locator(page, locator, *, timeout_s=0, cancelled=None):
     return {"matches": matches, "visible": visible, "highlighted": visible}
 
 
-def service_browser_command(folder, page, select_tool, options, guide=None):
+def service_browser_command(folder, page, select_tool, options, guide=None, *, fill_variable=None, protected_inputs=()):
     request = folder / "locator-request.json"
     try:
         job = json.loads(request.read_text(encoding="utf-8"))
@@ -81,7 +81,7 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
         return
     try:
         recovering = job.get("mode") in {"retry_guided", "accept_guided_action", "reopen_guided"}
-        if not recovering:
+        if not recovering and "fill_variable" not in job:
             origin(page.url)
         if guide and not recovering:
             if guide.state["phase"] in {"interrupted", "done"}:
@@ -90,13 +90,18 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
             if "mode" not in job and guide.state["phase"] != "paused":
                 raise ValueError("Приостановите запись перед редактированием.")
         lookup = {"timeout_s":job.get("locator_timeout_s", 0), "cancelled":(folder / "stop").exists}
-        if "replace_steps" in job:
+        if "fill_variable" in job:
+            if fill_variable is None:
+                raise ValueError("Подстановка переменных недоступна.")
+            result = fill_variable(job["fill_variable"])
+        elif "replace_steps" in job:
             result = select_tool("pause", replacement=job["replace_steps"], version=job.get("version"))
         elif "edit_step" in job:
             result = select_tool("pause", edit=job["edit_step"], version=job["edit_step"]["version"])
         elif "options" in job:
             result = options.collect(page, Locator.model_validate(job["options"]),
-                                     step_title=job.get("step_title", ""), **lookup)
+                                     step_title=job.get("step_title", ""),
+                                     protected_inputs=guide.setup_inputs if guide else protected_inputs, **lookup)
         elif "inspect" in job:
             result = options.inspect(job["inspect"])
         elif "proposals" in job:
@@ -117,9 +122,10 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
             result = select_tool(command.mode, version=command.version)
         else:
             result = highlight_locator(page, Locator.model_validate(job["locator"]), **lookup)
-        if guide and ("inspect" in job or "proposals" in job):
+        if (guide or protected_inputs) and ("inspect" in job or "proposals" in job):
             # Locator AI also sees DOM captions, rejected selectors and candidate branches.
-            inputs = sorted({*guide.setup_inputs,*guide.recorded_inputs}, key=len, reverse=True)
+            inputs = {*guide.setup_inputs, *guide.recorded_inputs} if guide else protected_inputs
+            inputs = sorted(inputs, key=len, reverse=True)
             def scrub(value):
                 if isinstance(value, str):
                     return redact_inputs(value, inputs)
@@ -133,7 +139,7 @@ def service_browser_command(folder, page, select_tool, options, guide=None):
             else:
                 result["rejected"] = scrub(result["rejected"])
                 result["model_options"] = scrub([item["locator"] for item in result["options"]])
-    except ValueError as exc:
+    except (ValueError, PasswordError, LoginError) as exc:
         result = {"error":str(exc)}
     except BrowserError:
         result = {"error":"Не удалось выполнить команду. Дождитесь загрузки страницы и повторите действие."}
@@ -168,6 +174,78 @@ def edit_recorded_step(steps, edit):
         if pair is not None:
             updated[pair] = steps[pair].model_copy(update={"locator":updated[index].locator})
     return updated
+
+
+def edit_fill_step(steps, command, store, start_url):
+    """Edit one existing fill without repeating it on the current page."""
+    index = command["index"]
+    if not 0 <= index < len(steps):
+        raise ValueError("Шаг недоступен.")
+    current = steps[index]
+    if (current.action != "fill" or current.locator != Locator.model_validate(command["locator"])
+            or current.variable_id != command.get("previous_variable_id")):
+        raise ValueError("Шаг изменился. Открой его заново.")
+    variable = command.get("variable_id")
+    form = current.input_origin
+    value = token = None
+    if variable:
+        if not any(item["id"] == variable for item in store.variables()):
+            raise ValueError("Переменная не найдена в этом проекте.")
+        if not form:
+            parsed = urlsplit(start_url)
+            form = f"{parsed.scheme}://{parsed.netloc}"
+    else:
+        project = store.path.parent
+        value = unseal(command["value_token"], project, start_url, start_url)
+        # A previous binding may have replaced a password token. Keep replacements protected.
+        if current.password_token or current.variable_id or current.secret:
+            token = seal(value, project, start_url, form or start_url)
+            value = None
+    steps[index] = Step(action="fill", title=command.get("title", current.title),
+                        locator=command.get("new_locator", current.locator), value=value,
+                        password_token=token, variable_id=variable, input_origin=form)
+    return index
+
+
+def fill_selected_field(page, steps, variable, store, start_url, *, merge, on_fill=None):
+    """Bind the physical input selected by the user, even if the form rerenders on input."""
+    if origin(page.url) != origin(start_url):
+        raise ValueError("Для подстановки переменной вернись на исходный адрес стенда.")
+    handle = page.evaluate_handle("document.activeElement")
+    try:
+        field = handle.as_element()
+        info = field.evaluate("node => window.__qaGuideTools?.describeFill(node)") if field else None
+        if not info or not field.is_visible() or not field.is_editable():
+            raise ValueError("На стенде выбери поле для ввода кликом или клавишей Tab.")
+        locator = Locator.model_validate(info["locator"])
+        if match_state(page, locator, [field])["index"] != 0:
+            raise ValueError("Не удалось однозначно определить поле. Выбери его заново.")
+        form = field.evaluate("node => node.ownerDocument.location.origin")
+        if origin(form) != origin(start_url):
+            raise ValueError("Адрес поля изменился. Выбери его заново.")
+        index = len(steps)
+        if (merge and steps and steps[-1].action == "fill" and steps[-1].locator == locator
+                and origin(steps[-1].input_origin or start_url) == origin(form)):
+            index -= 1
+        if index >= 150:
+            raise ValueError("В тесте может быть не более 150 шагов.")
+        name = info.get("targetName")
+        step = Step(action="fill", title=f"Заполнить «{name}»" if name else "Заполнить поле",
+                    locator=locator, input_origin=form, variable_id=variable)
+        resolved = store.resolve_variables(Scenario(name="Запись", url=start_url, steps=[step]))
+        if not field.evaluate("node => window.__qaGuideTools.beginFill(node)"):
+            raise ValueError("Поле изменилось. Выбери его заново.")
+        try:
+            apply_step(page, resolved.steps[0], project_dir=store.path.parent, stand=start_url,
+                       bound_element=field, timeout_ms=1500, on_fill=on_fill)
+        finally:
+            with suppress(BrowserError):
+                field.evaluate("() => window.__qaGuideTools.endFill()")
+        steps[index:index+1] = [step]
+        return index
+    finally:
+        with suppress(BrowserError):
+            handle.dispose()
 
 
 def capture(folder, url, channel, precondition=None, *, preconditions=None, setup=None, group=None, open_after_setup=False,
@@ -216,6 +294,35 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
             dirty = True
         else:
             dirty = False
+
+    def fill_variable(command):
+        nonlocal can_merge_fill
+        if inspector["tool"]:
+            raise ValueError("Заверши выбор элемента на стенде.")
+        if guide:
+            if "index" not in command or not command.get("variable_id") or "value_token" in command:
+                raise ValueError("В записи с ИИ можно выбрать переменную только для шага ввода.")
+            if not inspector["paused"] or not command.get("version") or command["version"] != inspector.get("version"):
+                raise ValueError("Шаги изменились. Открой редактор заново.")
+            updated = list(steps)
+            index = edit_fill_step(updated, command, store, start_url)
+            guide.revise(updated, edit=command)
+            inspector["version"] = uuid4().hex
+        elif "version" in command:
+            raise ValueError("Запись изменилась. Открой редактор заново.")
+        elif "index" in command:
+            index = edit_fill_step(steps, command, store, start_url)
+        else:
+            if inspector["paused"]:
+                raise ValueError("Возобнови запись, чтобы заполнить поле.")
+            index = fill_selected_field(page, steps, command["variable_id"], store, start_url,
+                                        merge=can_merge_fill, on_fill=setup_inputs.add)
+            can_merge_fill = True
+        snapshot()
+        result = {"updated": True, "index": index}
+        if guide:
+            result["version"] = inspector["version"]
+        return result
 
     def read_selection(*, close=False):
         nonlocal selection, dirty
@@ -367,6 +474,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                 title = title + " «" + " ".join(name.split())[:100] + "»"
             if action == "select_option" and isinstance(data.get("optionLabel"), str) and data["optionLabel"]:
                 title = (title + " — " + data["optionLabel"])[:180]
+            if not guide and setup_inputs:
+                title = redact_inputs(title, sorted(setup_inputs, key=len, reverse=True))[:180]
             input_origin = None
             if action == "fill" and (data.get("credential") or data.get("secret")):
                 parsed = urlsplit(frame.url)
@@ -553,7 +662,7 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                             context.wait_for_event("close", timeout=120)
                     if guide:
                         read_selection()
-                        service_browser_command(folder, page, select_tool, options, guide)
+                        service_browser_command(folder, page, select_tool, options, guide, fill_variable=fill_variable)
                     if (guide and guide.state["phase"] not in {"interrupted", "done"} and not inspector["paused"]
                             and not (folder / "stop").exists()):
                         old = guide.state.copy()
@@ -582,7 +691,8 @@ def capture(folder, url, channel, precondition=None, *, preconditions=None, setu
                     if dirty:
                         snapshot()
                     if not guide:
-                        service_browser_command(folder, page, select_tool, options)
+                        service_browser_command(folder, page, select_tool, options,
+                                                fill_variable=fill_variable, protected_inputs=setup_inputs)
                 except BrowserError as exc:
                     if not guide or not connected or page.is_closed():
                         break

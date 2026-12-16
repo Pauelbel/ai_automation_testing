@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import uuid4
 
 from playwright.sync_api import Error as BrowserError
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationInfo, model_validator
 
 from . import ollama
 from .ai_provider import Connection, ProjectConnections, complete
@@ -22,7 +22,7 @@ from .page_activity import PageActivity, QUIET_SECONDS
 from .manual import CHECKS, clean, redact_inputs
 from .passwords import seal
 from .recording import ACTIONS
-from .schema import Locator, Step, Strict, origin, validate_destination_url
+from .schema import Locator, Scenario, Step, Strict, origin, validate_destination_url
 from .worker_diagnostics import worker_event
 
 PAGE = Path(__file__).with_name("guided_page.js").read_text(encoding="utf-8")
@@ -61,11 +61,27 @@ press означает нажатие клавиши на клавиатуре. 
 fill заполняет поле текстом из кейса. Не считай клик доказательством результата.
 Для значений в блоке тестовых данных и шагах Markdown используй текст внутри обратных кавычек.
 Для ввода пароля скопируй ссылку [[PASSWORD_…]] из кейса в value действия fill для поля пароля.
+При use_login_variables=true пользователь сам выберет данные в момент подтверждения.
+Предложи fill с value=null для элемента credential=login, затем для credential=password.
+Учитывай уже заполненные поля по credential в history. Не придумывай значения и не проси их в тексте.
 value содержит текст только для fill, has_text, has_value, select_option или press, иначе null.
 Для done или blocked укажи target=null, value=null и короткую причину на русском языке.
 Если can_return_to_opener=true и по кейсу пора вернуться после проверок в новой вкладке,
 предложи return_to_opener с target=null и value=null. Переключение вкладок само по себе не проверка результата.
 Заверши done только после всех действий и проверок. Если цели или данных недостаточно, ответь blocked."""
+
+
+def _login_field(item):
+    """Only let a locally identified login field request a variable."""
+    return item.get("credential") in {"login", "password"} and item.get("kind") in {
+        "input", "input:text", "input:email", "input:password", "input:tel",
+        "input:number", "input:search", "textbox", "textarea",
+    }
+
+
+def _filled_credentials(context):
+    return {step.get("credential") for step in (*context.get("previous_rows", ()), *context["history"])
+            if step["action"] == "fill"}
 
 
 class Proposal(Strict):
@@ -76,9 +92,18 @@ class Proposal(Strict):
     reason: str = Field(max_length=240)
 
     @model_validator(mode="after")
-    def valid_arguments(self):
+    def valid_arguments(self, info: ValidationInfo):
         if (self.action in {"done", "blocked", "has_url", "return_to_opener"}) != (self.target is None):
             raise ValueError("Для шага нужен id элемента, для завершения — null.")
+        if self.action == "fill" and info.context and info.context.get("use_login_variables"):
+            target = next((item for item in info.context["elements"] if item["id"] == self.target), {})
+            if target.get("credential"):
+                if not _login_field(target):
+                    raise ValueError("Для ввода данных входа выбери текстовое поле.")
+                if target["credential"] in _filled_credentials(info.context):
+                    raise ValueError("Это поле входа уже заполнено. Предложи следующий шаг.")
+                self.value = None
+                return self
         valued = self.action in {"fill", "select_option", "has_text", "has_value", "press"}
         if valued != (self.value is not None) or (self.action == "press" and self.value != "Enter"):
             raise ValueError("Значение не соответствует типу шага.")
@@ -90,6 +115,28 @@ PASSWORD_ASSIGNMENT = re.compile(
     r"""(?:"([^"\r\n]+)"|«([^»\r\n]+)»|'([^'\r\n]+)'|`([^`\r\n]+)`(?!`)|([^\s|"'«»`]+))""",
     re.I,
 )
+
+
+# Recognize a request for credentials without swallowing an unquoted inline password.
+INPUT_VERB = r"(?:введи(?:те)?|ввести|заполни(?:те)?|заполнить)\s+(?:поле\s+)?"
+LOGIN_REQUEST = re.compile(
+    rf"\b(?:(?:{INPUT_VERB})?логин(?:у|ом|а)?\s*(?:и\b|/|,\s*(?:затем\b)?)\s*парол(?:ь|ю|ем|я)|"
+    r"(?:user\s*name|login)\s*(?:and\b|/)\s*password|"
+    rf"{INPUT_VERB}(?:логин|пароль))\b"
+    r"(?:\s+из\s+переменн(?:ых|ой)(?:\s+проекта)?)?"
+    r"(?:\s+для\s+(?:входа|авторизации))?"
+    r"(?=\s*(?:$|[.,;!?](?=\s|$)|[|\n]|и\s+(?:нажми|проверь|зайди|войди|перейди|выполни)\b|and\s+(?:click|check|verify)\b))",
+    re.I,
+)
+
+
+def wants_login_variables(case: str) -> bool:
+    if re.search(r"\[\[PASSWORD_\d+\]\]", case):
+        return False
+    return bool(LOGIN_REQUEST.search(case) or re.search(
+        r"\b(?:авторизуй(?:ся|тесь)|авторизоваться|(?:прой(?:ти|ди|дите)|выполн(?:ить|и|ите))\s+авторизацию|"
+        r"войди(?:те)?|залогин(?:ься|иться))\b|(?:^|[.!?;,\n]|\bзатем|\bи)\s*(?:войти|(?:log|sign)\s+in)\b",
+        case, re.I))
 
 
 def parse_guided_case(text):
@@ -109,8 +156,9 @@ def parse_guided_case(text):
     case = PASSWORD_ASSIGNMENT.sub(protect, text)
     remaining = re.sub(r"\[\[PASSWORD_\d+\]\]", "", case)
     if (re.search(r"""\b(?:пароль|password|passwd)[ \t]*[:="'«`]""", remaining, re.I)
-            or (not passwords and re.search(r"парол|password|passwd", remaining, re.I))):
-        raise ValueError('Укажите пароль прямо в кейсе в формате пароль: «значение».')
+            or (not passwords and re.search(r"парол|password|passwd", LOGIN_REQUEST.sub("", remaining), re.I))):
+        raise ValueError('Напишите «Введи логин и пароль», чтобы выбрать переменные во время записи. '
+                         'Для явного значения используйте формат пароль: «значение».')
     if re.search(r"bearer\s|api[ _-]?key|токен|\btoken\b|секретн|one.time.code", remaining, re.I):
         raise ValueError("Уберите из кейса токены, ключи API и одноразовые коды.")
     return case, passwords
@@ -193,6 +241,21 @@ def constrain_table_row(context, action, result):
     context["allowed_actions"] = ["click"]
 
 
+def _next_login_target(context):
+    """A model asking for credentials can defer a single unambiguous field to the user."""
+    if not context.get("use_login_variables") or ("allowed_actions" in context and "fill" not in context["allowed_actions"]):
+        return None
+    fields = [item for item in context["elements"] if _login_field(item)]
+    filled = _filled_credentials(context)
+    for kind in ("login", "password"):
+        choices = [item["id"] for item in fields if item["credential"] == kind]
+        if kind in filled or not choices:
+            continue
+        if len(choices) != 1 or ("allowed_targets" in context and choices[0] not in context["allowed_targets"]):
+            return None
+        return choices[0]
+
+
 def propose(store, context):
     connection = ProjectConnections().get(store)
     if not connection.model or connection.needs_key:
@@ -206,7 +269,10 @@ def propose(store, context):
     for attempt in range(2):
         answer = complete(connection, messages, Proposal.model_json_schema())
         try:
-            proposal = Proposal.model_validate(answer, strict=True)
+            proposal = Proposal.model_validate(answer, strict=True, context=context)
+            if proposal.action == "blocked" and (target_id := _next_login_target(context)) is not None:
+                proposal = Proposal.model_validate(
+                    {"action":"fill", "target":target_id, "value":None, "reason":""}, context=context)
             if proposal.action == "return_to_opener" and not context.get("can_return_to_opener"):
                 raise ValueError("Нет исходной вкладки для возврата.")
             if proposal.action != "blocked":
@@ -292,6 +358,13 @@ class GuidedRecorder:
         self.rows = table_rows(self.case)
         self.row_index = self.row_start = 0
         self.edited = self.resume_link_failure = False
+        self.credential_fields = {}
+        self.variable_choices = []
+
+    @property
+    def use_login_variables(self):
+        instruction = self.rows[self.row_index][0] if self.rows else self.case
+        return not self.passwords and wants_login_variables(instruction)
 
     def pause(self):
         if self.state["phase"] == "paused":
@@ -342,6 +415,8 @@ class GuidedRecorder:
             state.update(row=self.row_index+1, total_rows=len(self.rows))
         if state["phase"] == "pending" and self.step.action not in {"link_destination","has_url"}:
             state["text"] = self.step.title
+            if self.step.action == "fill" and self.proposal.value is None:
+                state["needs_variable"] = True
         return state
 
     def interrupt(self, reason):
@@ -423,7 +498,7 @@ class GuidedRecorder:
         if self.can_refresh:
             # A same-document redirect or a restored page may still have the old picker.
             page.evaluate("() => window.__qaSetTool(null)")
-        self.document = page.evaluate_handle(PAGE, bool(self.passwords))
+        self.document = page.evaluate_handle(PAGE, bool(self.passwords) or self.use_login_variables)
         elements = self.document.evaluate("doc => doc.scan()")
         if not elements and self.link_result is None and not self.following_action:
             # Some stands hide their body during the transition after DOMContentLoaded.
@@ -459,10 +534,19 @@ class GuidedRecorder:
             for key in ("kind","host"):
                 if key in item:
                     item[key] = redact_inputs(item[key], self.setup_inputs)
-        history = [{"action":s.action, "title":clean(s.title, inputs),
-                    **({"expected":clean(s.value, inputs)} if s.action == "has_text" else {})}
-                   for s in self.steps if s.action != "goto"]
+        history = []
+        for step in self.steps:
+            if step.action == "goto":
+                continue
+            item = {"action":step.action, "title":clean(step.title, inputs)}
+            if step.action == "has_text":
+                item["expected"] = clean(step.value, inputs)
+            if step.variable_id and (kind := self.credential_fields.get(step.locator.model_dump_json())):
+                item["credential"] = kind
+            history.append(item)
         context = {"case":self.case, "history":history, "elements":elements}
+        if self.use_login_variables:
+            context["use_login_variables"] = True
         if self.tabs.parents:
             context["can_return_to_opener"] = True
         if self.edited:
@@ -522,8 +606,12 @@ class GuidedRecorder:
     def show(self, phase, text, token=None):
         self.state.update(phase=phase, text=text, token=token)
         if self.panel:
+            fill = phase == "pending" and self.step.action == "fill"
+            self.variable_choices = self.store.variables() if fill else []
             size = self.panel.evaluate("(panel,data) => panel.show(data)",
-                                         {**self.state, "canPick":self.link_result is None and
+                                         {**self.state, "variables":[v["name"] for v in self.variable_choices],
+                                          "needsVariable":fill and self.proposal.value is None,
+                                          "canPick":self.link_result is None and
                                           not (phase == "pending" and not self.step.locator)})
             self.frame.evaluate("""(el,size) => {
                 const style=el.parentElement.style;
@@ -583,7 +671,14 @@ class GuidedRecorder:
             raise ValueError("Проверьте результат входа по элементу страницы.")
         form_origin = (self.node.evaluate("node => node.ownerDocument.location.origin")
                        if info.get("credential") and p.action == "fill" else None)
-        if p.value in self.passwords or (password_field and p.action == "fill"):
+        if p.action == "fill" and p.value is None:
+            if not self.use_login_variables or not _login_field(info):
+                raise ValueError("Для входа выберите поле логина или пароля.")
+            title = ("Ввести пароль" if password_field else "Ввести логин") + " · " + label
+            # A proposal has no credential. Only the user's confirmation can bind one.
+            self.step = Step(title=title, action="fill", locator=locator, value="", input_origin=form_origin)
+            self.credential_fields[locator.model_dump_json()] = info["credential"]
+        elif p.value in self.passwords or (password_field and p.action == "fill"):
             if not (p.action == "fill" and password_field and p.value in self.passwords):
                 raise ValueError("Для ввода пароля выберите поле пароля и значение из кейса.")
             token = seal(self.passwords[p.value], self.store.path.parent, self.start_url, form_origin)
@@ -622,8 +717,15 @@ class GuidedRecorder:
             text += f" → {self.expected_link}"
         self.show("pending", text, uuid4().hex)
 
-    def decision(self, action, token):
-        if action not in {"confirm", "pick"} or self.state["phase"] != "pending" or self.state.get("token") != token:
+    def decision(self, action, token, variable=None):
+        if action not in {"confirm", "pick", "refresh_variables"} or self.state["phase"] != "pending" or self.state.get("token") != token:
+            return
+        if action == "refresh_variables":
+            if self.step.action == "fill":
+                self.verify_target()
+                self.show("pending", self.step.title, uuid4().hex)
+            return
+        if action == "confirm" and self.step.action == "fill" and self.proposal.value is None and variable is None:
             return
         # Consume the displayed proposal before touching the page, including on failure.
         self.state.update(phase="applying", token=None)
@@ -692,6 +794,24 @@ class GuidedRecorder:
         self.frame.evaluate("el => el.parentElement.hidden=true")
         self.page.hide_highlight()
         self.verify_target()
+        execution_step = self.step
+        if variable is not None:
+            if (self.step.action != "fill" or type(variable) is not int
+                    or not 0 <= variable < len(self.variable_choices)):
+                raise ValueError("Выберите переменную проекта заново.")
+            choice = self.variable_choices[variable]
+            if not any(item["id"] == choice["id"] and item["name"] == choice["name"]
+                       for item in self.store.variables()):
+                self.frame.evaluate("el => el.parentElement.hidden=false")
+                self.show("pending", "Список изменился. Выберите переменную заново. " + self.step.title, uuid4().hex)
+                return
+            form = self.node.evaluate("node => node.ownerDocument.location.origin")
+            if origin(form) != origin(self.url):
+                raise ValueError("Адрес поля изменился. Выберите его заново.")
+            self.step = Step(action="fill", title=self.step.title, locator=self.step.locator,
+                             variable_id=choice["id"], input_origin=form)
+            case = Scenario(name="Запись", url=self.start_url, steps=[self.step])
+            execution_step = self.store.resolve_variables(case).steps[0]
         check = self.step.action in CHECKS
         timeout = self.waits.assertion_timeout_s if check else self.waits.action_timeout_s
         try:
@@ -730,9 +850,10 @@ class GuidedRecorder:
                 self.link_result = click_and_observe(self.page, self.node, self.waits.navigation_timeout_s*1000,
                                                      click_timeout_ms=timeout*1000)
             else:
-                apply_step(self.page, self.step, timeout_ms=timeout*1000,
-                           project_dir=self.store.path.parent if self.step.password_token else None, stand=self.start_url,
-                           bound_element=None if check else self.node)
+                apply_step(self.page, execution_step, timeout_ms=timeout*1000,
+                           project_dir=self.store.path.parent if execution_step.password_token else None, stand=self.start_url,
+                           bound_element=None if check else self.node,
+                           on_fill=self.remember_input if self.step.variable_id else None)
             if check:
                 self.verify_target()
             else:
@@ -756,6 +877,10 @@ class GuidedRecorder:
         self.uncertain_step = None
         self.following_action = True
         self.state.update(phase="observe", number=self.state["number"]+1, text="Рассматриваю страницу после шага.")
+
+    def remember_input(self, value):
+        # A site can echo a login or password in other labels after submitting a form.
+        self.setup_inputs = sorted({*self.setup_inputs, value}, key=len, reverse=True)
 
     def tick(self):
         try:

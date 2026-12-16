@@ -305,11 +305,22 @@ class BrowserRecorder:
         # A locator lookup can still be finishing when the user closes the
         # editor and resumes or picks another tool. Run the control command next.
         process = self.process
-        if not self._check_lock.acquire(blocking="mode" in command):
+        if not self._check_lock.acquire(blocking="mode" in command or "fill_variable" in command):
             raise ValueError("Дождитесь ответа браузера записи.")
         try:
             if self.process is not process or self.status() != "recording":
                 raise ValueError("Запись не идёт. Откройте браузер записи.")
+            if "fill_variable" in command:
+                fill = command["fill_variable"]
+                data = fill.model_dump(exclude_none=True)
+                if fill.value is not None:
+                    # The command goes through a file. Never put the replacement password in it.
+                    try:
+                        url = json.loads((self.path / "draft.json").read_text(encoding="utf-8"))["url"]
+                    except (OSError, ValueError, KeyError):
+                        raise ValueError("Не удалось прочитать текущие шаги записи.") from None
+                    data["value_token"] = seal(fill.value.get_secret_value(), self.path.parent, url, url)
+                command["fill_variable"] = data
             request_id = uuid4().hex
             request = self.path / "locator-request.json"
             response = self.path / "locator-result.json"
@@ -349,6 +360,7 @@ class BrowserRecorder:
             steps = [{'title': item.title, 'action': item.action,
                      'locator': item.locator.model_dump() if item.locator else None,
                      'value': item.value if item.action != 'fill' else None,
+                     **({'variable_id': item.variable_id} if item.variable_id else {}),
                      'secret': item.secret, 'has_password': bool(item.password_token),
                      'input_origin': item.input_origin, 'wait_for_content':item.wait_for_content} for item in items]
             return {"steps":steps, "inspector":raw.get("inspector"), "guided":raw.get("guided"),

@@ -1141,11 +1141,20 @@ const stepDialog=q('step-dialog'), stepFields=q('step-fields');
 let stepEdit=null;
 async function refreshStepVariables(){
   await projectVariables.load();
-  stepFields.querySelector('.step-variable')?.refreshOptions();
+  document.querySelectorAll('.step-variable').forEach(picker=>picker.refreshOptions());
+  if(recordingState==='recording'&&editor.open&&liveSteps.some(s=>s.variable_id))paintLive(liveSteps,true);
+}
+function variableOptions(picker,selected=''){
+  const items=projectVariables.items();
+  picker.replaceChildren(option('',items.length?'Выбери переменную':'Нет переменных в проекте'));
+  for(const item of items)picker.append(option(item.id,item.name));
+  if(selected&&!items.some(item=>item.id===selected))picker.append(option(selected,'Переменная недоступна'));
+  picker.value=selected;
+  picker.title=items.length?'':'Создай переменную в настройках проекта.';
 }
 // Retain the local source only for this editing session, never in the stored variable binding.
 const localFills=new WeakMap();
-function fillFields(grid,step,original){
+function fillFields(grid,step,original,{live=false,guided=false}={}){
   const block=el('div',null,'step-fill'), line=el('div',null,'fill-source');
   const toolbar=el('div',null,'capture-tools'), output=el('div',null,'fill-control');
   toolbar.setAttribute('role','group');toolbar.setAttribute('aria-label','Источник значения');
@@ -1156,7 +1165,14 @@ function fillFields(grid,step,original){
   const local={value:fallback?.value??'',secret:fallback?.secret,password_token:fallback?.password_token,
     input_origin:fallback?.input_origin??step.input_origin};
   let manual;
-  if(local.password_token){
+  if(guided){
+    manual=el('small','Ввод из сценария. Изменить текст можно в черновике после записи.');
+    literal.disabled=Boolean(step.variable_id);
+  }else if(live){
+    manual=field('',()=>{}, {type:step.has_password||step.variable_id?'password':'text',maxLength:2048,
+      autocomplete:'off',placeholder:step.variable_id?'Введи новое значение':'Оставь пустым, чтобы сохранить ввод'});
+    manual.setAttribute('aria-label','Значение');
+  }else if(local.password_token){
     local.value=null;
     manual=el('small','Пароль сохранён локально и подставится при запуске.');
   }else if(local.secret){
@@ -1171,14 +1187,7 @@ function fillFields(grid,step,original){
   picker.required=true;
   picker.setAttribute('aria-label','Переменная проекта');
   let selected=step.variable_id||'', bound=Boolean(selected);
-  picker.refreshOptions=()=>{
-    const items=projectVariables.items();
-    picker.replaceChildren(option('',items.length?'Выбери переменную':'Нет переменных в проекте'));
-    for(const item of items)picker.append(option(item.id,item.name));
-    if(selected&&!items.some(item=>item.id===selected))picker.append(option(selected,'Переменная недоступна'));
-    picker.value=selected;
-    picker.title=items.length?'':'Создай переменную в настройках проекта.';
-  };
+  picker.refreshOptions=()=>variableOptions(picker,selected);
   picker.onchange=()=>{selected=picker.value;};
   const heading=el('div','Данные для ввода','field-caption');
   function choose(useVariable){
@@ -1191,6 +1200,18 @@ function fillFields(grid,step,original){
   }
   choose(bound);
   line.append(toolbar,output);block.append(heading,line);grid.append(block);
+  if(live){
+    block.append(el('small','Изменится только этот шаг. На открытой странице сохранится прежний ввод.'));
+    return ()=>{
+      if(bound){
+        if(!picker.value)throw Error(projectVariables.items().length?'Выбери переменную.':'Добавь переменную в настройках проекта.');
+        return picker.value===step.variable_id?null:{variable_id:picker.value};
+      }
+      if(guided)return null;
+      if(!manual.value&&step.variable_id)throw Error('Введи новое значение или выбери переменную.');
+      return manual.value?{value:manual.value}:null;
+    };
+  }
   return ()=>{
     if(!bound){
       delete step.variable_id;
@@ -1375,6 +1396,7 @@ function resetLive(){
   draftWarning='';recordingRetry=false;
   legacyStepTools=false;
   paintInspector(null);
+  closeVariablePicker();
   liveEdits.clear();liveDeleted.clear();liveSteps=[];liveSignature='';liveStepDialog.close();
   recordingDraft=null;recordBefore=[];recordWithConditions=false;recordGroup=null;recordingName=recordingUrl='';
   q('live-code').hidden=true;q('live-code-output').textContent='';
@@ -1777,6 +1799,8 @@ async function openLiveStep(i,number){
   const input=wrappingField();input.value=s.title;input.maxLength=180;
   root.append(label('Название шага',input));
   const active=()=>liveStepDialog.open&&input.isConnected&&recordingState==='recording';
+  const readFill=s.action==='fill'?fillFields(root,s,raw,{live:true,guided:Boolean(guidedState)}):null;
+  if(readFill)refreshStepVariables();
   let expected;
   if(['has_text','has_value','has_url','link_destination'].includes(s.action)){
     expected=wrappingField();expected.value=s.value;expected.maxLength=2048;
@@ -1801,6 +1825,7 @@ async function openLiveStep(i,number){
   apply.onclick=async()=>{
     apply.disabled=cancel.disabled=true;
     try{
+      const source=readFill?.();
       const locator=resolve?await resolve():null;
       if(!active())return;
       const current=liveSteps[i];
@@ -1810,7 +1835,15 @@ async function openLiveStep(i,number){
       const patch={title:input.value.trim()||raw.title};
       if(locator)patch.locator=locator;
       if(expected)patch.value=expected.value;
-      if(version){
+      if(source){
+        const updated=await api('/api/recording/fill','POST',{...source,index:i,locator:raw.locator,
+          previous_variable_id:raw.variable_id,version,title:patch.title,new_locator:locator});
+        version=updated.version;
+        if(!active())return;
+        liveEdits.delete(i);
+        if(version)paintInspector({...inspector,version});
+        else await recording();
+      }else if(version){
         const updated=await api('/api/recording/edit-step','POST',{version,index:i,...patch});
         version=updated.version;
         if(active()&&version)paintInspector({...inspector,version});
@@ -1825,6 +1858,7 @@ async function openLiveStep(i,number){
 }
 liveStepDialog.addEventListener('close',()=>{
   if(liveStepDialog.open)return;
+  q('live-step-body').replaceChildren();
   const i=liveDialogIndex;liveDialogIndex=-1;
   if(recordingState==='recording')q('live-steps').querySelector('[data-live-edit="'+i+'"]')?.focus({preventScroll:true});
 });
@@ -1845,7 +1879,12 @@ function paintLive(captured,force=false){
     const index=++number, s={...raw,...livePatch(raw,i)}, row=body.insertRow();
     row.insertCell().textContent=index;
     const name=el('span',s.title||actions[s.action]);name.dataset.liveName=String(i);name.title=name.textContent;
-    row.insertCell().append(name);
+    const description=row.insertCell();
+    description.append(name);
+    if(s.variable_id){
+      const variable=projectVariables.items().find(item=>item.id===s.variable_id);
+      description.append(el('small',variable?'Переменная · '+variable.name:'Переменная проекта','live-variable-name'));
+    }
     const code=el('code',locatorText(s.locator));code.title=code.textContent;
     row.insertCell().append(code);
     const edit=iconButton('Править шаг '+index,pencilPath,()=>openLiveStep(i,index),'subtle');
@@ -1861,13 +1900,49 @@ function paintLive(captured,force=false){
   if(focusSelector)root.querySelector(focusSelector)?.focus({preventScroll:true});
 }
 let inspector=null,toolBusy=false;
+const variableTool=q('open-fill-variable'), variablePanel=q('fill-variable');
+const variableSelect=q('fill-variable-select'), insertVariable=q('insert-variable');
+function closeVariablePicker(){
+  variablePanel.hidden=true;
+  variableTool.setAttribute('aria-expanded','false');
+  variableSelect.replaceChildren();
+  insertVariable.disabled=true;
+}
+variableTool.addEventListener('click',work(async()=>{
+  if(!variablePanel.hidden){closeVariablePicker();return;}
+  variableTool.setAttribute('aria-expanded','true');
+  variablePanel.hidden=false;
+  variableSelect.disabled=true;
+  q('fill-variable-hint').textContent='Загружаю переменные…';
+  await refreshStepVariables();
+  if(variablePanel.hidden)return;
+  variableOptions(variableSelect);
+  variableSelect.disabled=!projectVariables.items().length;
+  q('fill-variable-hint').textContent=variableSelect.disabled?
+    'Создай переменную в разделе «Настройки → Переменные» и снова открой список.':
+    'Кликни в поле на стенде. Рекордер заполнит его и запишет шаг.';
+  if(!variableSelect.disabled)variableSelect.focus();
+}));
+variableSelect.onchange=()=>{insertVariable.disabled=!variableSelect.value;};
+insertVariable.addEventListener('click',work(async()=>{
+  if(toolBusy||!variableSelect.value||variablePanel.hidden)return;
+  toolBusy=true;updateEditorControls();notice('');
+  try{
+    const {index}=await api('/api/recording/fill','POST',{variable_id:variableSelect.value});
+    liveDeleted.delete(index);
+    closeVariablePicker();
+    await recording();
+  }finally{
+    toolBusy=false;updateEditorControls();
+  }
+}));
 const toolHints={
   pick:'Выбери элемент на стенде. Локатор появится здесь без добавления шага.',
   visible:'Выбери на стенде элемент, который должен быть виден.',
   has_text:'Выбери текст на стенде. Изменить ожидаемый текст можно в шаге.',
   has_value:'Выбери на стенде поле, список или флажок для проверки.'
 };
-const toolButtons=[...q('capture-tools').querySelectorAll('button')];
+const toolButtons=[...q('capture-tools').querySelectorAll('button[data-tool]')];
 function paintInspector(state){
   inspector=state;
   q('capture-tools').hidden=!state;
@@ -1892,6 +1967,7 @@ function paintInspector(state){
 }
 for(const control of toolButtons)control.addEventListener('click',work(async()=>{
   if(!inspector||toolBusy||stopping)return;
+  closeVariablePicker();
   let mode=control.dataset.tool;
   if(mode==='pause')mode=inspector.paused?'record':'pause';
   else if(mode===inspector.tool)mode=inspector.paused?'pause':'record';
@@ -1969,6 +2045,10 @@ function updateEditorControls(){
     control.disabled=busy||toolBusy||liveGuide?.can_retry===false;
   }
   q('capture-steps').hidden=!capture||recordingState!=='recording'||legacy||(recordWithConditions&&!inspector);
+  variableTool.hidden=Boolean(liveGuide);
+  variableTool.disabled=busy||toolBusy||!inspector||inspector.paused||Boolean(inspector.tool);
+  variablePanel.inert=busy||toolBusy;
+  if(!variablePanel.hidden&&(!capture||liveGuide||!inspector||inspector.paused||inspector.tool))closeVariablePicker();
   for(const control of toolButtons)control.disabled=busy||toolBusy||closedForEdits;
   for(const control of q('live-steps').querySelectorAll('button'))control.disabled=busy||toolBusy||closedForEdits;
   q('close-edit').disabled=busy;
@@ -2007,7 +2087,8 @@ function updateEditorControls(){
     if(guidedState.row && guidedState.phase!=='stopped')message='Пункт '+guidedState.row+' из '+guidedState.total_rows+' · '+message;
     if(guidedState.phase==='stopped')message='Кейс остановлен · '+message;
     if(interrupted)message='Запись на паузе · '+message;
-    if(capture && guidedState.phase==='pending')message+=' Подтвердите шаг в окне стенда.';
+    if(capture && guidedState.phase==='pending')message+=guidedState.needs_variable?
+      ' Выбери переменную в окне стенда.':' Подтвердите шаг в окне стенда.';
   }
   if(capture&&recordingRetry)message='Не удалось получить состояние записи. Повторяю запрос…';
   if(status.textContent!==message)status.textContent=message;
